@@ -1,6 +1,5 @@
 //! AST node normalization and call-reference extraction helpers.
 
-use super::CallRef;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::collections::HashMap;
 use syn::visit::Visit;
@@ -208,14 +207,14 @@ fn is_well_known_path_root(root: &str) -> bool {
     )
 }
 
-/// Collects function/method-style call references reachable within a block.
+/// Collects free-function calls and callback paths reachable within a block.
 ///
 /// # Arguments
 /// - `block`: Parsed function body to scan.
 ///
 /// # Returns
 /// A flat list of call references used for lightweight call-graph signals.
-pub(super) fn collect_call_refs(block: &syn::Block) -> Vec<CallRef> {
+pub(super) fn collect_call_refs(block: &syn::Block) -> Vec<Vec<String>> {
     let mut collector = CallRefCollector::default();
     collector.visit_block(block);
     collector.calls
@@ -223,61 +222,43 @@ pub(super) fn collect_call_refs(block: &syn::Block) -> Vec<CallRef> {
 
 #[derive(Default)]
 struct CallRefCollector {
-    calls: Vec<CallRef>,
+    calls: Vec<Vec<String>>,
 }
 
 impl<'ast> Visit<'ast> for CallRefCollector {
     fn visit_expr_call(&mut self, node: &'ast ExprCall) {
-        if let Expr::Path(path_expr) = node.func.as_ref() {
-            push_path_call_ref(&mut self.calls, &path_expr.path);
-        }
-        for arg in &node.args {
-            push_expr_path_call_ref(&mut self.calls, arg);
-        }
+        self.collect_expr_paths(std::iter::once(node.func.as_ref()).chain(&node.args));
         syn::visit::visit_expr_call(self, node);
     }
 
     fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
-        self.calls.push(CallRef {
-            segments: vec![node.method.to_string()],
-            is_method: true,
-        });
-        for arg in &node.args {
-            push_expr_path_call_ref(&mut self.calls, arg);
-        }
+        self.collect_expr_paths(node.args.iter());
         syn::visit::visit_expr_method_call(self, node);
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
         let mut names = Vec::new();
         collect_macro_call_like_idents(node.tokens.clone(), &mut names);
-        for name in names {
-            self.calls.push(CallRef {
-                segments: vec![name],
-                is_method: false,
-            });
-        }
+        self.calls.extend(names.into_iter().map(|name| vec![name]));
         syn::visit::visit_macro(self, node);
     }
 }
 
-fn push_expr_path_call_ref(calls: &mut Vec<CallRef>, expr: &Expr) {
-    if let Expr::Path(path_expr) = expr {
-        push_path_call_ref(calls, &path_expr.path);
-    }
-}
-
-fn push_path_call_ref(calls: &mut Vec<CallRef>, path: &syn::Path) {
-    let segments: Vec<String> = path
-        .segments
-        .iter()
-        .map(|segment| segment.ident.to_string())
-        .collect();
-    if !segments.is_empty() {
-        calls.push(CallRef {
-            segments,
-            is_method: false,
-        });
+impl CallRefCollector {
+    fn collect_expr_paths<'a>(&mut self, expressions: impl Iterator<Item = &'a Expr>) {
+        for expr in expressions {
+            if let Expr::Path(path) = expr {
+                let segments = path
+                    .path
+                    .segments
+                    .iter()
+                    .map(|segment| segment.ident.to_string())
+                    .collect::<Vec<_>>();
+                if !segments.is_empty() {
+                    self.calls.push(segments);
+                }
+            }
+        }
     }
 }
 
@@ -309,6 +290,15 @@ mod tests {
         let mut normalizer = AstNormalizer::default();
         normalizer.visit_block(&block);
         normalizer.nodes
+    }
+
+    #[test]
+    fn collects_callback_arguments_without_method_names() {
+        let block = syn::parse_str("{ call(callback); iterator.map(callback).count(); }").unwrap();
+        assert_eq!(
+            collect_call_refs(&block),
+            [vec!["call"], vec!["callback"], vec!["callback"]]
+        );
     }
 
     #[test]

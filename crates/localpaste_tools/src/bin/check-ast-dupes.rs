@@ -27,7 +27,7 @@ mod source;
 use source::scan_sources;
 #[path = "check_ast_dupes/similarity.rs"]
 mod similarity;
-use similarity::{find_similarity_pairs, print_duplicate_findings, print_near_miss_findings};
+use similarity::{find_similarity_pairs, print_similarity_report, ReportKind};
 #[path = "shared/cli_parsers.rs"]
 mod cli_parsers;
 use cli_parsers::parse_positive_usize;
@@ -116,13 +116,7 @@ struct FunctionInfo {
     allow_dead_code: bool,
     normalized_nodes: Vec<String>,
     shingles: HashSet<u64>,
-    call_refs: Vec<CallRef>,
-}
-
-#[derive(Debug, Clone)]
-struct CallRef {
-    segments: Vec<String>,
-    is_method: bool,
+    call_refs: Vec<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -221,8 +215,12 @@ fn run(args: Args) -> Result<(), String> {
         }
     }
 
-    print_duplicate_findings(&functions, &duplicates, &args);
-    print_near_miss_findings(&functions, &near_misses, &args);
+    print_similarity_report(&functions, &duplicates, &args, ReportKind::Duplicate);
+    if args.near_miss_threshold < args.threshold {
+        print_similarity_report(&functions, &near_misses, &args, ReportKind::NearMiss);
+    } else {
+        println!("near-miss findings: disabled");
+    }
     print_dead_findings(&functions, &dead, &args);
     print_visibility_candidates(&functions, &visibility_tighten);
 
@@ -405,11 +403,7 @@ fn resolve_callers(functions: &[FunctionInfo]) -> Vec<ResolvedCall> {
     let mut out = Vec::new();
     for info in functions {
         for call in &info.call_refs {
-            if call.is_method {
-                continue;
-            }
-            let last = call.segments.last().cloned();
-            let Some(last_name) = last.clone() else {
+            let Some(last_name) = call.last().cloned() else {
                 continue;
             };
             let Some(candidates) = by_name.get(last_name.as_str()) else {
@@ -422,10 +416,10 @@ fn resolve_callers(functions: &[FunctionInfo]) -> Vec<ResolvedCall> {
                 continue;
             };
 
-            let resolved = if call.segments.len() == 1 {
+            let resolved = if call.len() == 1 {
                 resolve_unqualified_call(info, candidates, functions)
             } else {
-                resolve_qualified_call(call.segments.as_slice(), candidates, functions)
+                resolve_qualified_call(call.as_slice(), candidates, functions)
             };
 
             out.push(ResolvedCall {
