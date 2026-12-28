@@ -3,269 +3,151 @@
 use super::*;
 
 #[test]
-fn on_exit_dispatches_dirty_content_and_metadata_save_and_drop_releases_selected_lock() {
-    let TestHarness {
-        _dir: _guard,
-        _highlight_requests,
-        mut app,
-        cmd_rx,
-    } = make_app();
-    set_active_content(&mut app, "exit-save-content");
-    app.save_status = SaveStatus::Dirty;
-    app.save_in_flight = false;
-    app.last_edit_at = Some(Instant::now());
-    app.edit_name = "exit-name".to_string();
-    app.edit_language = Some("rust".to_string());
-    app.edit_language_is_manual = true;
-    app.edit_tags = "one, two".to_string();
-    app.metadata_dirty = true;
-    app.metadata_save_in_flight = false;
-    app.locks
-        .acquire("alpha", &app.lock_owner_id)
-        .expect("acquire alpha lock");
-    let locks = app.locks.clone();
-
-    eframe::App::on_exit(&mut app);
-
-    match recv_cmd(&cmd_rx) {
-        CoreCmd::UpdatePasteVirtual { id, content, .. } => {
-            assert_eq!(id, "alpha");
-            assert_eq!(content.to_string(), "exit-save-content");
-        }
-        other => panic!("unexpected command: {:?}", other),
+fn on_exit_flushes_dirty_content_and_metadata() {
+    enum Exit {
+        Ordinary,
+        History,
+        Diff,
+        StaleAcks,
+        MissingAcks,
     }
-    match recv_cmd(&cmd_rx) {
-        CoreCmd::UpdatePasteMeta {
+
+    for (case, body, title) in [
+        (Exit::Ordinary, "exit-save-content", "exit-name"),
+        (Exit::History, "overlay-exit-content", "overlay-exit-name"),
+        (Exit::Diff, "overlay-exit-content", "overlay-exit-name"),
+        (Exit::StaleAcks, "exit-newer-content", "new-name"),
+        (Exit::MissingAcks, "shutdown-final-content", "shutdown-name"),
+    ] {
+        let (mut harness, evt_tx) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        set_active_content(app, body);
+        app.save_status = SaveStatus::Dirty;
+        app.last_edit_at = Some(Instant::now());
+        app.edit_name = title.into();
+        app.edit_language = Some("rust".into());
+        app.edit_language_is_manual = true;
+        app.edit_tags = "one, two".into();
+        app.metadata_dirty = true;
+        let locks = app.locks.clone();
+        match case {
+            Exit::Ordinary => {
+                locks
+                    .acquire("alpha", &app.lock_owner_id)
+                    .expect("acquire alpha lock");
+            }
+            Exit::History => app.version_ui.history_modal_open = true,
+            Exit::Diff => app.version_ui.diff_modal_open = true,
+            Exit::StaleAcks | Exit::MissingAcks => {
+                app.save_request_revision = None;
+                app.metadata_save_request = Some(MetadataDraftSnapshot {
+                    name: "old-name".into(),
+                    language: None,
+                    language_is_manual: false,
+                    tags_csv: String::new(),
+                });
+            }
+        }
+        app.save_in_flight = matches!(case, Exit::StaleAcks | Exit::MissingAcks);
+        app.metadata_save_in_flight = app.save_in_flight;
+        if matches!(case, Exit::StaleAcks) {
+            std::thread::spawn(move || {
+                let mut stale_content = Paste::new("stale-content".into(), "Alpha".into());
+                stale_content.id = "alpha".into();
+                let _ = evt_tx.send(CoreEvent::PasteSaved {
+                    paste: stale_content,
+                });
+
+                let mut stale_meta = Paste::new("stale-content".into(), "old-name".into());
+                stale_meta.id = "alpha".into();
+                stale_meta.language = None;
+                stale_meta.language_is_manual = false;
+                stale_meta.tags = Vec::new();
+                let _ = evt_tx.send(CoreEvent::PasteMetaSaved { paste: stale_meta });
+            });
+        } else {
+            drop(evt_tx);
+        }
+
+        eframe::App::on_exit(app);
+        let mut content_cmd = recv_cmd(&harness.cmd_rx);
+        let mut metadata_cmd = recv_cmd(&harness.cmd_rx);
+        if !matches!(case, Exit::Ordinary) && matches!(content_cmd, CoreCmd::UpdatePasteMeta { .. })
+        {
+            std::mem::swap(&mut content_cmd, &mut metadata_cmd);
+        }
+        let CoreCmd::UpdatePasteVirtual { id, content, .. } = content_cmd else {
+            panic!("expected shutdown content save, got {content_cmd:?}");
+        };
+        assert_eq!(id, "alpha");
+        assert_eq!(content.to_string(), body);
+        let CoreCmd::UpdatePasteMeta {
             id,
             name,
             language,
             language_is_manual,
             folder_id,
             tags,
-        } => {
-            assert_eq!(id, "alpha");
-            assert_eq!(name.as_deref(), Some("exit-name"));
-            assert_eq!(language.as_deref(), Some("rust"));
-            assert_eq!(language_is_manual, Some(true));
-            assert!(folder_id.is_none());
-            assert_eq!(tags, Some(vec!["one".to_string(), "two".to_string()]));
+        } = metadata_cmd
+        else {
+            panic!("expected shutdown metadata save, got {metadata_cmd:?}");
+        };
+        assert_eq!(id, "alpha");
+        assert_eq!(name.as_deref(), Some(title));
+        assert_eq!(language.as_deref(), Some("rust"));
+        assert_eq!(language_is_manual, Some(true));
+        assert!(folder_id.is_none());
+        assert_eq!(tags, Some(vec!["one".to_string(), "two".to_string()]));
+        drop(harness);
+        if matches!(case, Exit::Ordinary) {
+            assert!(
+                !locks.is_locked("alpha").expect("is_locked"),
+                "drop should release the selected paste lock"
+            );
         }
-        other => panic!("unexpected command: {:?}", other),
     }
-    drop(app);
-    assert!(
-        !locks.is_locked("alpha").expect("is_locked"),
-        "drop should release the selected paste lock"
+}
+
+fn seeded_shutdown_backend(app: &LocalPasteApp) -> (TempDir, String, BackendHandle, Paste) {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("db").to_string_lossy().into_owned();
+    let db = Database::new(&path).expect("db");
+    let mut paste = Paste::new("existing".into(), "Alpha".into());
+    paste.id = "alpha".into();
+    db.pastes.create(&paste).expect("create alpha");
+    let backend = crate::backend::spawn_backend_with_locks_and_owner(
+        db,
+        10 * 1024 * 1024,
+        app.locks.clone(),
+        app.lock_owner_id.clone(),
     );
+    (dir, path, backend, paste)
 }
 
-#[test]
-fn on_exit_dispatches_dirty_saves_even_with_version_overlay_open() {
-    enum OverlayCase {
-        History,
-        Diff,
-    }
-
-    for overlay in [OverlayCase::History, OverlayCase::Diff] {
-        let mut harness = make_app();
-        set_active_content(&mut harness.app, "overlay-exit-content");
-        harness.app.save_status = SaveStatus::Dirty;
-        harness.app.save_in_flight = false;
-        harness.app.last_edit_at = Some(Instant::now());
-        harness.app.edit_name = "overlay-exit-name".to_string();
-        harness.app.edit_language = Some("rust".to_string());
-        harness.app.edit_language_is_manual = true;
-        harness.app.edit_tags = "one, two".to_string();
-        harness.app.metadata_dirty = true;
-        harness.app.metadata_save_in_flight = false;
-
-        match overlay {
-            OverlayCase::History => harness.app.version_ui.history_modal_open = true,
-            OverlayCase::Diff => harness.app.version_ui.diff_modal_open = true,
-        }
-
-        eframe::App::on_exit(&mut harness.app);
-
-        let first = recv_cmd(&harness.cmd_rx);
-        let second = recv_cmd(&harness.cmd_rx);
-        let mut saw_content = false;
-        let mut saw_metadata = false;
-
-        for cmd in [first, second] {
-            match cmd {
-                CoreCmd::UpdatePasteVirtual { id, content, .. } => {
-                    assert_eq!(id, "alpha");
-                    assert_eq!(content.to_string(), "overlay-exit-content");
-                    saw_content = true;
-                }
-                CoreCmd::UpdatePasteMeta {
-                    id,
-                    name,
-                    language,
-                    language_is_manual,
-                    folder_id,
-                    tags,
-                } => {
-                    assert_eq!(id, "alpha");
-                    assert_eq!(name.as_deref(), Some("overlay-exit-name"));
-                    assert_eq!(language.as_deref(), Some("rust"));
-                    assert_eq!(language_is_manual, Some(true));
-                    assert!(folder_id.is_none());
-                    assert_eq!(tags, Some(vec!["one".to_string(), "two".to_string()]));
-                    saw_metadata = true;
-                }
-                other => panic!("unexpected command: {:?}", other),
-            }
-        }
-
-        assert!(saw_content, "expected shutdown to persist dirty content");
-        assert!(saw_metadata, "expected shutdown to persist dirty metadata");
-    }
+fn native_close_input(events: Vec<egui::Event>) -> egui::RawInput {
+    let mut input = egui::RawInput {
+        screen_rect: Some(virtual_editor_focus_support::screen_rect()),
+        events,
+        ..Default::default()
+    };
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .expect("root viewport")
+        .events
+        .push(egui::ViewportEvent::Close);
+    input
 }
 
-#[test]
-fn on_exit_requeues_dirty_tails_after_stale_in_flight_acks() {
-    let (mut harness, evt_tx) = make_app_with_event_tx();
-    set_active_content(&mut harness.app, "exit-newer-content");
-    harness.app.save_status = SaveStatus::Dirty;
-    harness.app.save_in_flight = true;
-    harness.app.save_request_revision = None;
-    harness.app.last_edit_at = Some(Instant::now());
-    harness.app.edit_name = "new-name".to_string();
-    harness.app.edit_language = Some("rust".to_string());
-    harness.app.edit_language_is_manual = true;
-    harness.app.edit_tags = "one, two".to_string();
-    harness.app.metadata_dirty = true;
-    harness.app.metadata_save_in_flight = true;
-    harness.app.metadata_save_request = Some(MetadataDraftSnapshot {
-        name: "old-name".to_string(),
-        language: None,
-        language_is_manual: false,
-        tags_csv: String::new(),
-    });
-
-    std::thread::spawn(move || {
-        let mut stale_content = Paste::new("stale-content".to_string(), "Alpha".to_string());
-        stale_content.id = "alpha".to_string();
-        let _ = evt_tx.send(CoreEvent::PasteSaved {
-            paste: stale_content,
-        });
-
-        let mut stale_meta = Paste::new("stale-content".to_string(), "old-name".to_string());
-        stale_meta.id = "alpha".to_string();
-        stale_meta.language = None;
-        stale_meta.language_is_manual = false;
-        stale_meta.tags = Vec::new();
-        let _ = evt_tx.send(CoreEvent::PasteMetaSaved { paste: stale_meta });
-    });
-
+fn save_on_exit_and_reopen(mut harness: TestHarness, path: &str) -> Paste {
     eframe::App::on_exit(&mut harness.app);
-
-    let first = recv_cmd(&harness.cmd_rx);
-    let second = recv_cmd(&harness.cmd_rx);
-    let mut saw_content = false;
-    let mut saw_metadata = false;
-
-    for cmd in [first, second] {
-        match cmd {
-            CoreCmd::UpdatePasteVirtual { id, content, .. } => {
-                assert_eq!(id, "alpha");
-                assert_eq!(content.to_string(), "exit-newer-content");
-                saw_content = true;
-            }
-            CoreCmd::UpdatePasteMeta {
-                id,
-                name,
-                language,
-                language_is_manual,
-                folder_id,
-                tags,
-            } => {
-                assert_eq!(id, "alpha");
-                assert_eq!(name.as_deref(), Some("new-name"));
-                assert_eq!(language.as_deref(), Some("rust"));
-                assert_eq!(language_is_manual, Some(true));
-                assert!(folder_id.is_none());
-                assert_eq!(tags, Some(vec!["one".to_string(), "two".to_string()]));
-                saw_metadata = true;
-            }
-            other => panic!("unexpected command: {:?}", other),
-        }
-    }
-
-    assert!(
-        saw_content,
-        "expected shutdown to queue a final content save"
-    );
-    assert!(
-        saw_metadata,
-        "expected shutdown to queue a final metadata save"
-    );
-}
-
-#[test]
-fn on_exit_forces_final_dirty_snapshots_even_when_acks_never_arrive() {
-    let mut harness = make_app();
-    set_active_content(&mut harness.app, "shutdown-final-content");
-    harness.app.save_status = SaveStatus::Dirty;
-    harness.app.save_in_flight = true;
-    harness.app.save_request_revision = None;
-    harness.app.last_edit_at = Some(Instant::now());
-    harness.app.edit_name = "shutdown-name".to_string();
-    harness.app.edit_language = Some("rust".to_string());
-    harness.app.edit_language_is_manual = true;
-    harness.app.edit_tags = "one, two".to_string();
-    harness.app.metadata_dirty = true;
-    harness.app.metadata_save_in_flight = true;
-    harness.app.metadata_save_request = Some(MetadataDraftSnapshot {
-        name: "old-name".to_string(),
-        language: None,
-        language_is_manual: false,
-        tags_csv: String::new(),
-    });
-
-    eframe::App::on_exit(&mut harness.app);
-
-    let first = recv_cmd(&harness.cmd_rx);
-    let second = recv_cmd(&harness.cmd_rx);
-    let mut saw_content = false;
-    let mut saw_metadata = false;
-
-    for cmd in [first, second] {
-        match cmd {
-            CoreCmd::UpdatePasteVirtual { id, content, .. } => {
-                assert_eq!(id, "alpha");
-                assert_eq!(content.to_string(), "shutdown-final-content");
-                saw_content = true;
-            }
-            CoreCmd::UpdatePasteMeta {
-                id,
-                name,
-                language,
-                language_is_manual,
-                folder_id,
-                tags,
-            } => {
-                assert_eq!(id, "alpha");
-                assert_eq!(name.as_deref(), Some("shutdown-name"));
-                assert_eq!(language.as_deref(), Some("rust"));
-                assert_eq!(language_is_manual, Some(true));
-                assert!(folder_id.is_none());
-                assert_eq!(tags, Some(vec!["one".to_string(), "two".to_string()]));
-                saw_metadata = true;
-            }
-            other => panic!("unexpected command: {:?}", other),
-        }
-    }
-
-    assert!(
-        saw_content,
-        "expected shutdown to force a final content save without waiting for ack"
-    );
-    assert!(
-        saw_metadata,
-        "expected shutdown to force a final metadata save without waiting for ack"
-    );
+    drop(harness);
+    Database::new(path)
+        .expect("reopen db")
+        .pastes
+        .get("alpha")
+        .expect("read alpha")
+        .expect("alpha")
 }
 
 #[test]
@@ -278,19 +160,9 @@ fn on_exit_saves_input_accepted_while_its_paste_loads() {
         "append then picker text",
     ] {
         let mut harness = make_app();
-        let dir = TempDir::new().expect("temp dir");
-        let db_path = dir.path().join("db").to_string_lossy().into_owned();
-        let db = Database::new(&db_path).expect("db");
-        let mut alpha = Paste::new("existing".into(), "Alpha".into());
-        alpha.id = "alpha".into();
-        db.pastes.create(&alpha).expect("create alpha");
+        let (_dir, db_path, backend, _alpha) = seeded_shutdown_backend(&harness.app);
         harness.app.clear_selection();
-        harness.app.backend = crate::backend::spawn_backend_with_locks_and_owner(
-            db.share().expect("share db"),
-            10 * 1024 * 1024,
-            harness.app.locks.clone(),
-            harness.app.lock_owner_id.clone(),
-        );
+        harness.app.backend = backend;
         let ctx = egui::Context::default();
 
         // No frame runs between accepting the input and exit, so the load
@@ -336,12 +208,8 @@ fn on_exit_saves_input_accepted_while_its_paste_loads() {
             "{case}: the paste is still loading"
         );
 
-        eframe::App::on_exit(&mut harness.app);
-        drop(harness);
-        drop(db);
-        let reopened = Database::new(&db_path).expect("reopen db");
-        let saved = reopened.pastes.get("alpha").expect("read alpha");
-        assert_eq!(saved.expect("alpha").content, expected, "{case}");
+        let saved = save_on_exit_and_reopen(harness, &db_path);
+        assert_eq!(saved.content, expected, "{case}");
     }
 }
 
@@ -349,18 +217,8 @@ fn on_exit_saves_input_accepted_while_its_paste_loads() {
 fn native_close_drains_ordered_discovery_input_before_persisting() {
     for (title_focus, query_text) in [(false, ""), (true, ""), (false, "query"), (true, "query")] {
         let mut harness = make_app();
-        let dir = TempDir::new().expect("temp dir");
-        let db_path = dir.path().join("db").to_string_lossy().into_owned();
-        let db = Database::new(&db_path).expect("db");
-        let mut alpha = Paste::new("existing".into(), "Alpha".into());
-        alpha.id = "alpha".into();
-        db.pastes.create(&alpha).expect("create alpha");
-        harness.app.backend = crate::backend::spawn_backend_with_locks_and_owner(
-            db.share().expect("share db"),
-            10 * 1024 * 1024,
-            harness.app.locks.clone(),
-            harness.app.lock_owner_id.clone(),
-        );
+        let (_dir, db_path, backend, alpha) = seeded_shutdown_backend(&harness.app);
+        harness.app.backend = backend;
         harness.app.apply_event(CoreEvent::PasteLoaded {
             paste: alpha,
             selection_epoch: harness.app.active_buffer_epoch,
@@ -386,18 +244,7 @@ fn native_close_drains_ordered_discovery_input_before_persisting() {
             key_event(egui::Key::F1, egui::Modifiers::NONE),
             egui::Event::Text("tail".into()),
         ]);
-        let mut input = egui::RawInput {
-            screen_rect: Some(virtual_editor_focus_support::screen_rect()),
-            events,
-            ..Default::default()
-        };
-        input
-            .viewports
-            .get_mut(&egui::ViewportId::ROOT)
-            .expect("root viewport")
-            .events
-            .push(egui::ViewportEvent::Close);
-        let output = run_full_update_with_input(&mut harness.app, &ctx, input);
+        let output = run_full_update_with_input(&mut harness.app, &ctx, native_close_input(events));
         assert!(
             output.viewport_output[&egui::ViewportId::ROOT]
                 .commands
@@ -420,15 +267,7 @@ fn native_close_drains_ordered_discovery_input_before_persisting() {
         assert!(closed, "the original close request must resume");
         assert!(harness.app.deferred_discovery_events.is_empty());
         assert_eq!(harness.app.shortcut_help_query, query_text);
-        eframe::App::on_exit(&mut harness.app);
-        drop(harness);
-        drop(db);
-        let reopened = Database::new(&db_path).expect("reopen db");
-        let saved = reopened
-            .pastes
-            .get("alpha")
-            .expect("read alpha")
-            .expect("alpha");
+        let saved = save_on_exit_and_reopen(harness, &db_path);
         assert_eq!(
             saved.content,
             if title_focus {
@@ -445,12 +284,7 @@ fn native_close_drains_ordered_discovery_input_before_persisting() {
 fn native_close_drains_loading_editor_input_before_saving() {
     for (stalled_load, cut) in [(false, true), (true, true), (false, false), (true, false)] {
         let (mut harness, _event_tx) = make_app_with_event_tx();
-        let dir = TempDir::new().expect("temp dir");
-        let db_path = dir.path().join("db").to_string_lossy().into_owned();
-        let db = Database::new(&db_path).expect("db");
-        let mut alpha = Paste::new("existing".into(), "Alpha".into());
-        alpha.id = "alpha".into();
-        db.pastes.create(&alpha).expect("create alpha");
+        let (_dir, db_path, backend, alpha) = seeded_shutdown_backend(&harness.app);
         harness.app.clear_selection();
         let ctx = egui::Context::default();
         let events = if cut {
@@ -460,18 +294,7 @@ fn native_close_drains_loading_editor_input_before_saving() {
             harness.app.paste_into_editor(&ctx, vec!["tail".into()]);
             vec![]
         };
-        let mut input = egui::RawInput {
-            screen_rect: Some(virtual_editor_focus_support::screen_rect()),
-            events,
-            ..Default::default()
-        };
-        input
-            .viewports
-            .get_mut(&egui::ViewportId::ROOT)
-            .expect("root viewport")
-            .events
-            .push(egui::ViewportEvent::Close);
-        let output = run_full_update_with_input(&mut harness.app, &ctx, input);
+        let output = run_full_update_with_input(&mut harness.app, &ctx, native_close_input(events));
         assert!(
             output.viewport_output[&egui::ViewportId::ROOT]
                 .commands
@@ -505,12 +328,7 @@ fn native_close_drains_loading_editor_input_before_saving() {
             }
         }
 
-        harness.app.backend = crate::backend::spawn_backend_with_locks_and_owner(
-            db.share().expect("share db"),
-            10 * 1024 * 1024,
-            harness.app.locks.clone(),
-            harness.app.lock_owner_id.clone(),
-        );
+        harness.app.backend = backend;
         harness.app.apply_event(CoreEvent::PasteLoaded {
             paste: alpha,
             selection_epoch: harness.app.active_buffer_epoch,
@@ -526,36 +344,16 @@ fn native_close_drains_loading_editor_input_before_saving() {
             assert!(!close_commands.contains(&egui::ViewportCommand::Close));
             // Once a stalled close was canceled, loading finishes without an
             // unexpected later exit. The user can issue a fresh close normally.
-            let mut input = egui::RawInput {
-                screen_rect: Some(virtual_editor_focus_support::screen_rect()),
-                ..Default::default()
-            };
-            input
-                .viewports
-                .get_mut(&egui::ViewportId::ROOT)
-                .expect("root viewport")
-                .events
-                .push(egui::ViewportEvent::Close);
-            let output = run_full_update_with_input(&mut harness.app, &ctx, input);
+            let output =
+                run_full_update_with_input(&mut harness.app, &ctx, native_close_input(vec![]));
             assert!(!output.viewport_output[&egui::ViewportId::ROOT]
                 .commands
                 .contains(&egui::ViewportCommand::CancelClose));
         } else {
             assert!(close_commands.contains(&egui::ViewportCommand::Close));
         }
-        eframe::App::on_exit(&mut harness.app);
-        drop(harness);
-        drop(db);
-        let reopened = Database::new(&db_path).expect("reopen db");
-        assert_eq!(
-            reopened
-                .pastes
-                .get("alpha")
-                .expect("read alpha")
-                .expect("alpha")
-                .content,
-            if cut { "" } else { "existing\ntail" }
-        );
+        let saved = save_on_exit_and_reopen(harness, &db_path);
+        assert_eq!(saved.content, if cut { "" } else { "existing\ntail" });
     }
 }
 
