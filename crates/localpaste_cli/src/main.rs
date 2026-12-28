@@ -158,14 +158,14 @@ enum Commands {
         /// Historical version timestamp id in milliseconds.
         version_id_ms: u64,
     },
-    /// Discard the outgoing paste and remove the target and newer snapshots from history.
+    /// Preview a destructive reset, or apply it with --yes.
     ResetHard {
         /// Paste id to reset.
         id: String,
         /// Historical version timestamp id in milliseconds.
         version_id_ms: u64,
-        /// Required acknowledgement for the destructive reset.
-        #[arg(long, action = clap::ArgAction::SetTrue, required = true)]
+        /// Apply the destructive reset. Omit to preview the snapshot removal count.
+        #[arg(long)]
         yes: bool,
     },
     /// Create a new paste from a stored historical version.
@@ -223,7 +223,7 @@ enum ApiCommand {
         right_version: Option<u64>,
     },
     ApplyVersion {
-        hard_reset: bool,
+        action: VersionAction,
         id: String,
         version_id_ms: u64,
     },
@@ -232,6 +232,12 @@ enum ApiCommand {
         version_id_ms: u64,
         name: Option<String>,
     },
+}
+
+enum VersionAction {
+    Restore,
+    PreviewHardReset,
+    HardReset,
 }
 
 fn case_sensitive_override(case_sensitive: bool, case_insensitive: bool) -> Option<bool> {
@@ -296,14 +302,20 @@ fn classify_command(command: Commands) -> Result<ApiCommand, Shell> {
         Commands::Restore { id, version_id_ms } => Ok(ApiCommand::ApplyVersion {
             id,
             version_id_ms,
-            hard_reset: false,
+            action: VersionAction::Restore,
         }),
         Commands::ResetHard {
-            id, version_id_ms, ..
+            id,
+            version_id_ms,
+            yes,
         } => Ok(ApiCommand::ApplyVersion {
             id,
             version_id_ms,
-            hard_reset: true,
+            action: if yes {
+                VersionAction::HardReset
+            } else {
+                VersionAction::PreviewHardReset
+            },
         }),
         Commands::DuplicateVersion {
             id,
@@ -736,12 +748,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         ApiCommand::ApplyVersion {
             id,
             version_id_ms,
-            hard_reset,
+            action,
         } => {
-            let (action, label, verb) = if hard_reset {
-                ("reset-hard", "Reset hard", "Reset")
-            } else {
-                ("restore", "Restore", "Restored")
+            let (route, label, verb) = match action {
+                VersionAction::Restore => ("restore", "Restore", "Restored"),
+                VersionAction::HardReset => ("reset-hard", "Reset hard", "Reset"),
+                VersionAction::PreviewHardReset => ("reset-hard", "Reset hard preview", ""),
             };
             let version_segment = version_id_ms.to_string();
             let endpoint = api_url_or_exit(
@@ -753,21 +765,55 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     id.as_str(),
                     "versions",
                     version_segment.as_str(),
-                    action,
+                    route,
                 ],
             );
             let request_start = Instant::now();
-            let res = send_or_exit(client.post(endpoint), label, source, server.as_str()).await;
+            let preview = matches!(action, VersionAction::PreviewHardReset);
+            let request = if preview {
+                client.get(endpoint)
+            } else {
+                client.post(endpoint)
+            };
+            let res = send_or_exit(request, label, source, server.as_str()).await;
             let request_elapsed = request_start.elapsed();
             let res = ensure_success_or_exit(res, label).await;
 
             let parse_start = Instant::now();
-            let paste: Value = res.json().await?;
+            let response: Value = res.json().await?;
             let parse_elapsed = parse_start.elapsed();
-            log_timing_parts(timing, action, request_elapsed, Some(parse_elapsed));
+            let timing_label = if preview { "reset-hard preview" } else { route };
+            log_timing_parts(timing, timing_label, request_elapsed, Some(parse_elapsed));
+
+            if preview {
+                let count = response["snapshots_to_remove"]
+                    .as_u64()
+                    .ok_or("Reset hard preview failed: response missing snapshot count")?;
+                if json {
+                    let result = serde_json::json!({
+                        "paste_id": id,
+                        "version_id_ms": version_id_ms,
+                        "snapshots_to_remove": count,
+                        "archives_current_content": false,
+                        "preview": true,
+                        "requires_yes": true,
+                    });
+                    writeln!(out, "{}", serde_json::to_string_pretty(&result)?)?;
+                } else {
+                    writeln!(
+                        out,
+                        "Preview for paste {id} at version {version_id_ms}.\n\
+                         A hard reset would remove {count} snapshots from history, including the selected snapshot.\n\
+                         The current content and language would be replaced without a recovery snapshot.\n\
+                         The count may change if history changes. Rerun with --yes to apply."
+                    )?;
+                }
+                out.flush()?;
+                std::process::exit(2);
+            }
 
             if json {
-                writeln!(out, "{}", serde_json::to_string_pretty(&paste)?)?;
+                writeln!(out, "{}", serde_json::to_string_pretty(&response)?)?;
             } else {
                 writeln!(out, "{verb} paste {} to version {}.", id, version_id_ms)?;
             }

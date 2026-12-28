@@ -218,6 +218,15 @@ async fn test_version_mutations_reject_historical_snapshots_exceeding_current_si
             reset_body["error"].as_str(),
             Some("Paste size exceeds maximum of 4 bytes")
         );
+        assert_eq!(
+            server
+                .get(&format!(
+                    "/api/paste/{paste_id}/versions/{version_id}/reset-hard"
+                ))
+                .await
+                .status_code(),
+            StatusCode::BAD_REQUEST
+        );
 
         let current_response = server.get(&format!("/api/paste/{}", paste_id)).await;
         assert_eq!(current_response.status_code(), StatusCode::OK);
@@ -290,4 +299,26 @@ async fn restore_preserves_history_and_respects_edit_locks() {
         .await
         .json();
     assert_eq!(head["content"], "B");
+
+    let preview = server.get(&format!("{versions}/{target}/reset-hard")).await;
+    assert_eq!(preview.status_code(), StatusCode::OK);
+    assert_eq!(
+        preview.json::<serde_json::Value>(),
+        json!({"snapshots_to_remove": 2})
+    );
+    assert_eq!(
+        server
+            .get(&format!("{versions}/0/reset-hard"))
+            .await
+            .status_code(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        server.get(&path).await.json::<serde_json::Value>(),
+        restored
+    );
+    assert_eq!(
+        server.get(&versions).await.json::<Vec<serde_json::Value>>(),
+        after
+    );
 }

@@ -91,13 +91,16 @@ To keep the current paste untouched, duplicate the snapshot instead:
 lpaste duplicate-version "<paste-id>" "<version-id-ms>" --name "recovered-snapshot"
 ```
 
-To deliberately discard history, use hard reset.
+To deliberately discard history, preview the effect of a hard reset first.
 
 ```bash
+lpaste reset-hard "<paste-id>" "<version-id-ms>"
 lpaste reset-hard "<paste-id>" "<version-id-ms>" --yes
 ```
 
-`reset-hard` is destructive: it rewrites the paste to the chosen snapshot, removes that snapshot and all newer snapshots from history, and keeps no copy of the replaced content ([Version History Storage](storage.md#version-history-storage)).
+The preview exits with status 2 after reporting the count and leaves the paste unchanged. The count includes the chosen snapshot, all newer snapshots and any older snapshots that exceed the current [retention limit](storage.md#version-history-storage). The count may change if the history changes before you apply the reset.
+
+With `--yes`, hard reset replaces the body and language with the chosen snapshot and creates no recovery snapshot for the outgoing content. API clients can read the count as `snapshots_to_remove` with `GET /api/paste/:id/versions/:version_id_ms/reset-hard`. Use `POST` on the same path to apply the reset.
 
 ## Scripted export of recent pastes
 

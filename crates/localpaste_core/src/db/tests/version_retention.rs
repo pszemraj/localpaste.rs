@@ -409,6 +409,26 @@ fn hard_reset_prunes_surviving_older_versions_to_retention_limit() {
     let _interval_guard = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "1");
     let _limit_guard = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "2");
     let db = with_db_init_test_lock(|| Database::new(db_path_str).expect("reopen db"));
+    let versions_before = db
+        .pastes
+        .list_versions(&paste_id, Some(10))
+        .expect("list versions before preview")
+        .expect("paste exists");
+    assert_eq!(versions_before.len(), 4);
+    let count = db
+        .pastes
+        .preview_hard_reset(&paste_id, reset_target, usize::MAX)
+        .expect("preview hard reset")
+        .expect("target exists");
+    assert_eq!(
+        count, 2,
+        "the target and the oldest snapshot exceed retention"
+    );
+    assert_eq!(
+        db.pastes.list_versions(&paste_id, Some(10)).unwrap(),
+        Some(versions_before.clone())
+    );
+    assert_eq!(db.pastes.get(&paste_id).unwrap().unwrap().content, "v5");
     let reset = db
         .pastes
         .reset_hard_to_version(&paste_id, reset_target, usize::MAX)
@@ -421,6 +441,7 @@ fn hard_reset_prunes_surviving_older_versions_to_retention_limit() {
         .list_versions(&paste_id, Some(10))
         .expect("list versions after reset")
         .expect("paste exists");
+    assert_eq!(count, versions_before.len() - versions_after.len());
     assert_eq!(
         versions_after.len(),
         2,

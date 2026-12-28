@@ -362,6 +362,31 @@ fn with_version_mutation(
     Ok(Json(apply()?.ok_or(AppError::NotFound)?))
 }
 
+/// Preview the snapshot removal count for a hard reset.
+///
+/// # Arguments
+/// - `state`: Application state.
+/// - `id`: Paste identifier from the path.
+/// - `version_id_ms`: Target version id from the path.
+///
+/// # Returns
+/// A JSON object containing the current `snapshots_to_remove` count.
+///
+/// # Errors
+/// Returns an error if the paste or version is missing, the snapshot exceeds the
+/// current size limit, or storage fails.
+pub async fn preview_reset_hard_paste_version(
+    State(state): State<AppState>,
+    Path((id, version_id_ms)): Path<(String, u64)>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let count = state
+        .db
+        .pastes
+        .preview_hard_reset(&id, version_id_ms, state.config.max_paste_size)?
+        .ok_or(AppError::NotFound)?;
+    Ok(Json(serde_json::json!({ "snapshots_to_remove": count })))
+}
+
 /// Reset current paste content to a historical version and prune newer versions.
 ///
 /// # Arguments

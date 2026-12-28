@@ -5,12 +5,12 @@ use super::discovery::test_exports::{
     discovery_probe_response_looks_like_localpaste,
 };
 use super::output::test_exports::error_message_for_response;
+use super::{classify_command, ApiCommand, Cli, Commands, VersionAction};
 use super::{
     format_delete_output, format_diff_output, format_equal_output, format_get_output,
     format_summary_output, normalize_server, paste_id_and_name, quiet_on_closed_stdout,
     resolve_server, resolve_server_with_source, ServerResolutionSource,
 };
-use super::{Cli, Commands};
 use clap::{CommandFactory, Parser};
 use localpaste_core::config::api_addr_file_path_from_env_or_default;
 use localpaste_core::diff::{unified_diff_lines, DiffResponse, EqualResponse};
@@ -537,12 +537,30 @@ fn cli_parses_diff_equal_and_reset_commands() {
 }
 
 #[test]
-fn cli_rejects_reset_hard_without_yes_flag() {
-    let err = match Cli::try_parse_from(["lpaste", "reset-hard", "abc", "123"]) {
-        Ok(_) => panic!("reset-hard must require --yes"),
-        Err(err) => err,
-    };
-    assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+fn cli_previews_hard_reset_without_yes_and_applies_with_it() {
+    for (args, preview) in [(&[][..], true), (&["--yes"][..], false)] {
+        let parsed = Cli::try_parse_from(
+            ["lpaste", "reset-hard", "abc", "123"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+        .expect("parse hard reset");
+        let Ok(ApiCommand::ApplyVersion {
+            action,
+            id,
+            version_id_ms,
+        }) = classify_command(parsed.command)
+        else {
+            panic!("expected version action");
+        };
+        assert_eq!(id, "abc");
+        assert_eq!(version_id_ms, 123);
+        if preview {
+            assert!(matches!(action, VersionAction::PreviewHardReset));
+        } else {
+            assert!(matches!(action, VersionAction::HardReset));
+        }
+    }
 }
 
 #[test]
@@ -637,7 +655,7 @@ fn cli_help_describes_version_and_reset_arguments() {
         .write_long_help(&mut reset_help)
         .expect("reset help should render");
     let reset_help = String::from_utf8(reset_help).expect("reset help utf8");
-    assert!(reset_help.contains("Required acknowledgement for the destructive reset"));
+    assert!(reset_help.contains("Omit to preview the snapshot removal count"));
     assert!(reset_help.contains("Historical version timestamp id in milliseconds"));
 }
 

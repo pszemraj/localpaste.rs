@@ -8,10 +8,10 @@ use crate::{
     },
     error::AppError,
     models::paste::{is_markdown_content, Paste, PasteMeta, RestoreDraft},
-    validation::ensure_paste_content_size,
+    validation::{ensure_paste_content_size, ensure_paste_content_size_bytes},
 };
 use chrono::Utc;
-use redb::ReadableTable;
+use redb::{ReadableDatabase, ReadableTable};
 
 enum VersionAction {
     HardReset,
@@ -19,6 +19,53 @@ enum VersionAction {
 }
 
 impl PasteDb {
+    /// Count snapshots a hard reset would remove from the current history.
+    ///
+    /// # Arguments
+    /// - `paste_id`: Canonical paste id.
+    /// - `version_id_ms`: Target historical version id.
+    /// - `max_paste_size`: Maximum allowed content size for the restored head row.
+    ///
+    /// # Returns
+    /// The count includes the target, newer snapshots, and any older snapshots
+    /// that exceed retention. Returns `None` when the paste or snapshot is missing.
+    ///
+    /// # Errors
+    /// Returns an error on storage access, deserialization, or size-limit failure.
+    pub fn preview_hard_reset(
+        &self,
+        paste_id: &str,
+        version_id_ms: u64,
+        max_paste_size: usize,
+    ) -> Result<Option<usize>, AppError> {
+        let read_txn = self.db.begin_read()?;
+        if read_txn.open_table(PASTES)?.get(paste_id)?.is_none() {
+            return Ok(None);
+        }
+        let versions_meta = read_txn.open_table(PASTE_VERSIONS_META)?;
+        let versions = decode_version_meta_list(
+            versions_meta
+                .get(paste_id)?
+                .as_ref()
+                .map(|value| value.value()),
+        )?;
+        let Some((index, target)) = versions
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.version_id_ms == version_id_ms)
+        else {
+            return Ok(None);
+        };
+        let versions_content = read_txn.open_table(PASTE_VERSIONS_CONTENT)?;
+        if versions_content.get((paste_id, version_id_ms))?.is_none() {
+            return Ok(None);
+        }
+        ensure_paste_content_size_bytes(target.len, max_paste_size)?;
+        let prefix = index + 1;
+        let retained = (versions.len() - prefix).min(self.version_retention_limit());
+        Ok(Some(versions.len() - retained))
+    }
+
     /// Reset current paste content to a historical version and prune newer snapshots.
     ///
     /// # Arguments
@@ -101,13 +148,14 @@ impl PasteDb {
                     .as_ref()
                     .map(|value| value.value()),
             )?;
-            let Some(target_meta) = version_items
+            let Some((target_index, target_meta)) = version_items
                 .iter()
-                .find(|item| item.version_id_ms == version_id_ms)
-                .cloned()
+                .enumerate()
+                .find(|(_, item)| item.version_id_ms == version_id_ms)
             else {
                 return Ok(None);
             };
+            let target_meta = target_meta.clone();
 
             let Some(content_guard) = versions_content.get((paste_id, version_id_ms))? else {
                 return Ok(None);
@@ -120,9 +168,7 @@ impl PasteDb {
             match action {
                 VersionAction::HardReset => {
                     // The target becomes the head. Discard it and all newer history.
-                    let end =
-                        version_items.partition_point(|item| item.version_id_ms >= version_id_ms);
-                    for removed in version_items.drain(..end) {
+                    for removed in version_items.drain(..=target_index) {
                         versions_content.remove((paste_id, removed.version_id_ms))?;
                     }
                 }
