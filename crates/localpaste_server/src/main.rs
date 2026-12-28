@@ -1,11 +1,7 @@
 //! Headless API server entrypoint.
 
 use localpaste_core::DEFAULT_PORT;
-use localpaste_server::{
-    config::Config,
-    db::{backup::BackupManager, Database},
-    serve_router, AppState,
-};
+use localpaste_server::{config::Config, db::backup::BackupManager, serve_router, AppState};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -176,22 +172,8 @@ fn print_help() {
 }
 
 fn run_backup(config: &Config) -> anyhow::Result<()> {
-    let db_file = database_file_path(config);
-    let db_dir = Path::new(&config.db_path);
-
-    if db_file.is_file() {
-        let backup_manager = BackupManager::from_env(&config.db_path)?;
-        let temp_db = Database::new(&config.db_path)?;
-        let backup_path = backup_manager.create_backup(temp_db.db.as_ref())?;
+    if let Some(backup_path) = config.backup_database()? {
         println!("Database backed up to: {}", backup_path);
-    } else if db_dir.is_dir() && localpaste_server::db::looks_like_legacy_sled_layout(db_dir)? {
-        anyhow::bail!(
-            "Detected legacy sled database files in '{}' but '{}' is missing.\n\
-             Backup mode only supports the current redb layout.\n\
-             Copy this directory manually to preserve legacy data before continuing.",
-            db_dir.display(),
-            db_file.display()
-        );
     } else {
         println!("No existing database to backup");
     }

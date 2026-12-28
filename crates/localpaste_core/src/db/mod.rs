@@ -481,10 +481,13 @@ impl Database {
             ))
         })?;
 
-        Self::open_locked(path, Arc::new(lock::acquire_owner_lock_for_lifetime(path)?))
+        let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(path)?);
+        let db_file = db_dir.join(REDB_FILE_NAME);
+        let existed = db_file.is_file();
+        Self::finish_open(path, guard, RedbDatabase::create(db_file), existed)
     }
 
-    /// Open a store without releasing the owner lock acquired during migration.
+    /// Open an existing store under its owner lock without creating a missing database.
     ///
     /// # Arguments
     /// - `path`: Directory covered by the guard.
@@ -494,16 +497,23 @@ impl Database {
     /// The opened database.
     ///
     /// # Errors
-    /// Returns an error if redb or startup repairs fail.
+    /// Returns an error if the file disappeared, redb refuses it or startup repairs fail.
     pub(crate) fn open_locked(
         path: &str,
         guard: Arc<lock::OwnerLockGuard>,
     ) -> Result<Self, AppError> {
-        let db_dir = Path::new(path);
+        let db_file = Path::new(path).join(REDB_FILE_NAME);
+        Self::finish_open(path, guard, RedbDatabase::open(db_file), true)
+    }
+
+    fn finish_open(
+        path: &str,
+        guard: Arc<lock::OwnerLockGuard>,
+        opened: Result<RedbDatabase, DatabaseError>,
+        db_file_existed: bool,
+    ) -> Result<Self, AppError> {
         let owner_lock_guard = Some(guard);
-        let db_file = db_dir.join(REDB_FILE_NAME);
-        let db_file_existed = db_file.is_file();
-        let db = match RedbDatabase::create(&db_file) {
+        let db = match opened {
             Ok(db) => Arc::new(db),
             Err(DatabaseError::DatabaseAlreadyOpen) => match localpaste_process_probe() {
                 ProcessProbeResult::Running => {

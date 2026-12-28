@@ -1,9 +1,20 @@
 //! Move an unambiguous cache store on writer startup. Discovery never writes.
 
 use super::Config;
+use crate::db::{
+    backup::BackupManager, lock, looks_like_legacy_sled_layout, tables::REDB_FILE_NAME,
+};
 use crate::{AppError, Database};
+use std::{path::Path, sync::Arc};
 
 impl Config {
+    #[cfg(not(windows))]
+    fn uses_cache_default(&self) -> bool {
+        std::env::var("DB_PATH").map_or(true, |path| path.trim().is_empty())
+            && Path::new(&self.db_path) == super::default_store::cache_store()
+            && Path::new(&self.db_path) != super::default_store::persistent_store()
+    }
+
     /// Open the configured store and update its path after a successful default-store move.
     ///
     /// # Returns
@@ -13,13 +24,42 @@ impl Config {
     /// Returns an error if ownership, store selection or startup fails.
     pub fn open_database(&mut self) -> Result<Database, AppError> {
         #[cfg(not(windows))]
-        if std::env::var("DB_PATH").map_or(true, |path| path.trim().is_empty())
-            && std::path::Path::new(&self.db_path) == super::default_store::cache_store()
-            && std::path::Path::new(&self.db_path) != super::default_store::persistent_store()
-        {
+        if self.uses_cache_default() {
             return move_store::open_cache_store(self);
         }
         Database::new(&self.db_path)
+    }
+
+    /// Back up the selected store in place without starting a migration.
+    ///
+    /// # Returns
+    /// The new backup path, or `None` if no store exists.
+    ///
+    /// # Errors
+    /// Fails if the selected store moved, is locked or cannot be backed up.
+    pub fn backup_database(&self) -> Result<Option<String>, AppError> {
+        let dir = Path::new(&self.db_path);
+        if !dir.join(REDB_FILE_NAME).is_file() {
+            if dir.is_dir() && looks_like_legacy_sled_layout(dir)? {
+                return Err(AppError::StorageMessage(format!(
+                    "Detected legacy sled database files in '{}'. Backup mode requires {REDB_FILE_NAME}.",
+                    dir.display()
+                )));
+            }
+            // Discovery selects the cache only if it contains an existing store.
+            #[cfg(not(windows))]
+            if self.uses_cache_default() {
+                return Err(AppError::StorageMessage(
+                    "The cache database moved before backup. Retry with the active store.".into(),
+                ));
+            }
+            return Ok(None);
+        }
+        let manager = BackupManager::from_env(&self.db_path)?;
+        let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(&self.db_path)?);
+        // Migration may have retired the file between discovery and locking.
+        let db = Database::open_locked(&self.db_path, guard)?;
+        manager.create_backup(&db.db).map(Some)
     }
 }
 
@@ -29,12 +69,9 @@ mod move_store {
         default_db_path, has_store, path_string, persistent_store, RECOVERY,
     };
     use super::*;
-    use crate::db::{
-        lock, looks_like_legacy_sled_layout,
-        tables::{PASTES, REDB_FILE_NAME},
-    };
+    use crate::db::tables::PASTES;
     use redb::ReadableDatabase;
-    use std::{fs, io::ErrorKind, path::Path, sync::Arc};
+    use std::{fs, io::ErrorKind};
     use tempfile::TempPath;
 
     fn storage(err: impl std::fmt::Display) -> AppError {
@@ -251,6 +288,12 @@ mod tests {
                 api_addr_file_path_from_env_or_default().unwrap(),
                 new.join(".api-addr")
             );
+            assert!(!old.join("data.redb").exists());
+            assert!(stale_config.backup_database().is_err());
+            // Migration can also win after backup's file check, before its lock.
+            let path = &stale_config.db_path;
+            let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(path).unwrap());
+            assert!(Database::open_locked(path, guard).is_err());
             assert!(!old.join("data.redb").exists());
             drop(db);
 
