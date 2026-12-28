@@ -6,21 +6,13 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
-import urllib.error
-import urllib.request
 from contextlib import ExitStack
-from operator import itemgetter
 from pathlib import Path
 
 
-def wait_for(predicate, description, timeout=15):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if value := predicate():
-            return value
-        time.sleep(0.05)
-    raise RuntimeError(f"timed out waiting for {description}")
+from nav_probe_common import (
+    read_frames, paste_rows_equal, read_api, read_api_endpoint, read_pastes, wait_for,
+)
 
 
 def stop(process):
@@ -84,14 +76,6 @@ def run(scenario, log, executable, scratch, cleanup):
         env[f"XDG_{name}_HOME"] = str(scratch / name.lower())
 
     endpoint = None
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-    def api(path="/api/pastes", payload=None):
-        data = json.dumps(payload).encode() if payload is not None else None
-        request = urllib.request.Request(endpoint + path, data=data,
-                                         headers={"Content-Type": "application/json"})
-        with opener.open(request, timeout=2) as response:
-            return json.load(response)
 
     def start(record=False):
         nonlocal endpoint
@@ -105,34 +89,17 @@ def run(scenario, log, executable, scratch, cleanup):
             gui = subprocess.Popen([executable], env=launch_env, stdout=stdout, stderr=stdout)
         cleanup.callback(stop, gui)
 
-        def ready():
-            nonlocal endpoint
-            if gui.poll() is not None:
-                raise RuntimeError(f"GUI exited with status {gui.returncode}")
-            try:
-                endpoint = address_file.read_text().strip()
-                return endpoint and isinstance(api(), list)
-            except (FileNotFoundError, urllib.error.URLError):
-                return False
-
-        wait_for(ready, "isolated GUI API")
+        endpoint = wait_for(lambda: read_api_endpoint(gui, address_file), "isolated GUI API")
         return gui
 
-    def frames():
-        if not log.exists():
-            return []
-        # Each frame ends in a newline. The writer can be midway through the last frame.
-        records = (json.loads(line) for line in log.read_bytes().split(b"\n")[:-1] if line)
-        return [frame for frame in records if frame.get("scenario") == scenario_id]
-
     def frame_where(predicate):
-        records = frames()
+        records = read_frames(log, scenario_id)
         if records and predicate(records[-1]):
             return records[-1]
         return None
 
     def events_after(index):
-        return [event for frame in frames() if frame["frame_index"] > index for event in frame["raw_events"]]
+        return [event for frame in read_frames(log, scenario_id) if frame["frame_index"] > index for event in frame["raw_events"]]
 
     def focused_body(content):
         expected_hash = buffer_hash(content)
@@ -140,14 +107,11 @@ def run(scenario, log, executable, scratch, cleanup):
                         and frame["editor"]["buffer_hash"] == expected_hash),
                         f"focused editor containing {content!r}")
 
-    def rows():
-        return [api("/api/paste/" + row["id"]) for row in api()]
-
     def save(content, pasted_id):
         xdo("key", "ctrl+s")
 
         def saved():
-            current = rows()
+            current = read_pastes(endpoint)
             bodies = {row["id"]: row["content"] for row in current}
             expected = {original_id: draft}
             expected[pasted_id] = content
@@ -156,7 +120,7 @@ def run(scenario, log, executable, scratch, cleanup):
         return wait_for(saved, f"persisted {content!r}")
 
     seed_gui = start()
-    original = api("/api/paste", {"content": seed, "name": "Paste probe original", "tags": ["probe"],
+    original = read_api(endpoint, "/api/paste", {"content": seed, "name": "Paste probe original", "tags": ["probe"],
                                   "language": "markdown", "language_is_manual": True})
     original_id = original["id"]
     stop(seed_gui)
@@ -173,7 +137,7 @@ def run(scenario, log, executable, scratch, cleanup):
     xdo("key", "ctrl+End")
     xdo("type", "unsaved")
     focused_body(draft)
-    if api("/api/paste/" + original_id)["content"] != seed:
+    if read_api(endpoint, "/api/paste/" + original_id)["content"] != seed:
         raise RuntimeError("the original paste was already saved before the clipboard test")
 
     busy = subprocess.Popen(["sh", "-c", "while :; do :; done"])
@@ -182,7 +146,7 @@ def run(scenario, log, executable, scratch, cleanup):
         other = subprocess.Popen(["xmessage", "-title", "Paste probe clipboard source", "Clipboard source"],
                                  env=env)
         cleanup.callback(stop, other)
-        before_blur = frames()[-1]["frame_index"]
+        before_blur = read_frames(log, scenario_id)[-1]["frame_index"]
         focus(wait_for(lambda: find_window("--name", "^Paste probe clipboard source$"), "clipboard window"))
         wait_for(lambda: any(event["kind"] == "WindowFocused(false)"
                              for event in events_after(before_blur)), "GUI focus loss")
@@ -200,7 +164,7 @@ def run(scenario, log, executable, scratch, cleanup):
 
     wait_for(owns_clipboard, "X11 clipboard owner")
     if config["switch_apps"]:
-        before_return = frames()[-1]["frame_index"]
+        before_return = read_frames(log, scenario_id)[-1]["frame_index"]
         focus(window)
         wait_for(lambda: any(event["kind"] == "WindowFocused(true)"
                              for event in events_after(before_return)), "GUI focus return")
@@ -212,7 +176,7 @@ def run(scenario, log, executable, scratch, cleanup):
         wait_for(lambda: frame_where(lambda frame: frame["app"]["shortcut_help_open"]), "F1 help")
 
     # Send dismissal and paste in one native batch, with no hold or pause between chords.
-    before = frames()[-1]["frame_index"]
+    before = read_frames(log, scenario_id)[-1]["frame_index"]
     xdo("key", "--delay", "0", *(["Escape"] if config["dismiss_help"] else []), *scenario["keys"])
     observed = focused_body(edited)
     pasted_id = observed["app"]["selected_id"]
@@ -232,8 +196,7 @@ def run(scenario, log, executable, scratch, cleanup):
 
     stop(gui)
     start()
-    restored = rows()
-    by_id = itemgetter("id")
+    restored = read_pastes(endpoint)
     original = next(row for row in persisted if row["id"] == original_id)
     observed.update(event="nav_probe_paste_result", paste={
         "original_content": original["content"],
@@ -244,7 +207,7 @@ def run(scenario, log, executable, scratch, cleanup):
         "count": len(persisted),
         "other_contents": sorted(row["content"] for row in persisted if row["id"] != original_id),
         "native_paste_seen": any(event["kind"] == "paste" for event in native_events),
-        "restart_equal": sorted(persisted, key=by_id) == sorted(restored, key=by_id),
+        "restart_equal": paste_rows_equal(persisted, restored, include_timestamps=True),
         "api_rows": persisted,
         "undo_editor_content": next(row["content"] for row in undo_rows if row["id"] == pasted_id),
     })

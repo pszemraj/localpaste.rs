@@ -8,31 +8,20 @@ state; all editing, selection, focus transfer and pasting use native events.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
 import json
 import os
 from pathlib import Path
 import shutil
 import signal
-import socket
 import subprocess
 import tempfile
 import time
 from types import FrameType
 from typing import Any
-import urllib.error
-import urllib.request
 
-
-def wait_for(predicate: Callable[[], Any], description: str, timeout: float = 15) -> Any:
-    """Poll predicate until it returns a truthy value, or raise RuntimeError after timeout."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = predicate()
-        if value:
-            return value
-        time.sleep(0.1)
-    raise RuntimeError(f"timed out waiting for {description}")
+from nav_probe_common import (
+    read_frames, paste_rows_equal, read_api, read_api_endpoint, read_pastes, wait_for,
+)
 
 
 def main() -> None:
@@ -55,11 +44,10 @@ def main() -> None:
     mode = config["mode"]
     clipboard = config["clipboard"]
     scratch = Path(tempfile.mkdtemp(prefix="localpaste-paste-"))
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    endpoint = f"http://127.0.0.1:{port}"
-    env = dict(os.environ, DB_PATH=str(scratch / "db"), PORT=str(port), LP_SERVER=endpoint,
+    db_path = scratch / "db"
+    address_file = db_path / ".api-addr"
+    endpoint = ""
+    env = dict(os.environ, DB_PATH=str(db_path), BIND="127.0.0.1:0", ALLOW_PUBLIC_ACCESS="0",
                LOCALPASTE_NAV_PROBE_LOG=str(args.log), LOCALPASTE_NAV_PROBE_SCENARIO=args.scenario)
     # A real persisted fixture must not be replaced by the navigation-only seed.
     for key in list(env):
@@ -90,34 +78,14 @@ def main() -> None:
         driver("type", "--text", text, pid=pid or process.pid)
         time.sleep(0.2)
 
-    def api(path: str = "/api/pastes", payload: dict[str, Any] | None = None) -> Any:
-        """Call the isolated GUI API (POST when payload is given) and return the decoded JSON."""
-        data = json.dumps(payload).encode() if payload is not None else None
-        request = urllib.request.Request(endpoint + path, data=data, headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=2) as response:
-            return json.load(response)
-
-    def ready() -> bool:
-        """Return whether the GUI API answers, raising if the GUI process has already exited."""
-        if process.poll() is not None:
-            raise RuntimeError("GUI exited before API readiness")
-        try:
-            api()
-            return True
-        except (OSError, urllib.error.URLError):
-            return False
-
-    def all_pastes() -> list[Any]:
-        """Fetch the full record of every stored paste through the API."""
-        return [api("/api/paste/" + row["id"]) for row in api()]
-
     def start(restart: bool = False, clear_selection: bool = False) -> None:
         """Launch the GUI on the isolated database and wait for its API and native window.
 
         restart logs under the scenario id suffixed with __restart, and clear_selection starts the
         GUI with no paste selected.
         """
-        nonlocal process
+        nonlocal process, endpoint
+        address_file.unlink(missing_ok=True)
         launch_env = dict(env)
         if restart:
             launch_env["LOCALPASTE_NAV_PROBE_SCENARIO"] += "__restart"
@@ -125,7 +93,7 @@ def main() -> None:
             launch_env["LOCALPASTE_NAV_PROBE_CLEAR_SELECTION"] = "1"
         with stdout_path.open("ab") as stdout:
             process = subprocess.Popen([str(args.exe)], env=launch_env, stdout=stdout, stderr=stdout)
-        wait_for(ready, "isolated GUI API")
+        endpoint = wait_for(lambda: read_api_endpoint(process, address_file), "isolated GUI API")
         def native_ready() -> bool:
             """Return whether the native driver can activate the GUI window."""
             return subprocess.run([str(args.driver), "activate", "--pid", str(process.pid)],
@@ -142,27 +110,13 @@ def main() -> None:
             process.wait(timeout=10)
             process = None
 
-    def frames() -> list[dict[str, Any]]:
-        """Return the nav_probe_frame records logged for this scenario, skipping partial lines."""
-        if not args.log.exists():
-            return []
-        records = []
-        for line in args.log.read_text().splitlines():
-            try:
-                frame = json.loads(line)
-            except json.JSONDecodeError:
-                continue  # The GUI may currently be writing its last record.
-            if frame.get("scenario") == args.scenario and frame.get("event") == "nav_probe_frame":
-                records.append(frame)
-        return records
-
     def snapshot() -> list[dict[str, Any]]:
         """Return the native accessibility snapshot rows of the GUI window."""
         return json.loads(driver("snapshot", pid=process.pid))
 
     def latest() -> dict[str, Any]:
         """Return the most recent logged frame for this scenario."""
-        return frames()[-1]
+        return read_frames(args.log, args.scenario, event="nav_probe_frame")[-1]
 
     def capture_result(result: dict[str, Any]) -> None:
         """Under --capture, write result for a screenshot and wait for the resume marker."""
@@ -178,7 +132,7 @@ def main() -> None:
 
     try:
         start()
-        original = api("/api/paste", {"content": scenario["seed"]["text"], "name": "Paste probe original",
+        original = read_api(endpoint, "/api/paste", {"content": scenario["seed"]["text"], "name": "Paste probe original",
                                       "language": "markdown", "language_is_manual": True, "tags": ["probe"]})
         # Refresh through the picker and open the actual stored body.
         key(40, "command", "shift")
@@ -257,7 +211,7 @@ def main() -> None:
         time.sleep(1.5)
         ui = snapshot()
         observed = latest()
-        rows = all_pastes()
+        rows = read_pastes(endpoint)
         current_original = next(row for row in rows if row["id"] == original["id"])
         focused_fields = [row.get("value", "") for row in ui if row.get("role") == "AXTextField" and row.get("focused")]
         result = {
@@ -268,7 +222,7 @@ def main() -> None:
             "query": focused_fields[0] if focused_fields else None,
             "before_selected": before["app"]["selected_id"],
             "before_editor_focused": before["focus"]["virtual_editor"],
-            "native_paste_seen": any(event.get("kind") == "paste" for frame in frames() for event in frame["raw_events"]),
+            "native_paste_seen": any(event.get("kind") == "paste" for frame in read_frames(args.log, args.scenario, event="nav_probe_frame") for event in frame["raw_events"]),
             "switched_away_seen": switched_away, "switched_back_seen": switched_back,
             "precondition_failure": precondition, "db_path": env["DB_PATH"], "endpoint": endpoint,
             "key_delay_ms": args.key_delay_ms, "api_rows": rows, "native_ui": ui,
@@ -283,12 +237,8 @@ def main() -> None:
         result["clipboard_restored"] = True
         stop()
         start(restart=True)
-        restored = all_pastes()
-        # Compare every field except timestamps, which are not content semantics.
-        def stable(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            """Return items sorted by id with the created_at and updated_at timestamps removed."""
-            return sorted([{k: v for k, v in item.items() if k not in ("updated_at", "created_at")} for item in items], key=lambda x: x["id"])
-        result["restart_equal"] = stable(rows) == stable(restored)
+        restored = read_pastes(endpoint)
+        result["restart_equal"] = paste_rows_equal(rows, restored, include_timestamps=False)
         observed.update(event="nav_probe_paste_result", paste=result)
         with args.log.open("a") as log:
             log.write(json.dumps(observed) + "\n")

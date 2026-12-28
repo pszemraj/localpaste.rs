@@ -11,6 +11,8 @@ import sys
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from nav_probe_common import read_frames
+
 WINDOWS_SEND_KEY_NAMES = (
     "LEFT",
     "RIGHT",
@@ -241,30 +243,6 @@ def load_json_file(path: Path, label: str) -> Any:
             file=sys.stderr,
         )
     return None
-
-
-def load_ndjson_frames(path: Path) -> list[dict[str, Any]] | None:
-    """Load NDJSON probe frames, printing an error and returning None on a read or parse failure."""
-    try:
-        lines = path.read_text("utf-8").splitlines()
-    except OSError as exc:
-        print(f"failed to read navigation probe log {path}: {exc}", file=sys.stderr)
-        return None
-
-    frames = []
-    for line_no, line in enumerate(lines, start=1):
-        if not line.strip():
-            continue
-        try:
-            frames.append(json.loads(line))
-        except json.JSONDecodeError as exc:
-            print(
-                "invalid navigation probe NDJSON at "
-                f"{path}:{line_no}:{exc.colno}: {exc.msg}",
-                file=sys.stderr,
-            )
-            return None
-    return frames
 
 
 def windows_send_key_name(chord: str) -> str | None:
@@ -874,8 +852,13 @@ def main() -> int:
         log_path = args.log
         spec_path = args.spec
 
-    frames = load_ndjson_frames(log_path)
-    if frames is None:
+    try:
+        frames = read_frames(log_path)
+    except OSError as exc:
+        print(f"failed to read navigation probe log {log_path}: {exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
         return 1
     spec = load_json_file(spec_path, "spec")
     if spec is None:
