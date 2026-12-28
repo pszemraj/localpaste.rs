@@ -2479,6 +2479,7 @@ dependencies = [
  "localpaste_core",
  "reqwest",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

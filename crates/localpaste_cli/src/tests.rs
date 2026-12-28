@@ -23,49 +23,38 @@ use std::net::TcpListener;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct DiscoveryTestEnv {
     _db_path_guard: EnvGuard,
     _lp_server_guard: EnvGuard,
+    _db_dir: tempfile::TempDir,
     discovery_path: std::path::PathBuf,
 }
 
 impl DiscoveryTestEnv {
     fn new(label: &str, lp_server: Option<&str>) -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let db_path = std::env::temp_dir().join(format!("lpaste-cli-{}-{}", label, nonce));
-        let db_path = db_path.join("db");
-        let db_path_string = db_path.to_string_lossy().to_string();
-        let db_path_guard = EnvGuard::set("DB_PATH", db_path_string.as_str());
+        let db_dir = tempfile::Builder::new()
+            .prefix(&format!("lpaste-cli-{label}-"))
+            .tempdir()
+            .expect("create discovery dir");
+        let db_path_guard = EnvGuard::set("DB_PATH", &db_dir.path().to_string_lossy());
         let lp_server_guard = match lp_server {
             Some(value) => EnvGuard::set("LP_SERVER", value),
             None => EnvGuard::remove("LP_SERVER"),
         };
 
         let discovery_path = api_addr_file_path_from_env_or_default().unwrap();
-        if let Some(parent) = discovery_path.parent() {
-            std::fs::create_dir_all(parent).expect("create discovery dir");
-        }
 
         Self {
             _db_path_guard: db_path_guard,
             _lp_server_guard: lp_server_guard,
+            _db_dir: db_dir,
             discovery_path,
         }
     }
 
     fn write_discovery(&self, value: &str) {
         std::fs::write(&self.discovery_path, value).expect("write discovery");
-    }
-}
-
-impl Drop for DiscoveryTestEnv {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.discovery_path);
     }
 }
 
