@@ -214,6 +214,8 @@ pub(crate) struct LocalPasteApp {
     window_shown_once: bool,
     window_checked: bool,
     last_refresh_at: Instant,
+    list_refresh_sent_at: Option<Instant>,
+    list_refresh_pending: bool,
     api_refresh: Arc<api_refresh::ApiRefresh>,
     refreshed_query_generation: Option<u64>,
     backend_event_poll_until: Option<Instant>,
@@ -424,7 +426,6 @@ struct QueryPerfCounters {
     search_skipped_cached: u64,
     search_skipped_debounce: u64,
     search_last_roundtrip_ms: Option<f32>,
-    list_last_sent_at: Option<Instant>,
     search_last_sent_at: Option<Instant>,
 }
 

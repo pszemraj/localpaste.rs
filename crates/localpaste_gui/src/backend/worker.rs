@@ -45,12 +45,20 @@ impl BackendHandle {
         self.query_clock.attach_repaint_context(context);
     }
 
-    /// Returns the current generation for validating a received query outcome.
+    /// Returns the current generation for coalescing refresh notifications.
     ///
     /// # Returns
     /// The current query generation counter.
     pub fn current_query_generation(&self) -> u64 {
         self.query_clock.current()
+    }
+
+    /// Returns the generation of local writes for validating query outcomes.
+    ///
+    /// # Returns
+    /// The current local write generation.
+    pub(crate) fn current_local_query_generation(&self) -> u64 {
+        self.query_clock.current_local()
     }
 
     /// Cancel a search when the sidebar's query was cleared.

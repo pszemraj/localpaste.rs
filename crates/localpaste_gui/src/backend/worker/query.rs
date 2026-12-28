@@ -80,6 +80,7 @@ impl<K: PartialEq> CachedItems<K> {
 /// Shared write generation and delivery settings for both query workers.
 pub(super) struct QueryClock {
     generation: Arc<AtomicU64>,
+    local_generation: Arc<AtomicU64>,
     tagged: Arc<AtomicBool>,
     repaint_context: Arc<std::sync::OnceLock<eframe::egui::Context>>,
 }
@@ -114,14 +115,24 @@ impl QueryClock {
         self.generation.load(Ordering::Acquire)
     }
 
+    /// Return the generation used to protect GUI mutations from older replies.
+    ///
+    /// # Returns
+    /// The current generation of local writes.
+    pub(super) fn current_local(&self) -> u64 {
+        self.local_generation.load(Ordering::Acquire)
+    }
+
     fn advance(&self) {
+        // Invalidate caches before exposing the new generation to tagged reads.
         self.generation.fetch_add(1, Ordering::AcqRel);
+        self.local_generation.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Record the generation for a query outcome when tagging is enabled.
     ///
     /// # Arguments
-    /// - `generation`: Generation captured before the read.
+    /// - `generation`: Local write generation captured before the read.
     /// - `event`: Completed list or search query outcome.
     ///
     /// # Returns
@@ -203,7 +214,7 @@ impl QueryCache {
         self.clock.advance();
     }
 
-    fn refresh_generation(&mut self) -> u64 {
+    fn refresh_generation(&mut self) {
         let generation = self.clock.current();
         if generation != self.generation && (self.list.is_populated() || self.search.is_populated())
         {
@@ -212,7 +223,6 @@ impl QueryCache {
             self.invalidations = self.invalidations.saturating_add(1);
         }
         self.generation = generation;
-        generation
     }
 }
 
@@ -294,6 +304,7 @@ fn fetch_search_items(
 }
 
 /// Logical search pathways supported by backend query handlers.
+#[derive(PartialEq, Eq)]
 pub(super) enum SearchRoute {
     Standard {
         collection: SidebarCollection,
@@ -310,7 +321,8 @@ pub(super) enum SearchRoute {
 /// - `folder_id`: Optional folder filter.
 pub(super) fn handle_list_pastes(state: &mut WorkerState, folder_id: Option<String>) {
     let started = Instant::now();
-    let generation = state.query_cache.refresh_generation();
+    let generation = state.query_cache.clock.current_local();
+    state.query_cache.refresh_generation();
     let key = ListCacheKey {
         folder_id: folder_id.clone(),
     };
@@ -346,7 +358,7 @@ pub(super) fn handle_list_pastes(state: &mut WorkerState, folder_id: Option<Stri
         Err(err) => {
             error!("backend list failed: {err}");
             CoreEvent::Error {
-                source: CoreErrorSource::Other,
+                source: CoreErrorSource::ListPastes,
                 message: format!("List failed: {err}"),
             }
         }
@@ -361,7 +373,7 @@ pub(super) fn handle_list_pastes(state: &mut WorkerState, folder_id: Option<Stri
 /// # Arguments
 /// - `state`: Worker state containing read access and cached results.
 /// - `request`: Search inputs and the surface receiving the outcome.
-/// - `canceled`: Whether a newer request or write invalidated this search.
+/// - `canceled`: Whether the search was canceled or invalidated by a local write.
 /// # Returns
 /// The result or error event, which the worker can discard if canceled.
 pub(super) fn handle_search(

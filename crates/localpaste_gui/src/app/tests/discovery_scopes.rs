@@ -825,7 +825,9 @@ fn duplicate_sidebar_success_recovers_current_failure_without_retry() {
     harness.app.maybe_dispatch_search();
     let _ = recv_cmd(&harness.cmd_rx);
     // Refresh may dispatch the same request again before the first one replies.
-    harness.app.search_last_sent.clear();
+    harness.app.apply_event(CoreEvent::PasteList {
+        items: harness.app.all_pastes.clone(),
+    });
     harness.app.maybe_dispatch_search();
     let _ = recv_cmd(&harness.cmd_rx);
     let failure = |message: &str| CoreEvent::SearchFailed {

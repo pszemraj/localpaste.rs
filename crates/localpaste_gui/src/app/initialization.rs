@@ -207,6 +207,8 @@ impl LocalPasteApp {
             window_shown_once: false,
             window_checked: false,
             last_refresh_at: Instant::now(),
+            list_refresh_sent_at: None,
+            list_refresh_pending: false,
             api_refresh: Arc::new(api_refresh::ApiRefresh::default()),
             refreshed_query_generation: None,
             backend_event_poll_until: None,

@@ -19,6 +19,7 @@ pub(super) enum SearchConsumer {
 }
 
 /// Query inputs forwarded from the interactive worker.
+#[derive(PartialEq, Eq)]
 pub(super) struct SearchRequest {
     pub(super) route: query::SearchRoute,
     pub(super) query: String,
@@ -37,20 +38,20 @@ impl SearchRequest {
 
 struct SearchWork {
     request: SearchRequest,
-    canceled: Arc<AtomicBool>,
+    canceled: AtomicBool,
 }
 
 #[derive(Default)]
 struct SearchInbox {
-    latest: Option<Arc<AtomicBool>>,
-    pending: Option<SearchWork>,
+    latest: Option<Arc<SearchWork>>,
+    pending: Option<Arc<SearchWork>>,
     closed: bool,
 }
 
 impl SearchInbox {
     fn cancel(&mut self) {
         if let Some(latest) = self.latest.take() {
-            latest.store(true, Ordering::Relaxed);
+            latest.canceled.store(true, Ordering::Relaxed);
         }
         self.pending = None;
     }
@@ -141,7 +142,7 @@ impl SearchWorker {
         }
     }
 
-    /// Replace the pending request for the same search surface.
+    /// Queue one refresh or replace an obsolete request for the same surface.
     ///
     /// # Panics
     /// Panics when the search mailbox mutex is poisoned.
@@ -175,20 +176,23 @@ impl SearchLane {
             .name(thread_name.into())
             .spawn(move || {
                 while let Some(work) = worker_mailbox.next() {
-                    let generation = clock.current();
-                    let canceled =
-                        || work.canceled.load(Ordering::Relaxed) || clock.current() != generation;
+                    let generation = clock.current_local();
+                    let canceled = || {
+                        work.canceled.load(Ordering::Relaxed) || clock.current_local() != generation
+                    };
                     let event = search(&work.request, &canceled);
-                    // Serialize acceptance/publication with submission. A newer
-                    // request accepted during the scan owns the next reply.
+                    // Serialize publication with submission. A changed query
+                    // owns the next reply, while a refresh can wait its turn.
                     let mut inbox = worker_mailbox.inbox.lock().expect("search mailbox");
                     if work.canceled.load(Ordering::Relaxed) || inbox.closed {
                         continue;
                     }
-                    if clock.current() != generation {
+                    if clock.current_local() != generation {
                         inbox.pending = Some(work);
                     } else {
-                        inbox.latest = None;
+                        if inbox.pending.is_none() {
+                            inbox.latest = None;
+                        }
                         if evt_tx.send(clock.tag(generation, event)).is_err() {
                             break;
                         }
@@ -206,10 +210,19 @@ impl SearchLane {
 
     fn submit(&self, request: SearchRequest) {
         let mut inbox = self.mailbox.inbox.lock().expect("search mailbox");
-        inbox.cancel();
-        let canceled = Arc::new(AtomicBool::new(false));
-        inbox.latest = Some(Arc::clone(&canceled));
-        inbox.pending = Some(SearchWork { request, canceled });
+        let work =
+            if let Some(latest) = inbox.latest.as_ref().filter(|work| work.request == request) {
+                latest.clone()
+            } else {
+                inbox.cancel();
+                let work = Arc::new(SearchWork {
+                    request,
+                    canceled: AtomicBool::new(false),
+                });
+                inbox.latest = Some(work.clone());
+                work
+            };
+        inbox.pending = Some(work);
         self.mailbox.ready.notify_one();
     }
 
@@ -219,7 +232,7 @@ impl SearchLane {
 }
 
 impl SearchMailbox {
-    fn next(&self) -> Option<SearchWork> {
+    fn next(&self) -> Option<Arc<SearchWork>> {
         let mut inbox = self.inbox.lock().expect("search mailbox");
         loop {
             if inbox.closed {

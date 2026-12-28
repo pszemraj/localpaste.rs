@@ -125,7 +125,7 @@ pub enum CoreCmd {
 pub enum CoreEvent {
     /// Completed database backup with its published path or failure message.
     DatabaseBackupFinished { result: Result<String, String> },
-    /// A query outcome with the database generation it read.
+    /// A query outcome with the local write generation it read.
     QueryAt {
         generation: u64,
         event: Box<CoreEvent>,
@@ -257,6 +257,7 @@ pub enum CoreEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreErrorSource {
     Other,
+    ListPastes,
     CreatePaste(u64),
     SaveContent,
     SaveMetadata,

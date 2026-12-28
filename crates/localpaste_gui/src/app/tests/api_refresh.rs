@@ -1,6 +1,7 @@
 //! API-driven query refresh and stale response handling.
 
 use super::*;
+use crate::backend::CoreErrorSource;
 use std::sync::atomic::Ordering;
 
 fn query_reply(generation: u64, event: CoreEvent) -> CoreEvent {
@@ -16,20 +17,21 @@ fn committed_api_writes_coalesce_and_reissue_open_queries() {
     let app = &mut harness.app;
     let ctx = egui::Context::default();
     app.set_search_query("needle".into());
+    app.search_last_input_at = None;
     app.open_paste_picker();
     app.set_paste_picker_query("needle".into());
     app.palette_search_last_sent = "needle".into();
+    app.palette_search_last_input_at = None;
     app.palette_search_pending = true;
     app.palette_search_results = vec![test_summary("old", "Old match", None, 7)];
     let generation = app.backend.query_generation();
-    let stale = generation.load(Ordering::Acquire);
     events
         .send(query_reply(
-            stale,
+            0,
             CoreEvent::PaletteSearchResults {
                 scope: app.paste_picker_scope,
                 query: "needle".into(),
-                items: vec![test_summary("old", "Old match", None, 7)],
+                items: vec![test_summary("old", "In-flight match", None, 7)],
             },
         ))
         .unwrap();
@@ -45,13 +47,11 @@ fn committed_api_writes_coalesce_and_reissue_open_queries() {
     ));
     app.poll_background_work(&ctx);
     assert!(harness.cmd_rx.is_empty());
-    assert!(app.palette_search_results.is_empty());
-    assert!(app.search_last_input_at.is_none());
+    assert_eq!(app.palette_search_results[0].name, "In-flight match");
 
     let item = test_summary("alpha", "New match", None, 7);
-    let refreshed = generation.load(Ordering::Acquire);
     app.apply_event(query_reply(
-        refreshed,
+        0,
         CoreEvent::PasteList {
             items: vec![item.clone()],
         },
@@ -67,7 +67,7 @@ fn committed_api_writes_coalesce_and_reissue_open_queries() {
         CoreCmd::SearchPastes { query, .. } if query == "needle"
     ));
     app.apply_event(query_reply(
-        refreshed,
+        0,
         CoreEvent::PaletteSearchResults {
             scope: app.paste_picker_scope,
             query: "needle".into(),
@@ -81,19 +81,59 @@ fn committed_api_writes_coalesce_and_reissue_open_queries() {
 fn stale_list_reply_schedules_refresh_after_local_save() {
     let (mut harness, _events) = make_app_with_event_tx();
     let app = &mut harness.app;
-    let generation = app.backend.query_generation();
-    let stale = generation.fetch_add(1, Ordering::AcqRel);
-    let result = || query_reply(stale, CoreEvent::PasteList { items: vec![] });
-    app.apply_event(result());
-    assert_eq!(app.all_pastes[0].id, "alpha");
-
-    app.poll_background_work(&egui::Context::default());
+    app.request_refresh();
     assert!(matches!(
         recv_cmd(&harness.cmd_rx),
         CoreCmd::ListPastes { .. }
     ));
-    app.apply_event(result());
-    app.poll_background_work(&egui::Context::default());
+    let current = app.backend.current_local_query_generation();
+    app.apply_event(query_reply(
+        current.wrapping_sub(1),
+        CoreEvent::PasteList { items: vec![] },
+    ));
+    assert_eq!(app.all_pastes[0].id, "alpha");
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::ListPastes { .. }
+    ));
+    let items = app.all_pastes.clone();
+    app.apply_event(query_reply(current, CoreEvent::PasteList { items }));
+    assert!(harness.cmd_rx.is_empty());
+}
+
+#[test]
+fn api_list_refreshes_do_not_accumulate_ahead_of_a_paste_load() {
+    let (mut harness, _events) = make_app_with_event_tx();
+    let app = &mut harness.app;
+    let ctx = egui::Context::default();
+    let generation = app.backend.query_generation();
+    for _ in 0..20 {
+        generation.fetch_add(1, Ordering::AcqRel);
+        app.api_refresh.notify();
+        app.poll_background_work(&ctx);
+    }
+    assert!(app.select_paste("beta".into()));
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::ListPastes { .. }
+    ));
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::GetPaste { id, .. } if id == "beta"
+    ));
+    assert!(harness.cmd_rx.is_empty());
+
+    app.apply_event(query_reply(
+        0,
+        CoreEvent::Error {
+            source: CoreErrorSource::ListPastes,
+            message: "List failed".into(),
+        },
+    ));
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::ListPastes { .. }
+    ));
     assert!(harness.cmd_rx.is_empty());
 }
 

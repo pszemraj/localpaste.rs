@@ -477,8 +477,8 @@ fn maybe_dispatch_search_flows_require_debounce_and_dedupe_matrix() {
                     ],
                 });
                 assert!(
-                    harness.app.search_last_sent.is_empty(),
-                    "list refresh during active search should invalidate cached query"
+                    harness.app.search_last_input_at.is_some(),
+                    "list refresh during active search should schedule another read"
                 );
 
                 harness.app.maybe_dispatch_search();
@@ -499,8 +499,8 @@ fn maybe_dispatch_search_flows_require_debounce_and_dedupe_matrix() {
                     .app
                     .apply_event(CoreEvent::PasteList { items: unchanged });
                 assert!(
-                    harness.app.search_last_sent.is_empty(),
-                    "an unchanged list refresh should still invalidate the cached query"
+                    harness.app.search_last_input_at.is_some(),
+                    "an unchanged list refresh should still schedule another read"
                 );
                 harness.app.maybe_dispatch_search();
                 match recv_cmd(&harness.cmd_rx) {

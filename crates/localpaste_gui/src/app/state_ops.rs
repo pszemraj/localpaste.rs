@@ -196,6 +196,8 @@ impl LocalPasteApp {
 
     /// Clears UI state that can only complete via backend events after the event channel closes.
     pub(super) fn handle_backend_event_channel_disconnected(&mut self) {
+        self.list_refresh_sent_at = None;
+        self.list_refresh_pending = false;
         if self
             .version_ui
             .history_restore_in_flight_paste_id
@@ -263,11 +265,22 @@ impl LocalPasteApp {
         self.on_version_event(&event);
         match event {
             CoreEvent::QueryAt { generation, event } => {
-                let current = self.backend.current_query_generation();
-                if generation == current {
+                if generation == self.backend.current_local_query_generation() {
                     self.apply_event(*event);
-                } else if self.refreshed_query_generation != Some(current) {
-                    // A local save can also supersede a reply already queued for the UI.
+                } else if matches!(
+                    *event,
+                    CoreEvent::PasteList { .. }
+                        | CoreEvent::Error {
+                            source: CoreErrorSource::ListPastes,
+                            ..
+                        }
+                ) {
+                    // A local edit superseded this list before the GUI consumed it.
+                    self.list_refresh_pending = true;
+                    self.finish_list_refresh();
+                } else if self.refreshed_query_generation
+                    != Some(self.backend.current_query_generation())
+                {
                     self.api_refresh.notify();
                 }
             }
@@ -275,7 +288,7 @@ impl LocalPasteApp {
             CoreEvent::PasteList { items } => {
                 self.query_perf.list_results_applied =
                     self.query_perf.list_results_applied.saturating_add(1);
-                if let Some(sent_at) = self.query_perf.list_last_sent_at.take() {
+                if let Some(sent_at) = self.list_refresh_sent_at {
                     self.query_perf.list_last_roundtrip_ms =
                         Some(sent_at.elapsed().as_secs_f32() * 1000.0);
                 }
@@ -290,9 +303,10 @@ impl LocalPasteApp {
                     // External API/CLI writes arrive via list refresh, not local save events.
                     // Results also match bodies, which the list does not carry, so force one
                     // fresh backend search to keep active query results in sync.
-                    self.search_last_sent.clear();
-                    self.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+                    self.search_last_input_at
+                        .get_or_insert_with(|| Instant::now() - SEARCH_DEBOUNCE);
                 }
+                self.finish_list_refresh();
             }
             CoreEvent::PasteLoaded { paste, .. } => {
                 let paste_id = paste.id.clone();
@@ -577,6 +591,10 @@ impl LocalPasteApp {
                 // Generic backend errors (search/list/folder ops) should not cancel
                 // unrelated metadata/content saves that are still awaiting an ack.
                 match source {
+                    CoreErrorSource::ListPastes => {
+                        self.finish_list_refresh();
+                        self.notify(message);
+                    }
                     CoreErrorSource::CreatePaste(request_id) => {
                         if self.pending_editor_open.as_ref().is_some_and(|opening| {
                             opening.target == EditorOpenTarget::Creating(request_id)
@@ -624,13 +642,26 @@ impl LocalPasteApp {
     /// Requests a fresh paste list from the backend and updates query perf counters.
     pub(super) fn request_refresh(&mut self) {
         let sent_at = Instant::now();
+        if self.list_refresh_sent_at.is_some() {
+            self.list_refresh_pending = true;
+            self.last_refresh_at = sent_at;
+            return;
+        }
         if !self.dispatch_backend_cmd(CoreCmd::ListPastes { folder_id: None }) {
             self.notify("List failed: backend unavailable.");
             return;
         }
         self.query_perf.list_requests_sent = self.query_perf.list_requests_sent.saturating_add(1);
-        self.query_perf.list_last_sent_at = Some(sent_at);
+        self.list_refresh_sent_at = Some(sent_at);
         self.last_refresh_at = sent_at;
+    }
+
+    /// Release the outstanding request and send at most one accumulated refresh.
+    fn finish_list_refresh(&mut self) {
+        self.list_refresh_sent_at = None;
+        if std::mem::take(&mut self.list_refresh_pending) {
+            self.request_refresh();
+        }
     }
 
     /// Creates a new empty paste.

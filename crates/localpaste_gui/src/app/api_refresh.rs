@@ -47,13 +47,16 @@ impl LocalPasteApp {
             return;
         }
         self.refreshed_query_generation = Some(generation);
-        // List replies trigger the sidebar search when it is active.
         self.search_error = None;
-        self.search_last_input_at = None;
+        if !self.search_query.trim().is_empty() {
+            self.search_last_input_at
+                .get_or_insert_with(|| Instant::now() - SEARCH_DEBOUNCE);
+        }
         self.request_refresh();
         if self.paste_picker_open && !self.paste_picker_query.trim().is_empty() {
-            self.reset_paste_picker_results();
-            self.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+            self.palette_search_error = None;
+            self.palette_search_last_input_at
+                .get_or_insert_with(|| Instant::now() - SEARCH_DEBOUNCE);
         }
     }
 }

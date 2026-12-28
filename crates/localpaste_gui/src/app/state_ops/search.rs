@@ -32,7 +32,7 @@ impl LocalPasteApp {
 
     /// Clears stale picker results and selection while callers choose dispatch timing.
     pub(in crate::app) fn reset_paste_picker_results(&mut self) {
-        if self.palette_search_pending {
+        if self.palette_search_pending || !self.palette_search_last_sent.is_empty() {
             self.backend.cancel_picker_search();
         }
         self.reset_paste_picker_selection();
@@ -147,10 +147,7 @@ impl LocalPasteApp {
     pub(in crate::app) fn search_repaint_after(&self, now: Instant) -> Option<Duration> {
         let mut next_input = None;
         let query = self.search_query.trim();
-        if self.search_error.is_none()
-            && !query.is_empty()
-            && (self.search_last_sent != query || self.search_sent_scope != self.search_scope)
-        {
+        if self.search_error.is_none() && !query.is_empty() {
             next_input = self.search_last_input_at;
         }
         let picker_query = self.paste_picker_query.trim();
@@ -158,8 +155,6 @@ impl LocalPasteApp {
             && !self.palette_search_pending
             && self.palette_search_error.is_none()
             && !picker_query.is_empty()
-            && (self.palette_search_last_sent != picker_query
-                || self.paste_picker_sent_scope != self.paste_picker_scope)
         {
             if let Some(picker_input) = self.palette_search_last_input_at {
                 next_input = Some(next_input.map_or(picker_input, |sidebar_input| {
@@ -187,12 +182,11 @@ impl LocalPasteApp {
             return;
         }
 
-        if self.search_last_sent == query && self.search_sent_scope == self.search_scope {
-            self.query_perf.search_skipped_cached =
-                self.query_perf.search_skipped_cached.saturating_add(1);
-            return;
-        }
         let Some(last_input_at) = self.search_last_input_at else {
+            if self.search_last_sent == query && self.search_sent_scope == self.search_scope {
+                self.query_perf.search_skipped_cached =
+                    self.query_perf.search_skipped_cached.saturating_add(1);
+            }
             return;
         };
         if last_input_at.elapsed() < SEARCH_DEBOUNCE {
@@ -220,6 +214,7 @@ impl LocalPasteApp {
             return;
         }
         self.search_last_sent = query;
+        self.search_last_input_at = None;
         self.search_error = None;
         self.search_sent_scope = self.search_scope;
         self.query_perf.search_requests_sent =
@@ -242,14 +237,10 @@ impl LocalPasteApp {
             }
             self.palette_search_pending = false;
             self.palette_search_error = None;
+            self.palette_search_last_input_at = None;
             return;
         }
 
-        if self.palette_search_last_sent == query
-            && self.paste_picker_sent_scope == self.paste_picker_scope
-        {
-            return;
-        }
         let Some(last_input_at) = self.palette_search_last_input_at else {
             return;
         };
@@ -269,6 +260,7 @@ impl LocalPasteApp {
             return;
         }
         self.palette_search_last_sent = query;
+        self.palette_search_last_input_at = None;
         self.paste_picker_sent_scope = self.paste_picker_scope;
         self.palette_search_pending = true;
     }

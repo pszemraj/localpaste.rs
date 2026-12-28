@@ -442,12 +442,13 @@ fn selection_bypasses_both_running_searches_and_each_consumer_coalesces() {
 }
 
 #[test]
-fn search_discards_a_canceled_consumer_and_retries_on_new_generation() {
+fn search_discards_a_canceled_consumer_and_retries_on_local_write() {
     let (started_tx, started_rx) = unbounded();
     let (continue_tx, continue_rx) = unbounded();
     let (evt_tx, evt_rx) = unbounded();
     let clock = query::QueryClock::default();
-    let generation = clock.subscribe();
+    let cache = query::QueryCache::new(clock.clone());
+    clock.subscribe();
     let mut calls = 0;
     let search = SearchWorker::spawn(evt_tx, clock, move |req, canceled| {
         calls += 1;
@@ -478,12 +479,63 @@ fn search_discards_a_canceled_consumer_and_retries_on_new_generation() {
     continue_tx.send(()).unwrap();
     search.submit(request());
     assert_eq!(started_rx.recv_timeout(timeout).unwrap(), 2);
-    generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+    cache.invalidate();
     continue_tx.send(()).unwrap();
     assert_eq!(started_rx.recv_timeout(timeout).unwrap(), 3);
     assert!(matches!(
         evt_rx.recv_timeout(timeout).unwrap(),
         CoreEvent::QueryAt { generation: 1, event } if matches!(*event, CoreEvent::PaletteSearchResults { .. })
     ));
+    assert!(evt_rx.try_recv().is_err());
+}
+
+#[test]
+fn api_writes_and_matching_refreshes_allow_the_active_search_to_finish() {
+    let (started_tx, started_rx) = unbounded();
+    let (continue_tx, continue_rx) = unbounded();
+    let (evt_tx, evt_rx) = unbounded();
+    let clock = query::QueryClock::default();
+    let api_generation = clock.subscribe();
+    let mut calls = 0;
+    let search = SearchWorker::spawn(evt_tx, clock, move |req, canceled| {
+        calls += 1;
+        started_tx.send(calls).unwrap();
+        if calls == 1 {
+            continue_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(!canceled(), "the running query still belongs to the picker");
+        }
+        CoreEvent::PaletteSearchResults {
+            query: format!("{} {calls}", req.query),
+            scope: req.scope,
+            items: vec![],
+        }
+    });
+    let request = || SearchRequest {
+        route: query::SearchRoute::Palette,
+        query: "find".into(),
+        limit: 16,
+        scope: localpaste_core::models::paste::SearchScope::Body,
+    };
+    let timeout = Duration::from_secs(2);
+    search.submit(request());
+    assert_eq!(started_rx.recv_timeout(timeout).unwrap(), 1);
+    for _ in 0..20 {
+        api_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        search.submit(request());
+    }
+    continue_tx.send(()).unwrap();
+    assert_eq!(started_rx.recv_timeout(timeout).unwrap(), 2);
+    for expected in ["find 1", "find 2"] {
+        let CoreEvent::QueryAt {
+            generation: 0,
+            event,
+        } = evt_rx.recv_timeout(timeout).unwrap()
+        else {
+            panic!("expected a result at the current local write generation");
+        };
+        assert!(
+            matches!(*event, CoreEvent::PaletteSearchResults { query, .. } if query == expected)
+        );
+    }
     assert!(evt_rx.try_recv().is_err());
 }

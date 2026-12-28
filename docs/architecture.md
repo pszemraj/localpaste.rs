@@ -53,7 +53,7 @@ Folder routes emit deprecation headers. The GUI uses smart filters and search, w
 
 ## GUI save pipeline
 
-The GUI backend runs selection and writes independently of searches. The sidebar and picker each have a read-only worker with room for one pending query. New input replaces that query and cancels the previous scan at the next row. Both workers and the list cache observe a shared counter. Each committed embedded API mutation advances the counter and requests a repaint. The GUI coalesces notifications, refreshes the list and open searches, and discards obsolete replies.
+The GUI backend runs selection and writes independently of searches. The sidebar and picker each have a read-only worker with room for one pending query. Changed input replaces that query and cancels the previous scan at the next row. Refreshing the same query lets the current scan finish and queues one follow-up. Embedded API writes invalidate the query caches and request a repaint. The GUI keeps one list request outstanding, refreshes active searches, and discards replies superseded by newer query input or local writes.
 
 [Autosave and manual saves](../crates/localpaste_gui/src/app/state_ops.rs) send separate content and metadata commands to the [backend worker](../crates/localpaste_gui/src/backend/worker.rs). [Shutdown](../crates/localpaste_gui/src/app/shutdown.rs) waits for accepted input to reach a paste that is still loading. The final save is best effort.
 
