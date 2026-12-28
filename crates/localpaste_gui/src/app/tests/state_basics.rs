@@ -575,18 +575,33 @@ fn paste_restored_selects_restored_paste_and_refreshes_list() {
     restored.id = "restored-id".to_string();
 
     harness.app.apply_event(CoreEvent::PasteRestored {
-        paste: restored,
+        paste: restored.clone(),
         undo_token: "undo-restored".to_string(),
     });
 
     assert_eq!(harness.app.selected_id.as_deref(), Some("restored-id"));
+    assert!(harness.app.locks.is_locked(&restored.id).unwrap());
+    assert!(harness.app.selected_paste.is_none());
+    let CoreCmd::GetPaste {
+        id,
+        selection_epoch,
+    } = recv_cmd(&harness.cmd_rx)
+    else {
+        panic!("expected a fresh read under the restored paste's lock");
+    };
+    assert_eq!(id, restored.id);
+    restored.content = "updated before the undo acknowledgement".into();
+    harness.app.apply_event(CoreEvent::PasteLoaded {
+        paste: restored,
+        selection_epoch,
+    });
     assert_eq!(
         harness
             .app
             .selected_paste
             .as_ref()
             .map(|paste| paste.content.as_str()),
-        Some("restored content")
+        Some("updated before the undo acknowledgement")
     );
     assert!(harness
         .app

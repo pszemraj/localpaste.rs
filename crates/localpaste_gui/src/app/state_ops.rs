@@ -504,8 +504,8 @@ impl LocalPasteApp {
                     && !self.metadata_dirty;
                 if !self.creating_editor() {
                     if can_select_restored {
-                        self.select_loaded_paste(paste);
-                        self.pending_selection_id = None;
+                        // An API edit may have committed since Undo. Load under the edit lock.
+                        self.select_paste(paste_id);
                     } else {
                         self.queue_pending_selection(paste_id);
                     }
