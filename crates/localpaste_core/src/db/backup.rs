@@ -118,21 +118,17 @@ impl BackupManager {
         let source_read = db.begin_read()?;
         let backup_db = redb::Database::create(&staged)?;
         let backup_write = backup_db.begin_write()?;
-        Self::copy_bytes_table(&source_read, &backup_write, PASTES)?;
-        Self::copy_bytes_table(&source_read, &backup_write, PASTES_META)?;
-        Self::copy_bytes_table(&source_read, &backup_write, PASTES_META_STATE)?;
-        Self::copy_bytes_table(&source_read, &backup_write, PASTE_VERSIONS_META)?;
-        Self::copy_version_content_table(&source_read, &backup_write, PASTE_VERSIONS_CONTENT)?;
-        Self::copy_bytes_table(&source_read, &backup_write, DELETED_PASTES)?;
-        Self::copy_bytes_table(&source_read, &backup_write, DELETED_PASTE_VERSIONS_META)?;
-        Self::copy_version_content_table(
-            &source_read,
-            &backup_write,
-            DELETED_PASTE_VERSIONS_CONTENT,
-        )?;
-        Self::copy_bytes_table(&source_read, &backup_write, FOLDERS)?;
-        Self::copy_unit_table(&source_read, &backup_write, FOLDERS_DELETING)?;
-        Self::copy_updated_index_table(&source_read, &backup_write)?;
+        Self::copy_table(&source_read, &backup_write, PASTES)?;
+        Self::copy_table(&source_read, &backup_write, PASTES_META)?;
+        Self::copy_table(&source_read, &backup_write, PASTES_META_STATE)?;
+        Self::copy_table(&source_read, &backup_write, PASTE_VERSIONS_META)?;
+        Self::copy_table(&source_read, &backup_write, PASTE_VERSIONS_CONTENT)?;
+        Self::copy_table(&source_read, &backup_write, DELETED_PASTES)?;
+        Self::copy_table(&source_read, &backup_write, DELETED_PASTE_VERSIONS_META)?;
+        Self::copy_table(&source_read, &backup_write, DELETED_PASTE_VERSIONS_CONTENT)?;
+        Self::copy_table(&source_read, &backup_write, FOLDERS)?;
+        Self::copy_table(&source_read, &backup_write, FOLDERS_DELETING)?;
+        Self::copy_table(&source_read, &backup_write, PASTES_BY_UPDATED)?;
         backup_write.commit()?;
         drop(backup_db);
         drop(source_read);
@@ -244,101 +240,22 @@ impl BackupManager {
         Ok(())
     }
 
-    fn copy_bytes_table(
+    fn copy_table<K: redb::Key + 'static, V: redb::Value + 'static>(
         source: &redb::ReadTransaction,
         destination: &redb::WriteTransaction,
-        table: redb::TableDefinition<&str, &[u8]>,
-    ) -> Result<(), AppError> {
-        let Some(source_table) = Self::open_source_table(source, table)? else {
-            return Ok(());
-        };
-        let mut destination_table = destination.open_table(table)?;
-
-        for row in source_table.iter()? {
-            let (key, value) = row?;
-            let key_owned = key.value().to_string();
-            let value_owned = value.value().to_vec();
-            destination_table.insert(key_owned.as_str(), value_owned.as_slice())?;
-        }
-
-        Ok(())
-    }
-
-    fn copy_unit_table(
-        source: &redb::ReadTransaction,
-        destination: &redb::WriteTransaction,
-        table: redb::TableDefinition<&str, ()>,
-    ) -> Result<(), AppError> {
-        let Some(source_table) = Self::open_source_table(source, table)? else {
-            return Ok(());
-        };
-        let mut destination_table = destination.open_table(table)?;
-
-        for row in source_table.iter()? {
-            let (key, _) = row?;
-            let key_owned = key.value().to_string();
-            destination_table.insert(key_owned.as_str(), ())?;
-        }
-
-        Ok(())
-    }
-
-    fn copy_updated_index_table(
-        source: &redb::ReadTransaction,
-        destination: &redb::WriteTransaction,
-    ) -> Result<(), AppError> {
-        let Some(source_table) = Self::open_source_table(source, PASTES_BY_UPDATED)? else {
-            return Ok(());
-        };
-        let mut destination_table = destination.open_table(PASTES_BY_UPDATED)?;
-
-        for row in source_table.iter()? {
-            let (key, _) = row?;
-            let (reverse_millis, paste_id) = key.value();
-            let paste_id_owned = paste_id.to_string();
-            destination_table.insert((reverse_millis, paste_id_owned.as_str()), ())?;
-        }
-
-        Ok(())
-    }
-
-    fn copy_version_content_table(
-        source: &redb::ReadTransaction,
-        destination: &redb::WriteTransaction,
-        table: redb::TableDefinition<(&str, u64), &[u8]>,
-    ) -> Result<(), AppError> {
-        let Some(source_table) = Self::open_source_table(source, table)? else {
-            return Ok(());
-        };
-        let mut destination_table = destination.open_table(table)?;
-
-        for row in source_table.iter()? {
-            let (key, value) = row?;
-            let (paste_id, version_id) = key.value();
-            let paste_id_owned = paste_id.to_string();
-            let value_owned = value.value().to_vec();
-            destination_table.insert(
-                (paste_id_owned.as_str(), version_id),
-                value_owned.as_slice(),
-            )?;
-        }
-
-        Ok(())
-    }
-
-    fn open_source_table<K, V>(
-        source: &redb::ReadTransaction,
         table: redb::TableDefinition<K, V>,
-    ) -> Result<Option<redb::ReadOnlyTable<K, V>>, AppError>
-    where
-        K: redb::Key + 'static,
-        V: redb::Value + 'static,
-    {
-        match source.open_table(table) {
-            Ok(table) => Ok(Some(table)),
-            Err(redb::TableError::TableDoesNotExist(_)) => Ok(None),
-            Err(err) => Err(err.into()),
+    ) -> Result<(), AppError> {
+        let source_table = match source.open_table(table) {
+            Ok(source_table) => source_table,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        let mut destination_table = destination.open_table(table)?;
+        for row in source_table.iter()? {
+            let (key, value) = row?;
+            destination_table.insert(key.value(), value.value())?;
         }
+        Ok(())
     }
 }
 
