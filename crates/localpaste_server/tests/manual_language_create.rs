@@ -5,19 +5,10 @@ pub mod support;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};
-use support::{setup_test_server, TestServer};
+use support::{setup_test_server, RequestBuilder};
 
-async fn create_paste(server: &TestServer, request: Value) -> Value {
-    let response = server.post("/api/paste").json(&request).await;
-    assert_eq!(response.status_code(), StatusCode::OK);
-    response.json()
-}
-
-async fn update_paste(server: &TestServer, paste_id: &str, request: Value) -> Value {
-    let response = server
-        .put(&format!("/api/paste/{}", paste_id))
-        .json(&request)
-        .await;
+async fn send_json(request: RequestBuilder, body: Value) -> Value {
+    let response = request.json(&body).await;
     assert_eq!(response.status_code(), StatusCode::OK);
     response.json()
 }
@@ -76,7 +67,7 @@ async fn test_create_paste_manual_language_mode_matrix() {
     for case in cases {
         let (server, _locks) = setup_test_server();
 
-        let paste = create_paste(&server, case.request).await;
+        let paste = send_json(server.post("/api/paste"), case.request).await;
         assert_language_mode(&paste, case.expected_language, case.expected_manual);
     }
 }
@@ -86,8 +77,8 @@ async fn test_auto_language_update_transitions_cover_redetect_and_legacy_preserv
     {
         let (server, _locks) = setup_test_server();
 
-        let created_json = create_paste(
-            &server,
+        let created_json = send_json(
+            server.post("/api/paste"),
             json!({
                 "content": "fn main() {\n    let greeting = \"hello from LocalPaste\";\n    println!(\"{greeting}\");\n}",
                 "name": "default-create"
@@ -97,9 +88,8 @@ async fn test_auto_language_update_transitions_cover_redetect_and_legacy_preserv
         let paste_id = created_json["id"].as_str().expect("create response id");
         assert_language_mode(&created_json, Some("rust"), true);
 
-        let switched_auto_json = update_paste(
-            &server,
-            paste_id,
+        let switched_auto_json = send_json(
+            server.put(&format!("/api/paste/{paste_id}")),
             json!({
                 "language_is_manual": false
             }),
@@ -107,9 +97,8 @@ async fn test_auto_language_update_transitions_cover_redetect_and_legacy_preserv
         .await;
         assert_language_mode(&switched_auto_json, None, false);
 
-        let redetected_json = update_paste(
-            &server,
-            paste_id,
+        let redetected_json = send_json(
+            server.put(&format!("/api/paste/{paste_id}")),
             json!({
                 "content": "def main():\n    import sys\n    print('hello from LocalPaste', sys.version)\n"
             }),
@@ -121,8 +110,8 @@ async fn test_auto_language_update_transitions_cover_redetect_and_legacy_preserv
     {
         let (server, _locks) = setup_test_server();
 
-        let created_json = create_paste(
-            &server,
+        let created_json = send_json(
+            server.post("/api/paste"),
             json!({
                 "content": "fn main() { println!(\"hello\"); }",
                 "name": "legacy-auto",
@@ -134,9 +123,8 @@ async fn test_auto_language_update_transitions_cover_redetect_and_legacy_preserv
         let paste_id = created_json["id"].as_str().expect("create response id");
         assert_language_mode(&created_json, Some("rust"), false);
 
-        let updated_json = update_paste(
-            &server,
-            paste_id,
+        let updated_json = send_json(
+            server.put(&format!("/api/paste/{paste_id}")),
             json!({
                 "name": "legacy-auto-renamed",
                 "language_is_manual": false

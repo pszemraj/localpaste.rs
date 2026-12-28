@@ -4,7 +4,7 @@
 pub mod support;
 
 use axum::http::StatusCode;
-use localpaste_server::{Config, LockOwnerId};
+use localpaste_server::LockOwnerId;
 use serde_json::json;
 use support::{
     setup_test_server, test_config_for_db_path, test_server_for_config, TestResponse, TestServer,
@@ -279,86 +279,60 @@ async fn test_metadata_endpoints_return_meta_and_preserve_search_semantics() {
 
 #[tokio::test]
 async fn test_max_paste_size_enforcement() {
-    let (server, _locks) = setup_test_server();
+    {
+        let (server, _locks) = setup_test_server();
+        let response = server
+            .post("/api/paste")
+            .json(&json!({
+                "content": "x".repeat(11_000_000),
+                "name": "too-large"
+            }))
+            .await;
+        assert!(
+            matches!(
+                response.status_code(),
+                StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE
+            ),
+            "expected BAD_REQUEST or PAYLOAD_TOO_LARGE, got {}",
+            response.status_code()
+        );
+    }
 
-    // Create a very large content string (11MB, exceeding the 10MB limit)
-    let large_content = "x".repeat(11_000_000);
-
-    let response = server
-        .post("/api/paste")
-        .json(&json!({
-            "content": large_content,
-            "name": "too-large"
-        }))
-        .await;
-
-    // Oversized decoded content must be rejected by either middleware (413) or
-    // handler validation (400), depending on configured transport headroom.
-    assert!(
-        matches!(
-            response.status_code(),
-            StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE
-        ),
-        "expected BAD_REQUEST or PAYLOAD_TOO_LARGE, got {}",
-        response.status_code()
-    );
-}
-
-#[tokio::test]
-async fn test_max_paste_size_allows_exact_content_limit_with_json_overhead() {
     let temp_dir = TempDir::new().unwrap();
-    let db_path = temp_dir.path().join("body-limit-overhead.db");
-    let config = Config {
-        port: 0,
-        db_path: db_path.to_str().unwrap().to_string(),
-        max_paste_size: 20_000,
-        auto_save_interval: 2000,
-        auto_backup: false,
-        search_case_sensitive: false,
-    };
+    let mut config = test_config_for_db_path(&temp_dir.path().join("body-limit-overhead.db"));
+    config.max_paste_size = 20_000;
     let (server, _locks) = test_server_for_config(config);
 
-    // Quote-heavy content expands close to 2x in JSON (`\"` per decoded byte).
-    let at_limit = "\"".repeat(20_000);
-    let at_limit_response = server
+    let seed = server
         .post("/api/paste")
-        .json(&json!({
-            "content": at_limit.clone(),
-            "name": "at-limit"
-        }))
+        .json(&json!({"content": "original"}))
         .await;
-    assert_eq!(at_limit_response.status_code(), StatusCode::OK);
-    let created: serde_json::Value = at_limit_response.json();
+    assert_eq!(seed.status_code(), StatusCode::OK);
+    let created: serde_json::Value = seed.json();
     let paste_id = created["id"].as_str().unwrap();
 
-    let update_at_limit_response = server
-        .put(&format!("/api/paste/{}", paste_id))
-        .json(&json!({
-            "content": at_limit
-        }))
-        .await;
-    assert_eq!(update_at_limit_response.status_code(), StatusCode::OK);
-
-    let above_limit = "\"".repeat(20_001);
-    let above_limit_response = server
-        .post("/api/paste")
-        .json(&json!({
-            "content": above_limit.clone(),
-            "name": "above-limit"
-        }))
-        .await;
-    assert_eq!(above_limit_response.status_code(), StatusCode::BAD_REQUEST);
-
-    let update_above_limit_response = server
-        .put(&format!("/api/paste/{}", paste_id))
-        .json(&json!({
-            "content": above_limit
-        }))
-        .await;
-    assert_eq!(
-        update_above_limit_response.status_code(),
-        StatusCode::BAD_REQUEST
-    );
+    // Quote-heavy content expands close to 2x in JSON.
+    for (decoded_len, expected) in [(20_000, StatusCode::OK), (20_001, StatusCode::BAD_REQUEST)] {
+        let content = "\"".repeat(decoded_len);
+        let create = server
+            .post("/api/paste")
+            .json(&json!({"content": content, "name": "quote-heavy"}))
+            .await;
+        assert_eq!(
+            create.status_code(),
+            expected,
+            "create with {decoded_len} decoded bytes"
+        );
+        let update = server
+            .put(&format!("/api/paste/{paste_id}"))
+            .json(&json!({"content": content}))
+            .await;
+        assert_eq!(
+            update.status_code(),
+            expected,
+            "update with {decoded_len} decoded bytes"
+        );
+    }
 }
 
 #[tokio::test]

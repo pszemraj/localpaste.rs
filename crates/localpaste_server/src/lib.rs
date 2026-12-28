@@ -47,54 +47,17 @@ fn request_body_limit(max_paste_size: usize) -> usize {
     uncapped_request_body_limit(max_paste_size).min(MAX_JSON_REQUEST_BODY_BYTES)
 }
 
-fn parse_http_origin_uri(origin: &HeaderValue) -> Option<axum::http::Uri> {
-    let origin = match origin.to_str() {
-        Ok(value) => value,
-        Err(_) => return None,
+fn loopback_origin_port(origin: &HeaderValue) -> Option<u16> {
+    let uri = origin.to_str().ok()?.parse::<axum::http::Uri>().ok()?;
+    let default_port = match uri.scheme_str()? {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
     };
-    let uri = match origin.parse::<axum::http::Uri>() {
-        Ok(value) => value,
-        Err(_) => return None,
-    };
-    let scheme = uri.scheme_str()?;
-    if scheme != "http" && scheme != "https" {
+    if !localpaste_core::text::is_loopback_host(uri.host()?) {
         return None;
     }
-    Some(uri)
-}
-
-fn origin_port(uri: &axum::http::Uri) -> Option<u16> {
-    if let Some(port) = uri.port_u16() {
-        return Some(port);
-    }
-    match uri.scheme_str() {
-        Some("http") => Some(80),
-        Some("https") => Some(443),
-        _ => None,
-    }
-}
-
-fn is_loopback_origin(origin: &HeaderValue) -> bool {
-    let uri = match parse_http_origin_uri(origin) {
-        Some(value) => value,
-        None => return false,
-    };
-    let host = match uri.host() {
-        Some(value) => value,
-        None => return false,
-    };
-    localpaste_core::text::is_loopback_host(host)
-}
-
-fn is_loopback_origin_for_listener_port(origin: &HeaderValue, listener_port: u16) -> bool {
-    if !is_loopback_origin(origin) {
-        return false;
-    }
-    let uri = match parse_http_origin_uri(origin) {
-        Some(value) => value,
-        None => return false,
-    };
-    origin_port(&uri) == Some(listener_port)
+    Some(uri.port_u16().unwrap_or(default_port))
 }
 
 /// Shared state passed to HTTP handlers.
@@ -209,7 +172,7 @@ fn create_app_with_cors(state: AppState, allow_public_access: bool, listener_por
     } else {
         CorsLayer::new()
             .allow_origin(AllowOrigin::predicate(move |origin, _| {
-                is_loopback_origin_for_listener_port(origin, listener_port)
+                loopback_origin_port(origin) == Some(listener_port)
             }))
             .allow_methods([
                 axum::http::Method::GET,
@@ -320,8 +283,7 @@ pub async fn serve_router(
 
 #[cfg(test)]
 mod tests {
-    use super::is_loopback_origin;
-    use super::is_loopback_origin_for_listener_port;
+    use super::loopback_origin_port;
     use super::request_body_limit;
     use super::resolve_bind_address;
     use super::JSON_BODY_OVERHEAD_BYTES;
@@ -359,7 +321,7 @@ mod tests {
 
         for (origin, expected) in cases {
             assert_eq!(
-                is_loopback_origin(&HeaderValue::from_static(origin)),
+                loopback_origin_port(&HeaderValue::from_static(origin)).is_some(),
                 expected,
                 "origin: {}",
                 origin
@@ -385,10 +347,7 @@ mod tests {
 
         for (origin, expected) in cases {
             assert_eq!(
-                is_loopback_origin_for_listener_port(
-                    &HeaderValue::from_static(origin),
-                    listener_port
-                ),
+                loopback_origin_port(&HeaderValue::from_static(origin)) == Some(listener_port),
                 expected,
                 "origin: {}",
                 origin
@@ -398,14 +357,14 @@ mod tests {
 
     #[test]
     fn strict_loopback_origin_uses_default_ports_when_omitted() {
-        assert!(is_loopback_origin_for_listener_port(
-            &HeaderValue::from_static("http://localhost"),
-            80
-        ));
-        assert!(is_loopback_origin_for_listener_port(
-            &HeaderValue::from_static("https://localhost"),
-            443
-        ));
+        assert_eq!(
+            loopback_origin_port(&HeaderValue::from_static("http://localhost")),
+            Some(80)
+        );
+        assert_eq!(
+            loopback_origin_port(&HeaderValue::from_static("https://localhost")),
+            Some(443)
+        );
     }
 
     #[test]

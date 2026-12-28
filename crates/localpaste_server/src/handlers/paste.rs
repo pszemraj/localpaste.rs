@@ -19,45 +19,48 @@ use localpaste_core::validation::ensure_paste_content_size;
 const RESPONSE_SHAPE_HEADER: &str = "x-localpaste-response-shape";
 const META_RESPONSE_SHAPE: &str = "meta-only";
 
-fn with_meta_only_response_shape(mut response: Response) -> Response {
-    response.headers_mut().insert(
-        RESPONSE_SHAPE_HEADER,
-        HeaderValue::from_static(META_RESPONSE_SHAPE),
-    );
-    response
+enum MetadataQuery {
+    List(ListQuery),
+    Search(SearchQuery, SearchScope),
 }
 
-fn normalized_limit(limit: Option<usize>) -> usize {
-    limit.unwrap_or(50).min(100)
-}
-
-fn normalize_folder_filter_for_query(folder_id: Option<String>) -> (Option<String>, bool) {
-    let normalized = normalize_optional_nonempty(folder_id);
-    let used = normalized.is_some();
-    (normalized, used)
-}
-
-fn normalize_search_filters_for_query(
-    query: &SearchQuery,
-) -> (usize, Option<String>, Option<String>, bool) {
-    let limit = normalized_limit(query.limit);
-    let normalized_language = normalize_optional_nonempty(query.language.clone());
-    let (normalized_folder_id, folder_filter_used) =
-        normalize_folder_filter_for_query(query.folder_id.clone());
-    (
-        limit,
-        normalized_folder_id,
-        normalized_language,
-        folder_filter_used,
-    )
-}
-
-fn with_folder_metadata_response(response: Response, include_meta_shape_header: bool) -> Response {
+fn metadata_response(
+    state: &AppState,
+    mut query: MetadataQuery,
+    route_hint: &'static str,
+    include_meta_shape_header: bool,
+) -> Result<Response, HttpError> {
+    let (limit, folder) = match &mut query {
+        MetadataQuery::List(q) => (q.limit, q.folder_id.take()),
+        MetadataQuery::Search(q, _) => (q.limit, q.folder_id.take()),
+    };
+    let limit = limit.unwrap_or(50).min(100);
+    let folder = normalize_optional_nonempty(folder);
+    let folder_filter_used = folder.is_some();
+    let items = match query {
+        MetadataQuery::List(_) => state.db.pastes.list_meta(limit, folder)?,
+        MetadataQuery::Search(q, scope) => state.db.pastes.search_scoped_with_options(
+            &q.q,
+            limit,
+            folder,
+            normalize_optional_nonempty(q.language),
+            SearchOptions {
+                case_sensitive: q
+                    .case_sensitive
+                    .unwrap_or(state.config.search_case_sensitive),
+            },
+            scope,
+        )?,
+    };
+    let mut response =
+        maybe_with_folder_deprecation_headers(Json(items), folder_filter_used, route_hint);
     if include_meta_shape_header {
-        with_meta_only_response_shape(response)
-    } else {
-        response
+        response.headers_mut().insert(
+            RESPONSE_SHAPE_HEADER,
+            HeaderValue::from_static(META_RESPONSE_SHAPE),
+        );
     }
+    Ok(response)
 }
 
 /// Builds create-time language state from API payload semantics.
@@ -117,72 +120,6 @@ where
         inferred.language_is_manual = is_manual;
     }
     inferred
-}
-
-fn list_meta_response(
-    state: &AppState,
-    query: ListQuery,
-    route_hint: &'static str,
-    include_meta_shape_header: bool,
-) -> Result<Response, HttpError> {
-    let limit = normalized_limit(query.limit);
-    let (normalized_folder_id, folder_filter_used) =
-        normalize_folder_filter_for_query(query.folder_id);
-    let items = state.db.pastes.list_meta(limit, normalized_folder_id)?;
-    let response =
-        maybe_with_folder_deprecation_headers(Json(items), folder_filter_used, route_hint);
-    Ok(with_folder_metadata_response(
-        response,
-        include_meta_shape_header,
-    ))
-}
-
-#[derive(Clone, Copy)]
-enum SearchMode {
-    Canonical,
-    MetaOnly,
-}
-
-fn search_meta_response(
-    state: &AppState,
-    query: SearchQuery,
-    mode: SearchMode,
-    route_hint: &'static str,
-    include_meta_shape_header: bool,
-) -> Result<Response, HttpError> {
-    let (limit, normalized_folder_id, normalized_language, folder_filter_used) =
-        normalize_search_filters_for_query(&query);
-    let options = SearchOptions {
-        case_sensitive: query
-            .case_sensitive
-            .unwrap_or(state.config.search_case_sensitive),
-    };
-    let items = match mode {
-        SearchMode::Canonical => {
-            // Preserve content-match semantics from canonical search while returning
-            // metadata rows to avoid large full-content responses.
-            state.db.pastes.search_with_options(
-                &query.q,
-                limit,
-                normalized_folder_id,
-                normalized_language,
-                options,
-            )?
-        }
-        SearchMode::MetaOnly => state.db.pastes.search_meta_with_options(
-            &query.q,
-            limit,
-            normalized_folder_id,
-            normalized_language,
-            options,
-        )?,
-    };
-    let response =
-        maybe_with_folder_deprecation_headers(Json(items), folder_filter_used, route_hint);
-    Ok(with_folder_metadata_response(
-        response,
-        include_meta_shape_header,
-    ))
 }
 
 fn compare_pastes_json<T, F>(
@@ -613,7 +550,12 @@ pub async fn list_pastes(
     Query(query): Query<ListQuery>,
 ) -> Result<Response, HttpError> {
     // This route intentionally returns metadata only to cap payload size.
-    list_meta_response(&state, query, "GET /api/pastes?folder_id=...", true)
+    metadata_response(
+        &state,
+        MetadataQuery::List(query),
+        "GET /api/pastes?folder_id=...",
+        true,
+    )
 }
 
 /// List paste metadata with optional filters.
@@ -631,7 +573,12 @@ pub async fn list_pastes_meta(
     State(state): State<AppState>,
     Query(query): Query<ListQuery>,
 ) -> Result<Response, HttpError> {
-    list_meta_response(&state, query, "GET /api/pastes/meta?folder_id=...", false)
+    metadata_response(
+        &state,
+        MetadataQuery::List(query),
+        "GET /api/pastes/meta?folder_id=...",
+        false,
+    )
 }
 
 /// Search pastes by query.
@@ -649,10 +596,9 @@ pub async fn search_pastes(
     State(state): State<AppState>,
     Query(query): Query<SearchQuery>,
 ) -> Result<Response, HttpError> {
-    search_meta_response(
+    metadata_response(
         &state,
-        query,
-        SearchMode::Canonical,
+        MetadataQuery::Search(query, SearchScope::All),
         "GET /api/search?folder_id=...",
         true,
     )
@@ -675,10 +621,9 @@ pub async fn search_pastes_meta(
     State(state): State<AppState>,
     Query(query): Query<SearchQuery>,
 ) -> Result<Response, HttpError> {
-    search_meta_response(
+    metadata_response(
         &state,
-        query,
-        SearchMode::MetaOnly,
+        MetadataQuery::Search(query, SearchScope::Metadata),
         "GET /api/search/meta?folder_id=...",
         false,
     )
