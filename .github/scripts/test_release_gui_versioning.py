@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -7,19 +8,15 @@ import shutil
 import tarfile
 import unittest
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import normalize_packaging_tag
 import release_gui_collect
 import release_gui_prepare
 from release_windows_runtime import REQUIRED_DLLS
-from release_versioning import (
-    VersionValidationError,
-    normalize_packaging_tag,
-    normalize_packaging_version,
-    packager_version_for_runner,
-)
+from release_versioning import VersionValidationError, parse_packaging_version
 
 
 @contextmanager
@@ -77,38 +74,25 @@ def create_packager_fixture(
 
 
 class ReleaseVersioningTests(unittest.TestCase):
-    def test_normalize_packaging_version_accepts_prerelease(self) -> None:
-        self.assertEqual(normalize_packaging_version("v0.5.0-beta.1"), "0.5.0-beta.1")
-
-    def test_normalize_packaging_tag_accepts_prerelease(self) -> None:
-        self.assertEqual(normalize_packaging_tag("0.5.0-beta.1"), "v0.5.0-beta.1")
-
-    def test_normalize_packaging_tag_accepts_build_metadata(self) -> None:
-        self.assertEqual(
-            normalize_packaging_tag("v0.5.0-beta.1+sha.abc123"),
-            "v0.5.0-beta.1+sha.abc123",
-        )
-
-    def test_normalize_packaging_tag_rejects_invalid_semver(self) -> None:
+    def test_packaging_version_validation_and_numeric_core(self) -> None:
+        for tag, version in (
+            ("v0.5.0-beta.1", "0.5.0-beta.1"),
+            ("v0.5.0-beta.1+sha.abc123", "0.5.0-beta.1+sha.abc123"),
+            ("0.5.0-beta.1", "0.5.0-beta.1"),
+        ):
+            with self.subTest(tag=tag):
+                self.assertEqual(parse_packaging_version(tag), (version, "0.5.0"))
         for tag in ("0.5", "1١.2.3", "1.2.3-١a"):
             with self.subTest(tag=tag):
                 with self.assertRaisesRegex(VersionValidationError, "Cargo semver"):
-                    normalize_packaging_tag(tag)
+                    parse_packaging_version(tag)
 
-    def test_packager_version_for_windows_strips_prerelease_and_build_metadata(self) -> None:
-        self.assertEqual(
-            packager_version_for_runner(
-                "v0.5.0-beta.1+sha.abc123",
-                runner_os="Windows",
-            ),
-            "0.5.0",
-        )
-
-    def test_packager_version_for_linux_preserves_prerelease(self) -> None:
-        self.assertEqual(
-            packager_version_for_runner("0.5.0-beta.1", runner_os="Linux"),
-            "0.5.0-beta.1",
-        )
+    def test_packaging_tag_cli_preserves_suffixes(self) -> None:
+        for tag in ("0.5.0-beta.1", "v0.5.0-beta.1+sha.abc123"):
+            with self.subTest(tag=tag), mock.patch("sys.argv", ["normalize_packaging_tag.py", tag]):
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(normalize_packaging_tag.main(), 0)
+                self.assertEqual(output.getvalue(), f"v{tag.removeprefix('v')}\n")
 
 
 class ReleaseGuiPrepareTests(unittest.TestCase):
@@ -219,42 +203,45 @@ class ReleaseGuiPrepareTests(unittest.TestCase):
 
 class ReleaseGuiCollectTests(unittest.TestCase):
     def test_collect_accepts_prerelease_packaging_tag(self) -> None:
-        with workspace_tempdir() as root:
-            packager_out = root / "dist" / "packager" / "linux-x86_64"
-            packager_out.mkdir(parents=True)
-            (packager_out / "LocalPaste.AppImage").write_text("appimage\n", encoding="utf-8")
+        for appimage_extension in ("AppImage", "appimage"):
+            with self.subTest(appimage_extension=appimage_extension):
+                with workspace_tempdir() as root:
+                    packager_out = root / "dist" / "packager" / "linux-x86_64"
+                    packager_out.mkdir(parents=True)
+                    (packager_out / "LocalPaste.appimage").write_text("appimage\n", encoding="utf-8")
 
-            stage_dir = root / "dist" / "stage" / "linux-x86_64"
-            stage_dir.mkdir(parents=True)
-            (stage_dir / "localpaste").write_text("binary\n", encoding="utf-8")
-            (stage_dir / "LICENSE").write_text("MIT\n", encoding="utf-8")
+                    stage_dir = root / "dist" / "stage" / "linux-x86_64"
+                    stage_dir.mkdir(parents=True)
+                    (stage_dir / "localpaste").write_text("binary\n", encoding="utf-8")
+                    (stage_dir / "LICENSE").write_text("MIT\n", encoding="utf-8")
 
-            with working_directory(root):
-                argv = [
-                    "release_gui_collect.py",
-                    "--tag",
-                    "v0.5.0-beta.1",
-                    "--asset-suffix",
-                    "linux-x86_64",
-                    "--runner-os",
-                    "Linux",
-                ]
-                with mock.patch("sys.argv", argv):
-                    self.assertEqual(release_gui_collect.main(), 0)
+                    with working_directory(root):
+                        argv = [
+                            "release_gui_collect.py",
+                            "--tag",
+                            "v0.5.0-beta.1",
+                            "--asset-suffix",
+                            "linux-x86_64",
+                            "--runner-os",
+                            "Linux",
+                        ]
+                        with mock.patch("sys.argv", argv), redirect_stderr(io.StringIO()) as errors:
+                            self.assertEqual(release_gui_collect.main(), 0)
+                        self.assertEqual(errors.getvalue(), "")
 
-            release_dir = root / "dist" / "release" / "linux-x86_64"
-            appimage = release_dir / "localpaste-v0.5.0-beta.1-linux-x86_64.AppImage"
-            tarball = release_dir / "localpaste-v0.5.0-beta.1-linux-x86_64.tar.gz"
-            manifest = release_dir / "manifest.json"
+                    release_dir = root / "dist" / "release" / "linux-x86_64"
+                    appimage = release_dir / "localpaste-v0.5.0-beta.1-linux-x86_64.AppImage"
+                    tarball = release_dir / "localpaste-v0.5.0-beta.1-linux-x86_64.tar.gz"
+                    manifest = release_dir / "manifest.json"
 
-            self.assertTrue(appimage.is_file())
-            self.assertTrue(tarball.is_file())
-            self.assertTrue(manifest.is_file())
-            self.assertEqual(
-                json.loads(manifest.read_text(encoding="utf-8"))["tag"],
-                "v0.5.0-beta.1",
-            )
+                    self.assertTrue(appimage.is_file())
+                    self.assertTrue(tarball.is_file())
+                    self.assertTrue(manifest.is_file())
+                    self.assertEqual(
+                        json.loads(manifest.read_text(encoding="utf-8"))["tag"],
+                        "v0.5.0-beta.1",
+                    )
 
-            with tarfile.open(tarball, "r:gz") as archive:
-                names = sorted(archive.getnames())
-            self.assertEqual(names, ["LICENSE", "localpaste"])
+                    with tarfile.open(tarball, "r:gz") as archive:
+                        names = sorted(archive.getnames())
+                    self.assertEqual(names, ["LICENSE", "localpaste"])
