@@ -164,17 +164,17 @@ pub(crate) fn standalone_fenced_block(content: &str) -> Option<(&str, &str)> {
         }
         offset += line.len();
     };
-    let fence = parse_markdown_fence_opener(first)?;
-    let opener = first.trim();
-    let info = opener
-        .get(fence.len..)?
-        .split_whitespace()
-        .next()
-        .unwrap_or("");
+    let (fence, info) = split_markdown_fence(first)?;
+    if fence.marker == '`' && info.contains('`') {
+        return None;
+    }
+    let info = info.split_whitespace().next().unwrap_or("");
     let body_start = offset + first.len();
     offset = body_start;
     for line in lines {
-        if line_closes_markdown_fence(line, fence) {
+        if split_markdown_fence(line).is_some_and(|(closing, suffix)| {
+            suffix.is_empty() && closing.marker == fence.marker && closing.len >= fence.len
+        }) {
             return trimmed
                 .get(offset + line.len()..)?
                 .trim()
@@ -186,36 +186,19 @@ pub(crate) fn standalone_fenced_block(content: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn parse_markdown_fence_opener(line: &str) -> Option<MarkdownFence> {
-    let trimmed_trailing = line.trim_end();
-    let indent = trimmed_trailing.chars().take_while(|ch| *ch == ' ').count();
-    if indent > 3 {
+fn split_markdown_fence(line: &str) -> Option<(MarkdownFence, &str)> {
+    let line = line.trim_end();
+    let remainder = line.trim_start_matches(' ');
+    if line.len() - remainder.len() > 3 {
         return None;
     }
-    let remainder = &trimmed_trailing[indent..];
     let marker = remainder.chars().next()?;
-    if marker != '`' && marker != '~' {
+    if !matches!(marker, '`' | '~') {
         return None;
     }
-    let len = remainder.chars().take_while(|ch| *ch == marker).count();
-    (len >= 3 && (marker != '`' || !remainder[len..].contains('`')))
-        .then_some(MarkdownFence { marker, len })
-}
-
-fn line_closes_markdown_fence(line: &str, fence: MarkdownFence) -> bool {
-    let trimmed_trailing = line.trim_end();
-    let indent = trimmed_trailing.chars().take_while(|ch| *ch == ' ').count();
-    if indent > 3 {
-        return false;
-    }
-    let remainder = &trimmed_trailing[indent..];
-    let marker_run = remainder
-        .chars()
-        .take_while(|ch| *ch == fence.marker)
-        .count();
-    marker_run >= fence.len
-        && marker_run == remainder.chars().count()
-        && remainder.chars().all(|ch| ch == fence.marker)
+    let suffix = remainder.trim_start_matches(marker);
+    let len = remainder.len() - suffix.len();
+    (len >= 3).then_some((MarkdownFence { marker, len }, suffix))
 }
 
 #[cfg(any(feature = "magika", test))]
@@ -315,7 +298,6 @@ pub(crate) fn looks_like_yaml(content: &str) -> bool {
     let mut mapping_pairs = 0usize;
     let mut sequence_items = 0usize;
     let mut sequence_mapping_items = 0usize;
-    let mut bare_sequence_items = 0usize;
     let mut has_doc_start = false;
     let mut first_meaningful_seen = false;
     let mut strong_structure = false;
@@ -346,18 +328,21 @@ pub(crate) fn looks_like_yaml(content: &str) -> bool {
             if open_mapping_head_indent.is_some_and(|head_indent| indent > head_indent) {
                 strong_structure = true;
             }
-            if looks_like_yaml_sequence_item(sequence_item) {
+            let item = sequence_item.trim();
+            if let Some((_, _, is_flow)) = parse_yaml_mapping(item, true) {
                 sequence_mapping_items = sequence_mapping_items.saturating_add(1);
-                if yaml_sequence_item_has_distinctive_structure(sequence_item) {
-                    strong_structure = true;
-                }
+                strong_structure |= is_flow;
             } else {
-                bare_sequence_items = bare_sequence_items.saturating_add(1);
+                let mapping = item.starts_with('{') || item.ends_with('}');
+                if looks_like_yaml_flow(item, mapping) {
+                    sequence_mapping_items = sequence_mapping_items.saturating_add(1);
+                    strong_structure |= mapping || !item.contains(['{', '}']);
+                }
             }
             open_mapping_head_indent = None;
             continue;
         }
-        if let Some(value) = yaml_mapping_value(trimmed, true) {
+        if let Some((_, value, is_flow)) = parse_yaml_mapping(trimmed, true) {
             // Block-style mapping heads like `jobs:` and `build:` are still
             // YAML pairs even when the nested value appears on later lines.
             mapping_pairs = mapping_pairs.saturating_add(1);
@@ -365,9 +350,7 @@ pub(crate) fn looks_like_yaml(content: &str) -> bool {
                 strong_structure = true;
             }
             let block_scalar_header = yaml_value_is_block_scalar_header(value);
-            if !block_scalar_header && yaml_value_has_distinctive_structure(value) {
-                strong_structure = true;
-            }
+            strong_structure |= is_flow;
             block_scalar_head_indent = block_scalar_header.then_some(indent);
             open_mapping_head_indent =
                 (value.is_empty() || yaml_value_is_anchor_header(value)).then_some(indent);
@@ -383,50 +366,28 @@ pub(crate) fn looks_like_yaml(content: &str) -> bool {
     strong_structure && (mapping_pairs >= 1 || sequence_items >= 1) || sequence_mapping_items >= 2
 }
 
-fn looks_like_yaml_sequence_item(item: &str) -> bool {
-    let trimmed = item.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if looks_like_single_line_yaml_mapping(trimmed, true) {
-        return true;
-    }
-    if trimmed.starts_with('{') || trimmed.ends_with('}') {
-        return looks_like_yaml_flow_mapping(trimmed);
-    }
-    if trimmed.starts_with('[') || trimmed.ends_with(']') {
-        return looks_like_yaml_flow_sequence(trimmed);
-    }
-    false
-}
-
 /// Heuristically checks whether content is a flat, config-shaped YAML mapping.
 ///
 /// # Returns
 /// `true` when at least two meaningful mapping lines use compact config keys.
 pub(crate) fn looks_like_flat_config_yaml(content: &str) -> bool {
     let mut mapping_pairs = 0usize;
-    let mut meaningful_lines = 0usize;
 
     for line in content.lines().take(512) {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "---" || trimmed == "..." {
             continue;
         }
-        meaningful_lines = meaningful_lines.saturating_add(1);
-        let Some((key, _value)) = trimmed.split_once(':') else {
+        let Some((key, _, _)) = parse_yaml_mapping(trimmed, false) else {
             return false;
         };
-        let key = key.trim();
-        if !looks_like_single_line_yaml_mapping(trimmed, false)
-            || !yaml_mapping_key_has_config_shape(key)
-        {
+        if !yaml_mapping_key_has_config_shape(key) {
             return false;
         }
         mapping_pairs = mapping_pairs.saturating_add(1);
     }
 
-    meaningful_lines >= 2 && mapping_pairs >= 2
+    mapping_pairs >= 2
 }
 
 fn yaml_mapping_key_has_config_shape(key: &str) -> bool {
@@ -442,35 +403,6 @@ fn yaml_mapping_key_has_config_shape(key: &str) -> bool {
         .chars()
         .next()
         .is_some_and(|ch| ch.is_ascii_lowercase() || ch == '_' || ch == '-')
-}
-
-fn yaml_sequence_item_has_distinctive_structure(item: &str) -> bool {
-    let trimmed = item.trim();
-    if let Some(value) = yaml_mapping_value(trimmed, true) {
-        return yaml_value_has_distinctive_structure(value);
-    }
-    yaml_value_has_distinctive_structure(trimmed)
-}
-
-fn yaml_mapping_value(line: &str, allow_unquoted_space_keys: bool) -> Option<&str> {
-    if !looks_like_single_line_yaml_mapping(line, allow_unquoted_space_keys) {
-        return None;
-    }
-    line.split_once(':').map(|(_, value)| value.trim())
-}
-
-fn yaml_value_has_distinctive_structure(value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if trimmed.contains('{') || trimmed.contains('}') {
-        return looks_like_yaml_flow_mapping(trimmed);
-    }
-    if trimmed.contains('[') || trimmed.contains(']') {
-        return looks_like_yaml_flow_sequence(trimmed);
-    }
-    false
 }
 
 fn yaml_value_is_block_scalar_header(value: &str) -> bool {
@@ -504,78 +436,48 @@ fn yaml_value_is_anchor_header(value: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
 }
 
-fn looks_like_single_line_yaml_mapping(line: &str, allow_unquoted_space_keys: bool) -> bool {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-
-    let Some((raw_key, raw_value)) = trimmed.split_once(':') else {
-        return false;
-    };
+fn parse_yaml_mapping(line: &str, allow_unquoted_space_keys: bool) -> Option<(&str, &str, bool)> {
+    let (raw_key, raw_value) = line.split_once(':')?;
     let key = raw_key.trim();
     if key.is_empty() {
-        return false;
+        return None;
     }
     let quoted_key = (key.starts_with('"') && key.ends_with('"'))
         || (key.starts_with('\'') && key.ends_with('\''));
     if !quoted_key && key.split_whitespace().count() > 3 {
-        return false;
+        return None;
     }
     if key.contains(char::is_whitespace) && !allow_unquoted_space_keys && !quoted_key {
-        return false;
+        return None;
     }
 
     let value = raw_value.trim();
     if value.contains(';') {
-        return false;
+        return None;
     }
-    if value.contains('{') || value.contains('}') {
-        return looks_like_yaml_flow_mapping(value);
-    }
-    if value.contains('[') || value.contains(']') {
-        return looks_like_yaml_flow_sequence(value);
+    let mapping = value.contains(['{', '}']);
+    if mapping || value.contains(['[', ']']) {
+        return looks_like_yaml_flow(value, mapping).then_some((key, value, true));
     }
     if value.contains(char::is_control) {
-        return false;
+        return None;
     }
     if !value.starts_with('"') && !value.starts_with('\'') && value.split_whitespace().count() > 3 {
-        return false;
+        return None;
     }
 
-    true
+    Some((key, value, false))
 }
 
-fn looks_like_yaml_flow_mapping(value: &str) -> bool {
-    let trimmed = value.trim();
-    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+fn looks_like_yaml_flow(value: &str, mapping: bool) -> bool {
+    let (open, close) = if mapping { ('{', '}') } else { ('[', ']') };
+    let Some(inner) = value
+        .strip_prefix(open)
+        .and_then(|value| value.strip_suffix(close))
+    else {
         return false;
-    }
-
-    let inner = &trimmed[1..trimmed.len().saturating_sub(1)];
-    let inner = inner.trim();
-    if inner.is_empty() {
-        return true;
-    }
-
-    // Flow-style YAML mappings (`key: {child: value}`) are valid and should
-    // not be dropped by refinement; reject obvious CSS/JS-like shapes.
-    inner.contains(':') && !inner.contains(';')
-}
-
-fn looks_like_yaml_flow_sequence(value: &str) -> bool {
-    let trimmed = value.trim();
-    if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
-        return false;
-    }
-    if trimmed.len() < 2 {
-        return false;
-    }
-    if trimmed.contains(';') {
-        return false;
-    }
-
-    true
+    };
+    !inner.contains(';') && (!mapping || inner.trim().is_empty() || inner.contains(':'))
 }
 
 #[cfg(any(feature = "magika", test))]
