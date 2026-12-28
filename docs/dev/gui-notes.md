@@ -30,7 +30,7 @@ egui-winit sends a Paste event without a V press. LocalPaste reads the ordered `
 
 Outside clicks, other inputs, discovery surfaces, and native deactivation release editor focus. Editor toolbar actions can preserve it. Deactivation applies earlier text and paste events first, keeps the selection, and ends any drag. The last native focus event in the frame decides ownership. While unfocused, `Ctrl/Cmd+C` still copies the editor selection if no other text input has focus. Click the editor to resume typing.
 
-Uncommitted IME composition is canceled when the window deactivates or a discovery surface takes focus. This restores the displaced text and selection. A commit is one undoable replacement of the original selection.
+Uncommitted IME composition replaces the selection on screen. Saves preserve the original text until composition commits. Deactivation or focus moving to a discovery surface cancels composition and restores the original text and selection. Committing records one undoable replacement.
 
 IME surrounding-text deletion removes characters outside the selection or active preedit, preserving its text and direction. It records one undoable edit against the original text, so canceling or committing composition afterward never restores provisional text through Undo.
 
@@ -87,6 +87,13 @@ tools\nav_probe_run_windows.ps1 -Build -Assert -Summary
 ```
 
 Use `python tools/nav_probe_assert.py --check-spec docs/dev/nav_contract.json --windows-runner tools/nav_probe_run_windows.ps1 --self-test` to lint scenario ids, driver chord syntax, macOS key-code entries, Windows runner key support, and manifest-completeness checks without launching the GUI.
+
+To record a full Windows Ctrl-key run, use `-CtrlOnly` without `-Only`. Set a repeat count if you need multiple runs of each scenario. Verify the saved manifest with the same minimum repeat count. This example runs each scenario twice.
+
+```powershell
+./tools/nav_probe_run_windows.ps1 -Build -Assert -CtrlOnly -RepeatCount 2 -Manifest target/nav-windows.manifest.json
+python tools/nav_probe_assert.py --manifest target/nav-windows.manifest.json --require-full-windows-ctrl --min-repeat-count 2
+```
 
 ### Windows installer taskbar check
 
@@ -159,7 +166,7 @@ The palette offers Duplicate once the selected paste body has loaded. It copies 
 
 The palette, picker, and help are mutually exclusive. Their query owns the keyboard. `Escape` or the toggle shortcut returns focus to the originating input if it still exists. Input batched around transitions keeps arrival order. `Enter` applies the preceding query before routing later input, and commands that open another workflow keep that workflow's focus.
 
-Closing the window waits for retained discovery or paste input to reach its destination, then flushes pending saves. A Cut must reach the clipboard before the app saves its deletion. If the input still waits after the shutdown timeout, the app cancels closing and retains the input. When exit bypasses this drain, the app leaves an unreplayed batch with a Cut unapplied.
+Closing the window waits for retained input or an active restore before [saving on exit](../architecture.md#gui-save-pipeline). If the wait exceeds two seconds or a backup is in progress, the window stays open. Close it again after the operation finishes. A Cut must reach the clipboard before the app saves its deletion. If the input still waits after the shutdown timeout, the app cancels closing and retains the input. When exit bypasses this drain, the app leaves an unreplayed batch with a Cut unapplied.
 
 Discovery blocks background New, Paste into Editor, Save, Delete, sidebar focus, and Properties shortcuts. It also cancels delayed **Paste as new paste** replies. Commands chosen in the palette remain available. See [Diff and History restrictions](#diff-and-history-workflows).
 
@@ -193,14 +200,15 @@ With a paste selected, open **Diff** or **History** in the toolbar. In the comma
 
 **Current working copy** previews the editor, including unsaved edits. Stored versions show age, size and language, such as `3 min ago | 705 B | rust`. After a week the row shows the date. Hover for local save time or select a row for the full timestamp, size and preview.
 
-- **Restore this version** asks for confirmation, shows the retention limit, and applies pending title and tag edits. The selected paste stays read-only until the restore finishes. Closing the app waits for the result. A failure leaves the draft open. See [restore and duplication](../storage.md#version-history-storage) for what each operation keeps.
-- History pauses autosave through confirmation. Explicit Save and closing the app still save the draft. Closing History resumes autosave.
+- **Restore this version** asks for confirmation, shows the retention limit, and applies pending title and tag edits. The selected paste stays read-only until the restore finishes. A failure leaves the draft open. See [restore and duplication](../storage.md#version-history-storage) for what each operation keeps.
+- **Duplicate as New Paste** opens a separate copy of the stored snapshot.
+- History pauses autosave through confirmation. Explicit Save and closing the app still save the draft. Closing History resumes autosave. Restore and duplicate act on the snapshot shown when the button is clicked, even if a navigation key arrives in the same frame.
 
 ### Diff
 
 ![Diff window comparing the open paste against another paste, with removed lines in red and added lines in green](../../assets/screenshots/diff.png)
 
-Each time Diff opens, it focuses the comparison query. The request survives egui's sizing pass and the release of the toolbar click so accessibility focus refers to a visible node. After that, the user controls focus.
+Each time Diff opens, it focuses the comparison query. Focus survives egui's sizing pass and release of the opening toolbar click. Subsequent navigation keeps the user's chosen focus.
 
 The left side includes unsaved edits from `active_snapshot`. Loading another paste for comparison leaves the current selection and edit locks alone. Diff keeps autosave running. The backend compares frozen text snapshots and the UI renders the cached result.
 
@@ -277,6 +285,8 @@ Start the [GUI](devlog.md#build-and-run) with the [disposable fixture dataset](g
 - Check [shifted paste routing](#keyboard-and-navigation-contract) from the title, sidebar search, focused editor, and no open paste. Click another paste and issue the chord before it loads. Verify that the append belongs to the new selection.
 - Start **Paste as new paste**, open Help, dismiss it, then paste fresh text. Verify that a delayed clipboard reply from the canceled action cannot overwrite the fresh paste.
 
+- With a native IME, select `日本` in `a日本b`. Begin composition and wait beyond the autosave delay. Use [`lpaste get`](../cli-gui-workflows.md#search-and-retrieve-pastes) to check that the saved text still contains `日本`. Cancel and check the original selection. Repeat, commit, and verify that Undo restores the original text as one step.
+
 ### Selection, line breaks, and wrapping
 
 - Double-click a word and triple-click a line. On a line longer than 10,000 characters, check that `End` reaches its real end and double-click works beyond column 10,000. Drag across lines and check the selected range, autoscroll direction, and behavior once the document edge is reached.
@@ -287,6 +297,7 @@ Start the [GUI](devlog.md#build-and-run) with the [disposable fixture dataset](g
 
 ### History, locks, and restart
 
+- With at least two stored snapshots, preview the newest stored snapshot. Click **Restore this version** as you press Down. The confirmation should show the snapshot you were viewing. Cancel without applying it.
 - Open History and Diff from their palette queries. Compare unsaved content in Diff and switch comparison targets. Navigate History with Older and Newer, duplicate a snapshot, and verify the new paste. Reopen both windows and check their [geometry and focus](#diff-and-history-workflows).
 - With Documents active, open a Code paste from the picker, then open History or Diff. Resize or move the window to expose a sidebar row, click that row, and dismiss the version window. The Code paste should still be open.
 - Save body A, replace it with C and save again, then type D and open History before autosave. Leave History open past the autosave delay. Confirm that **Current working copy** previews D and the API still reads C. Choose A, cancel **Restore this version** once, then confirm it. Check the restored text and language. Restart on the same `DB_PATH` and verify that D, C, and A appear in History with a retention limit of at least three.

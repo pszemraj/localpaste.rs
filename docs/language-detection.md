@@ -18,7 +18,9 @@ cargo run -p localpaste_server --bin localpaste --no-default-features
 
 ## Detection flow
 
-[Auto detection](../crates/localpaste_core/src/detection/mod.rs) requires at least 64 trimmed Unicode characters and three non-blank lines. Content below either minimum stays unresolved. Selecting Auto clears the label and defers detection to the next content edit. For API creates without an explicit language, omitting `language_is_manual` detects immediately. Setting it to `false` defers detection. A concrete result sets `language_is_manual = true` and remains locked until the paste returns to Auto.
+[Auto detection](../crates/localpaste_core/src/detection/mod.rs) requires at least 64 trimmed Unicode characters and three non-blank lines. Content below either minimum stays unresolved. Selecting Auto clears the label and defers detection to the next content edit. A concrete result locks the language until the paste returns to Auto. An unresolved paste displays `auto`. Choose **Plain text** to lock it to plain rendering.
+
+For API creates, a supplied `language` takes precedence and locks by default. Without a language, omitting `language_is_manual` runs detection immediately, and setting it to `false` defers detection to a content update. An update can return a locked paste to Auto with `language_is_manual: false` and no `language`. When that request also supplies content, detection runs on the new body.
 
 1. Structural overrides look for a standalone Markdown fence, a source shebang, Python compound statements, a leading Rust item, colon-headed notes, Makefiles, shell command sequences, and [runtime output](#filter-and-search-semantics).
 2. With the `magika` feature, the model classifies the body with CRLF normalized to LF for inference. Non-text results and generic labels (`txt`, `randomtxt`, `unknown`, `empty`, `undefined`) are discarded. Other labels are [normalized](#normalization-contract) and [refined](#label-refinement).
@@ -66,7 +68,7 @@ The GUI language picker stores the values in [`MANUAL_LANGUAGE_OPTIONS`](../crat
 
 ## Filter and search semantics
 
-LocalPaste [derives](../crates/localpaste_core/src/semantic.rs) a kind, a short handle, and search terms from a bounded leading sample of the body, ending on a full line, and the stored language. The `pastes_meta` index stores the derived values and rebuilds them under the [storage projection repair policy](storage.md#compatibility-policy). The stored label and lock remain intact.
+LocalPaste derives a kind, a short handle, and search terms from the stored language and a sample of up to 64 KiB and 256 lines of the trimmed body. If the byte cap cuts a line short, the sample ends at the previous line break when one exists. The classifier uses local structural rules and heuristics. See [semantic derivation](../crates/localpaste_core/src/semantic.rs). The `pastes_meta` index stores the derived values and rebuilds them under the [storage projection repair policy](storage.md#compatibility-policy). The stored label and lock remain intact.
 
 Structural evidence can override the label when assigning a kind. A runtime header, command sequence, or Python definition can identify a mislabeled technical paste. A note stored as Shell or Makefile, a Makefile-labeled chat transcript, or a JavaScript-labeled sentence with `let` and `function` can still derive the Document kind.
 
@@ -80,7 +82,7 @@ Shell control lines count as commands in balanced blocks when their headers have
 
 ### Paste kinds
 
-- **Document.** Markdown, reStructuredText, LaTeX, and unlabeled prose, meaning several words that are mostly letters with little punctuation. A Markdown label alone is not enough. The body must read as a document. A document can quote code, commands, or log lines without changing kind: `The --release option optimizes the build.` is a Document, and so is a Markdown note headed `# Log notes` that quotes an `[INFO]` line. A standalone fence has a Markdown language label and derives its kind from its contents. A `python` or `sh` fence is Code, a `json` fence is Config, a `text` fence holding log output is a Log, and a `text` fence holding prose is a Document. A fence surrounded by prose, or one that wraps Markdown, stays a Document.
+- **Document.** Markdown, reStructuredText, LaTeX, and unlabeled prose, meaning several words that are mostly letters with little punctuation. A Markdown label alone is not enough. The body must read as a document. A document can quote code, commands, or log lines without changing kind: `The --release option optimizes the build.` is a Document, and so is a Markdown note headed `# Log notes` that quotes an `[INFO]` line. A matched standalone fence has a Markdown language label and derives its kind from its contents. In a backtick fence, another backtick anywhere in the opening info string disqualifies the block. A `python` or `sh` fence is Code, a `json` fence is Config, a `text` fence holding log output is a Log, and a `text` fence holding prose is a Document. A fence surrounded by prose, or one that wraps Markdown, stays a Document.
 - **Code.** Source in a recognized programming language, bodies that lead with a command, and shell command sequences, including loops and conditionals. `git rev-parse HEAD` and `cd repo && git status` are Code, with handles such as `git rev-parse`. A note that mentions `git` halfway through is not, and neither is `cargo build takes forever on my laptop` or a commit message whose subject reads like a command but whose body is prose.
 - **Config.** JSON, JSONL, YAML, TOML, XML, Dockerfile, and Makefile content, plus unlabeled `key: value` bodies using well-known keys such as `name`, `model`, or `image`.
 - **Log.** Runtime output, recognized by line structure rather than vocabulary, so a note that mentions a panic, a stack trace, or an error budget stays a Document. The recognized shapes are:
@@ -133,7 +135,7 @@ Metadata search matches titles, tags, stored language, handles, terms, and the k
 
 The language filter always compares [normalized labels](#normalization-contract), so `cs` also lists pastes stored as `csharp`. Case-insensitive free-text search checks language aliases too. Case-sensitive free-text search compares substrings of the stored label.
 
-Title and Body scopes match literal substrings in the relevant field. In case-insensitive mode, an ASCII lowercase query folds ASCII letters. Other queries use Unicode lowercasing. The All scope combines literal body hits with metadata scoring. It suppresses derived terms and kind labels when the body matches or case-sensitive mode is enabled.
+Title and Body scopes match literal substrings in the relevant field. In case-insensitive mode, an ASCII lowercase query folds ASCII letters. Other queries use Unicode lowercasing. The All scope combines literal body hits with metadata scoring. It suppresses derived terms and kind labels when the body matches or case-sensitive mode is enabled. The paste picker builds excerpts for literal body hits in the All fields and Body scopes from the body in the same read snapshot used for ranking.
 
 Search applies filters before ranking. The search keeps the best rows up to the limit and returns them by descending score and then most recent update. See the [CLI search examples](cli-gui-workflows.md#search-and-retrieve-pastes) and [read paths](architecture.md#read-and-write-paths).
 

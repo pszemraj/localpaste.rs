@@ -47,11 +47,17 @@ A normal content edit archives the outgoing content as a snapshot in the same tr
 
 [Restore](cli-gui-workflows.md#restore-or-duplicate) replaces the body and language settings on the existing paste. The GUI also saves pending title and tag edits in that transaction. Restore archives the outgoing saved state and any distinct editor draft, even within the snapshot interval. It skips recovery snapshots that match the target or duplicate the most recent snapshot. Retention then keeps the newest snapshots across the old history and the new recovery snapshots. With a limit of one, only the newest snapshot survives.
 
+Duplicating a snapshot creates an unfiled paste with the saved body and language settings, a new ID, no tags and no history. The source stays unchanged. Supply a name or let LocalPaste generate one.
+
 Hard reset discards the selected snapshot, newer snapshots and older snapshots that exceed retention. The selected body and language settings become the head. The outgoing state has no recovery snapshot. Preview the removal count before [applying a hard reset](cli-gui-workflows.md#preview-a-hard-reset).
 
 ## Delete undo staging
 
-API and CLI deletes permanently remove a paste and its history. A GUI delete moves the paste and its snapshots into the `deleted_*` tables in the same transaction that removes the active rows and updates folder projections. Undo restores them by token. The GUI worker permanently discards staged data when a token expires after about ten seconds or exceeds its undo limit. Database startup and GUI backend reinitialization discard all remaining tokens, including those in a restored backup. Once Undo is unavailable, recovery requires a [backup](deployment.md#backups) from before deletion.
+Click **Undo** in the GUI notification within eight seconds. Only the eight most recent pending deletions are available. Undo restores the paste and its history. If the original folder is gone or marked for deletion, the paste returns to Unfiled.
+
+The [GUI worker](../crates/localpaste_gui/src/backend/worker/paste.rs) moves the paste and snapshots to the `deleted_*` tables in the transaction that removes the active rows and updates folder counts. A successful restore consumes the token. The worker expires tokens after ten seconds or evicts the oldest when the queue fills. Database startup and GUI backend reinitialization discard remaining tokens, including any in a restored backup.
+
+If a historical body is missing, the GUI completes the deletion without Undo and reports it. API and CLI deletes are always permanent. Once Undo is unavailable, recovery requires a [backup](deployment.md#backups) from before deletion.
 
 ## Compatibility policy
 

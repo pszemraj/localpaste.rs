@@ -61,7 +61,7 @@ cargo build --workspace --all-targets --all-features
 rustdoc-checker crates --strict
 ```
 
-Core's Magika tests require the optional `magika` feature. See [detection build options](../language-detection.md#feature-topology).
+Core's Magika tests require the optional `magika` feature. When changing detection or the workspace feature graph, run the [fallback checks](../language-detection.md#validation-targets) as well.
 
 After these checks, run the [server/CLI smoke test](#server-and-cli-smoke-test) and the [GUI checklist](gui-notes.md#manual-gui-checklist) as applicable, then commit the validated change. Resolve warnings or record a reason in the [backlog](backlog.md) or [LOC exceptions](loc-exceptions.toml).
 

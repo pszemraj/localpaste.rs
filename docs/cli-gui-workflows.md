@@ -11,14 +11,14 @@ lpaste list --limit 20
 lpaste search-meta fsdp2
 ```
 
-Use `--server` or `LP_SERVER` to connect to a specific endpoint and skip discovery.
+For a standalone server on a custom port, use its printed URL. `--server` takes precedence over `LP_SERVER`. Either skips discovery. [`PORT` and `BIND`](config_reference.env) only configure the listener.
 
 ```bash
-lpaste --server http://127.0.0.1:38411 list --limit 20
+lpaste --server http://127.0.0.1:3055 list --limit 20
 ```
 
 ```powershell
-$env:LP_SERVER = "http://127.0.0.1:38411"
+$env:LP_SERVER = "http://127.0.0.1:3055"
 lpaste list --limit 20
 ```
 
@@ -26,6 +26,14 @@ With no explicit server URL, `--no-discovery` connects to `http://127.0.0.1:3841
 
 ```bash
 lpaste --no-discovery list --limit 20
+```
+
+## Capture a file
+
+Pass a UTF-8 file to `new` or [pipe text on stdin](../README.md#server-and-cli). Omit `--name` to generate a title. Use `--json` to read the new paste's `id` in a script.
+
+```bash
+lpaste --json new --file notes.txt --name "meeting notes"
 ```
 
 ## Search and retrieve pastes
@@ -52,16 +60,17 @@ When a reader closes the pipe early, as in `lpaste get "<paste-id>" | head`, `lp
 
 ## Compare and recover versions
 
-List a paste's snapshots and fetch one by its version ID.
+List [stored snapshots](architecture.md#versions-and-comparisons) and fetch one by its version ID.
 
 ```bash
 lpaste versions "<paste-id>" --limit 20
 lpaste get-version "<paste-id>" "<version-id-ms>" > older-copy.txt
 ```
 
-Compare two pastes or two versions of the same paste. Use `equal` with the same arguments to [compare without a diff](architecture.md#read-and-write-paths). With `--json`, read the `equal` field. A match exits with status 0. A mismatch and a failed request can both exit with status 1.
+Compare two pastes or two versions of the same paste. Use `equal` with the same arguments to compare without a diff. With `--json`, read the `equal` field. A match exits with status 0. A mismatch and a failed request can both exit with status 1.
 
 ```bash
+lpaste --json equal "<left-id>" "<right-id>"
 lpaste diff "<left-id>" "<right-id>"
 lpaste diff "<paste-id>" "<paste-id>" --left-version "<older-version-id-ms>" --right-version "<newer-version-id-ms>"
 ```
@@ -94,11 +103,9 @@ Only run the next command if you intend to discard those versions. The count can
 lpaste reset-hard "<paste-id>" "<version-id-ms>" --yes
 ```
 
-See [HTTP routes](architecture.md#read-and-write-paths) for the API equivalents.
-
 ## Scripted export of recent pastes
 
-The scripts save `index.json` plus one `<safe-name>--<id>.json` file per paste in `localpaste-export/`, including content and metadata. `list` returns 10 rows by default. The API caps it at 100 and has no pagination. Use a [database backup](deployment.md#backups) for a larger store or for version history.
+The scripts save `index.json` plus one `<safe-name>--<id>.json` file per paste in `localpaste-export/`, including content and metadata. `list` returns 10 rows by default. These examples request the [maximum of 100 rows](architecture.md#paste-routes). Use a [database backup](deployment.md#backups) for a larger store or for version history.
 
 ### PowerShell 5.1/7 example
 

@@ -22,6 +22,7 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 - [ ] Add local perf microbench coverage (list-from-metadata and highlight/layout paths) to catch regressions earlier than manual perf runs.
 - [~] Measure highlight request sizes and debounce timing with fresh [performance traces](gui-perf-protocol.md#runbook), then reduce unnecessary payloads.
 - [~] Reduce the fallback `base.lines.clone()` in the [highlight patch path](../../crates/localpaste_gui/src/app/highlight_flow.rs) for large files. Keep the current render visible until the replacement is ready.
+- [ ] Measure [newline bursts](gui-perf-protocol.md#scope) before tightening the frame budget.
 - [ ] Investigate worker-side highlight diffing that avoids full line-hash scans for every request (especially tiny edits), while preserving patch correctness and stale-result dropping semantics.
 - [ ] Measure whether incremental metadata updates can avoid invalidating the whole list cache after writes. Preserve the [search and refresh guarantees](../architecture.md#gui-save-pipeline).
 

@@ -12,7 +12,9 @@ The [`PasteLockManager`](../../crates/localpaste_server/src/locks.rs) identifies
 
 ## Write order
 
-The [API paste handlers](../../crates/localpaste_server/src/handlers/paste.rs) take a mutation guard before update, delete, restore or hard reset. Folder-scoped writes take the folder transaction lock before reserving paste IDs.
+The [API paste handlers](../../crates/localpaste_server/src/handlers/paste.rs) take a mutation guard before update, delete, restore or hard reset. Folder-scoped writes take the folder transaction lock before reserving paste IDs. Both guards remain live through commit.
+
+The API and GUI share [`update_paste_guarded`](../../crates/localpaste_server/src/locks.rs). Omitting `folder_id` preserves the assignment and requires only the paste reservation. A blank string moves the paste to Unfiled. A nonblank ID selects a destination. [`PasteDb::update`](../../crates/localpaste_core/src/db/paste/mod.rs) checks the destination on a move and commits the edit and folder counts together. A rejected move leaves the content and history unchanged.
 
 The [API handler](../../crates/localpaste_server/src/handlers/folder.rs) and [GUI worker](../../crates/localpaste_gui/src/backend/worker/folder.rs) both call `delete_folder_with_paste_locks`. The [folder operation](../../crates/localpaste_core/src/folder_ops.rs) collects paste IDs throughout the subtree under the folder lock. The lock manager reserves the whole batch before deletion. One transaction moves those pastes to Unfiled and deletes the folder tree.
 

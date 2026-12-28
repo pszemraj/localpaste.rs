@@ -42,20 +42,43 @@ Both processes use the same [Axum routes and middleware](../crates/localpaste_se
 
 ## Read and write paths
 
-The GUI backend, API handlers and fixture generator share [core storage](../crates/localpaste_core/src/db/mod.rs). See [transaction boundaries](storage.md#durability-and-atomicity) and [edit locks](dev/locking-model.md).
+The [HTTP handlers](../crates/localpaste_server/src/handlers/paste.rs), GUI backend and fixture generator share [core storage](../crates/localpaste_core/src/db/mod.rs). See [transaction boundaries](storage.md#durability-and-atomicity) and [edit locks](dev/locking-model.md).
 
-Folder routes emit deprecation headers. The [shared folder operations](../crates/localpaste_core/src/folder_ops.rs) enforce folder assignment and deletion rules.
+### Paste routes
 
-- `GET /api/pastes/meta` and `GET /api/pastes` both return [metadata](storage.md#tables-and-projections). Fetch `/api/paste/:id` for the full paste.
-- `GET /api/search` searches metadata and body text. `GET /api/search/meta` skips the body. Both return matching metadata rows. The GUI also offers Title and Body scopes. See [filters, matching and ranking](language-detection.md#filter-and-search-semantics).
-- `GET /api/paste/:id/versions` lists [snapshots](storage.md#version-history-storage). Append `/:version_id_ms` to fetch one. Relative to that snapshot, `POST .../restore` takes no body and `POST .../duplicate` accepts an optional name such as `{"name":"recovered-snapshot"}`. Both return the resulting paste. Use `GET .../reset-hard` to preview removals and `POST .../reset-hard` to apply them. See [CLI examples](cli-gui-workflows.md#compare-and-recover-versions).
-- `POST /api/diff` and `POST /api/equal` compare current or historical references. Distinct references above 1 MiB combined return `413 Payload Too Large`. Identical references require an existence check but bypass the size limit. Diff generation has a one-second budget. A large unmatched region may appear as one block of removed lines followed by one block of added lines. The GUI uses the same algorithm.
+| Request | Behavior |
+| --- | --- |
+| `POST /api/paste` | Create a paste from JSON with a required `content` string. Optional fields include `name`, `tags` and [language settings](language-detection.md#detection-flow). |
+| `GET /api/paste/:id` | Return the full paste, including its body. |
+| `PUT /api/paste/:id` | Apply the supplied fields to the current paste. An edit and a [folder move](dev/locking-model.md#write-order) can share the same request. |
+| `DELETE /api/paste/:id` | [Permanently delete the paste and its history](storage.md#delete-undo-staging). |
+| `GET /api/pastes` or `GET /api/pastes/meta` | List [metadata](storage.md#tables-and-projections), newest update first. |
+| `GET /api/search?q=...` or `GET /api/search/meta?q=...` | [Search](language-detection.md#search-matching-and-ranking) using `q` and optional `language` and `case_sensitive`. Only the first route searches bodies. Both return metadata. |
+
+List and search accept `limit` (default 50, maximum 100) without pagination. The routes without `/meta` also return `x-localpaste-response-shape: meta-only`. Folder routes, folder filters and writes that supply `folder_id` emit deprecation headers.
+
+### Versions and comparisons
+
+`GET /api/paste/:id/versions` lists [snapshot metadata](storage.md#version-history-storage) newest first (default 50, maximum 1,000). Fetch a snapshot at `GET /api/paste/:id/versions/:version_id_ms`. Append one of these suffixes to that snapshot path for [recovery](cli-gui-workflows.md#compare-and-recover-versions).
+
+| Method and suffix | Result |
+| --- | --- |
+| `POST /restore` | Restore in place and return the paste. No request body is needed. |
+| `POST /duplicate` | Return a new paste. Send an empty body or JSON such as `{"name":"recovered-snapshot"}`. Malformed JSON and invalid name types return `400`. |
+| `GET /reset-hard` | Preview the number of snapshots to remove in `snapshots_to_remove`. |
+| `POST /reset-hard` | Apply the reset and return the updated paste. |
+
+`POST /api/diff` and `POST /api/equal` take JSON objects named `left` and `right`, each containing `paste_id` and optionally `version_id_ms`. Both [resolve the pair in one read transaction](../crates/localpaste_core/src/db/paste/compare.rs). Distinct references above 1 MiB combined return `413 Payload Too Large`. Identical references require an existence check but bypass the size limit.
+
+Both return `equal`. Only `diff` computes the `unified` lines. The GUI and API use the same [one-second diff budget](../crates/localpaste_core/src/diff.rs). A large unmatched region may appear as one block of removed lines followed by one block of added lines.
 
 ## GUI save pipeline
 
-The GUI backend runs selection and writes independently of searches. The sidebar and picker each have a read-only worker with room for one pending query. Changed input replaces that query and cancels the previous scan at the next row. Refreshing the same query lets the current scan finish and queues one follow-up. [Committed API writes](../crates/localpaste_gui/src/app/api_refresh.rs) invalidate query caches, wake the UI and refresh the sidebar and open picker. The GUI also refreshes on focus after a two-second debounce and at 30-second intervals. The GUI keeps one list request outstanding, refreshes active searches, and discards replies superseded by newer query input or local writes.
+The sidebar and picker each have a read-only worker with room for one pending query. Changing the input replaces that query and cancels the previous scan at the next row. Refreshing the same query lets the scan finish and queues one follow-up.
 
-[Autosave and manual saves](../crates/localpaste_gui/src/app/state_ops.rs) send separate content and metadata commands to the [backend worker](../crates/localpaste_gui/src/backend/worker.rs). [Shutdown](../crates/localpaste_gui/src/app/shutdown.rs) waits for accepted input to reach a paste that is still loading. The final save is best effort.
+[Committed API writes](../crates/localpaste_gui/src/app/api_refresh.rs) invalidate query caches, wake the UI and refresh the sidebar and open picker. The GUI also refreshes on focus after a two-second debounce and at 30-second intervals. It keeps one list request outstanding and discards replies superseded by newer input or local writes.
+
+[Autosave and manual saves](../crates/localpaste_gui/src/app/state_ops.rs) send separate content and metadata commands. The [backend worker](../crates/localpaste_gui/src/backend/worker.rs) checks the editor rope's byte length against [`MAX_PASTE_SIZE`](config_reference.env) before allocating a string for storage. [Shutdown](../crates/localpaste_gui/src/app/shutdown.rs) drains pending saves for up to two seconds and waits up to five seconds for the worker to acknowledge shutdown. The final save is best effort.
 
 ```mermaid
 sequenceDiagram
@@ -116,4 +139,4 @@ sequenceDiagram
 
 Discovered endpoints must use HTTP with a loopback host and return `200` from `/api/pastes/meta?limit=1` with JSON content type, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `x-localpaste-server: 1` headers.
 
-The probe uses 250 ms timeouts for connection, read and write operations. The headers identify a compatible API but do not authenticate the local process.
+The probe must receive complete headers within 16 KiB. It uses 250 ms timeouts for connection, read and write operations. The headers identify a compatible API but do not authenticate the local process.

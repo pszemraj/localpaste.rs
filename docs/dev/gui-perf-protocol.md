@@ -4,7 +4,7 @@
 
 Use the [GUI-primary topology](../architecture.md#gui-primary-topology) with an isolated `DB_PATH` for English-language editing.
 
-On `perf-scroll-5k-lines`, require at least 45 FPS on average and a p95 frame time of 25 ms or less. Highlighting should not fall back to plain text for multiple seconds when inserting many newlines. Measure these bursts before considering a tighter p95 limit of 16 ms.
+Scroll through `perf-scroll-5k-lines`. In the `local perf snapshot` log, look for `avg_fps` of at least 45 and `p95_ms` of at most 25 while scrolling. Samples measure time between rendered frames and include idle gaps, so compare samples from sustained scrolling. Highlighting should recover without staying in plain text for several seconds after a burst of newlines. Measure those bursts before considering a tighter p95 limit of 16 ms.
 
 ## Headless checks
 
@@ -22,7 +22,7 @@ The test reports parser time and rendered span counts. Keep the build profile fi
 
 ## Runbook
 
-The scripts use a fresh database. Set [`LOCALPASTE_LOG_FILE`](../config_reference.env) if the launcher hides console output.
+The commands below populate a fresh database and start the GUI. For launches without visible console output, set [`LOCALPASTE_LOG_FILE`](../config_reference.env) in the first terminal. If you already set `RUST_LOG`, include `localpaste_gui=info` so the trace messages appear.
 
 ### PowerShell
 

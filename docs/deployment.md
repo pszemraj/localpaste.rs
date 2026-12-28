@@ -144,8 +144,8 @@ Register-ScheduledTask -TaskName "LocalPaste" -Action $Action -Trigger $Trigger
 Backups capture pastes, folders and version history. Choose how to take one.
 
 - In the GUI, save any draft, then press Ctrl+K (Cmd+K on macOS), choose **Backup database** and press Enter. **Open backup location** opens the destination in the file manager.
-- From the terminal, stop the GUI or server using the store and run `DB_PATH="/path/to/store" localpaste --backup`. For a missing store, it reports `No existing database to backup` and exits successfully. If `DB_PATH` is unset and the active store is still in the old cache directory, the backup uses that store in place.
-- Set `AUTO_BACKUP=true` to back up an existing database at standalone server startup. If the backup fails, the server logs a warning and continues. See [startup repair](storage.md#startup-repair) for mandatory backups.
+- From the terminal, stop the GUI or server using the store and run `DB_PATH="/path/to/store" localpaste --backup`. The command opens the database, including any [startup repair](storage.md#startup-repair). For a missing store, it reports `No existing database to backup` and exits successfully. A legacy sled directory without `data.redb` fails with an error. If `DB_PATH` is unset and the active store is still in the old cache directory, the backup uses that store in place.
+- Set `AUTO_BACKUP=true` to back up an existing database at standalone server startup. If the backup fails, the server logs a warning and continues.
 
 By default, snapshots accumulate beside `data.redb`. Configuring a [backup directory or retention limit](config_reference.env) starts a managed series under `localpaste-<hash>`. The hash identifies the canonical store path, so moving the store starts a separate series. With retention enabled, the managed subdirectory must be a real directory. Pruning leaves previous adjacent backups, startup repair copies and other stores' snapshots alone.
 
