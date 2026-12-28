@@ -667,8 +667,9 @@ fn list_and_search_latency_stay_within_reasonable_headless_budget() {
         .cmd_tx
         .send(CoreCmd::ListPastes { folder_id: None })
         .expect("send list");
+    let list_reply = recv_event(&backend.evt_rx);
     let list_elapsed = list_start.elapsed();
-    match recv_event(&backend.evt_rx) {
+    match list_reply {
         CoreEvent::PasteList { items } => assert_eq!(items.len(), 1500, "every paste is listed"),
         other => panic!("unexpected event: {:?}", other),
     }
@@ -685,9 +686,11 @@ fn list_and_search_latency_stay_within_reasonable_headless_budget() {
             language: None,
         })
         .expect("send search");
+    let search_reply = recv_event(&backend.evt_rx);
     let search_elapsed = search_start.elapsed();
-    match recv_event(&backend.evt_rx) {
-        CoreEvent::SearchResults { items, .. } => {
+    match search_reply {
+        CoreEvent::SearchResults { query, items, .. } => {
+            assert_eq!(query, "needle");
             assert!(!items.is_empty());
             assert!(items.len() <= 32);
         }

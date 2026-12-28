@@ -56,13 +56,10 @@ impl<K: PartialEq> CachedItems<K> {
         if self.key.as_ref() != Some(key) {
             return None;
         }
-        let (Some(items), Some(cached_at)) = (self.items.clone(), self.cached_at) else {
-            return None;
-        };
-        if cached_at.elapsed() > QUERY_CACHE_MAX_AGE {
+        if self.cached_at?.elapsed() > QUERY_CACHE_MAX_AGE {
             return None;
         }
-        Some(items)
+        self.items.clone()
     }
 
     fn store(&mut self, key: K, items: Vec<PasteSummary>) {
