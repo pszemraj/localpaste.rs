@@ -320,7 +320,7 @@ fn folder_delete_marker_rejects_new_assignments_server_and_gui() {
     env.db.folders.create(&folder).expect("create folder");
     env.db
         .folders
-        .mark_deleting(std::slice::from_ref(&folder_id))
+        .mark_deleting(&folder_id)
         .expect("mark deleting");
 
     let client = reqwest::blocking::Client::new();

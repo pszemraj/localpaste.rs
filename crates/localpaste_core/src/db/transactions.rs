@@ -1,5 +1,6 @@
 //! Atomic cross-table transaction helpers for folder-affecting mutations.
 
+use super::folder::{read_assignable_folder, read_folder};
 use super::paste::{deserialize_paste, reverse_timestamp_key, write_paste_rows};
 use super::tables::{FOLDERS, FOLDERS_DELETING, PASTES};
 use super::Database;
@@ -17,40 +18,6 @@ pub struct FolderTxnGuard<'a> {
     _guard: MutexGuard<'a, ()>,
 }
 
-fn ensure_folder_assignable_in_txn(
-    folders: &redb::Table<&str, &[u8]>,
-    deleting: &redb::Table<&str, ()>,
-    folder_id: &str,
-) -> Result<(), AppError> {
-    if folders.get(folder_id)?.is_none() {
-        return Err(AppError::NotFound);
-    }
-    if deleting.get(folder_id)?.is_some() {
-        return Err(AppError::BadRequest(format!(
-            "Folder with id '{}' is being deleted",
-            folder_id
-        )));
-    }
-    Ok(())
-}
-
-fn load_folder(
-    folders: &redb::Table<&str, &[u8]>,
-    folder_id: &str,
-) -> Result<Option<Folder>, AppError> {
-    let Some(guard) = folders.get(folder_id)? else {
-        return Ok(None);
-    };
-    Ok(Some(bincode::deserialize(guard.value())?))
-}
-
-fn folder_disappeared_after_assignability_error(folder_id: &str) -> AppError {
-    AppError::StorageMessage(format!(
-        "Folder '{}' disappeared inside a single write transaction after assignability check",
-        folder_id
-    ))
-}
-
 /// Apply folder paste-count changes for a paste moving between optional folders.
 ///
 /// Missing old folders are ignored so restore paths can tolerate deleted source folders.
@@ -58,33 +25,27 @@ fn folder_disappeared_after_assignability_error(folder_id: &str) -> AppError {
 /// # Arguments
 /// - `folders`: Open mutable folder table.
 /// - `old_folder_id`: Previous folder id, if any.
-/// - `new_folder_id`: Destination folder id, if any.
+/// - `destination`: Destination id and validated row, if any.
 ///
 /// # Returns
 /// `Ok(())` after folder counts are updated.
 ///
 /// # Errors
-/// Returns an error when the destination folder disappears inside the transaction or row serialization fails.
+/// Returns an error when storage access or row serialization fails.
 pub(super) fn apply_folder_count_transition(
     folders: &mut redb::Table<&str, &[u8]>,
     old_folder_id: Option<&str>,
-    new_folder_id: Option<&str>,
+    destination: Option<(&str, Folder)>,
 ) -> Result<(), AppError> {
-    if old_folder_id == new_folder_id {
-        return Ok(());
-    }
-
     if let Some(old_id) = old_folder_id {
-        if let Some(mut old_folder) = load_folder(folders, old_id)? {
+        if let Some(mut old_folder) = read_folder(folders, old_id)? {
             old_folder.paste_count = old_folder.paste_count.saturating_sub(1);
             let encoded_old = bincode::serialize(&old_folder)?;
             folders.insert(old_id, encoded_old.as_slice())?;
         }
     }
 
-    if let Some(new_id) = new_folder_id {
-        let mut new_folder = load_folder(folders, new_id)?
-            .ok_or_else(|| folder_disappeared_after_assignability_error(new_id))?;
+    if let Some((new_id, mut new_folder)) = destination {
         new_folder.paste_count = new_folder.paste_count.saturating_add(1);
         let encoded_new = bincode::serialize(&new_folder)?;
         folders.insert(new_id, encoded_new.as_slice())?;
@@ -137,30 +98,7 @@ impl TransactionOps {
                 )));
             }
         }
-        let guard = Self::acquire_folder_txn_guard(db)?;
-        Self::create_paste_with_folder_locked(db, &guard, paste, folder_id)
-    }
-
-    /// Create a paste while holding a folder transaction guard.
-    ///
-    /// # Arguments
-    /// - `db`: Open database handle.
-    /// - `_folder_guard`: Active folder transaction guard for this critical section.
-    /// - `paste`: Paste row to insert.
-    /// - `folder_id`: Destination folder id.
-    ///
-    /// # Returns
-    /// `Ok(())` when the write commits.
-    ///
-    /// # Errors
-    /// Returns an error when folder assignment is invalid, id already exists,
-    /// serialization fails, or storage operations fail.
-    pub fn create_paste_with_folder_locked(
-        db: &Database,
-        _folder_guard: &FolderTxnGuard<'_>,
-        paste: &Paste,
-        folder_id: &str,
-    ) -> Result<(), AppError> {
+        let _folder_guard = Self::acquire_folder_txn_guard(db)?;
         // Keep caller-owned model values immutable at this layer: persistence
         // uses a cloned row with the canonical folder assignment applied.
         let mut paste = paste.clone();
@@ -170,7 +108,7 @@ impl TransactionOps {
         {
             let mut folders = write_txn.open_table(FOLDERS)?;
             let deleting = write_txn.open_table(FOLDERS_DELETING)?;
-            ensure_folder_assignable_in_txn(&folders, &deleting, folder_id)?;
+            let folder = read_assignable_folder(&folders, &deleting, folder_id)?;
             write_paste_rows(
                 &write_txn,
                 &mut write_txn.open_table(PASTES)?,
@@ -178,7 +116,7 @@ impl TransactionOps {
                 None,
                 Some(&paste),
             )?;
-            apply_folder_count_transition(&mut folders, None, Some(folder_id))?;
+            apply_folder_count_transition(&mut folders, None, Some((folder_id, folder)))?;
         }
         write_txn.commit()?;
         Ok(())
@@ -204,19 +142,6 @@ impl TransactionOps {
         new_folder_id: Option<&str>,
         update_req: UpdatePasteRequest,
     ) -> Result<Option<Paste>, AppError> {
-        if let Some(request_folder_id) = update_req.folder_id.as_deref() {
-            let normalized_request_folder = if request_folder_id.is_empty() {
-                None
-            } else {
-                Some(request_folder_id)
-            };
-            if normalized_request_folder != new_folder_id {
-                return Err(AppError::BadRequest(format!(
-                    "Move new_folder_id {:?} does not match update_req.folder_id {:?}",
-                    new_folder_id, normalized_request_folder
-                )));
-            }
-        }
         let guard = Self::acquire_folder_txn_guard(db)?;
         Self::move_paste_between_folders_locked(db, &guard, paste_id, new_folder_id, update_req)
     }
@@ -241,8 +166,21 @@ impl TransactionOps {
         _folder_guard: &FolderTxnGuard<'_>,
         paste_id: &str,
         new_folder_id: Option<&str>,
-        update_req: UpdatePasteRequest,
+        mut update_req: UpdatePasteRequest,
     ) -> Result<Option<Paste>, AppError> {
+        if let Some(request_folder_id) = update_req.folder_id.take() {
+            let normalized_request_folder = if request_folder_id.is_empty() {
+                None
+            } else {
+                Some(request_folder_id.as_str())
+            };
+            if normalized_request_folder != new_folder_id {
+                return Err(AppError::BadRequest(format!(
+                    "Move new_folder_id {:?} does not match update_req.folder_id {:?}",
+                    new_folder_id, normalized_request_folder
+                )));
+            }
+        }
         let write_txn = db.db.begin_write()?;
         let updated_paste = {
             let mut pastes = write_txn.open_table(PASTES)?;
@@ -257,11 +195,14 @@ impl TransactionOps {
             let old_recency_key = reverse_timestamp_key(paste.updated_at);
             drop(old_guard);
 
-            if old_folder_id.as_deref() != new_folder_id {
-                if let Some(new_id) = new_folder_id {
-                    ensure_folder_assignable_in_txn(&folders, &deleting, new_id)?;
-                }
-            }
+            let folder_changed = old_folder_id.as_deref() != new_folder_id;
+            let destination = if folder_changed {
+                new_folder_id
+                    .map(|id| read_assignable_folder(&folders, &deleting, id).map(|row| (id, row)))
+                    .transpose()?
+            } else {
+                None
+            };
 
             db.pastes
                 .apply_patch_and_archive(&write_txn, paste_id, &mut paste, &update_req)?;
@@ -273,7 +214,9 @@ impl TransactionOps {
                 Some(old_recency_key),
                 Some(&paste),
             )?;
-            apply_folder_count_transition(&mut folders, old_folder_id.as_deref(), new_folder_id)?;
+            if folder_changed {
+                apply_folder_count_transition(&mut folders, old_folder_id.as_deref(), destination)?;
+            }
             Some(paste)
         };
 

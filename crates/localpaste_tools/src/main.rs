@@ -23,13 +23,12 @@ use clap::Parser;
 use localpaste_core::{
     config::resolve_db_path_with_explicit_or_env,
     db::{Database, TransactionOps},
-    folder_ops::delete_folder_tree_and_migrate,
+    folder_ops::{delete_folder_tree_and_migrate, verify_folder_paste_counts},
     models::folder::Folder,
     models::paste::Paste,
     AppError,
 };
 use rand::prelude::*;
-use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::time::Instant;
 
@@ -593,39 +592,6 @@ fn clear_existing_data(db: &Database) -> Result<(usize, usize), AppError> {
     Ok((deleted_pastes, deleted_folders))
 }
 
-fn assert_folder_invariants(db: &Database) -> Result<(), AppError> {
-    let folders = db.folders.list()?;
-    let mut folder_counts: HashMap<String, usize> = HashMap::new();
-    for folder in &folders {
-        folder_counts.insert(folder.id.clone(), 0);
-    }
-
-    db.pastes.scan_canonical_meta(|meta| {
-        if let Some(folder_id) = meta.folder_id {
-            let Some(count) = folder_counts.get_mut(folder_id.as_str()) else {
-                return Err(AppError::StorageMessage(format!(
-                    "paste {} references missing folder {}",
-                    meta.id, folder_id
-                )));
-            };
-            *count += 1;
-        }
-        Ok(())
-    })?;
-
-    for folder in folders {
-        let expected = folder_counts.get(folder.id.as_str()).copied().unwrap_or(0);
-        if folder.paste_count != expected {
-            return Err(AppError::StorageMessage(format!(
-                "folder {} count drift: expected {}, got {}",
-                folder.id, expected, folder.paste_count
-            )));
-        }
-    }
-
-    Ok(())
-}
-
 fn validate_args(args: &Args) -> Result<(), String> {
     if args.clear && !args.yes {
         return Err(
@@ -655,7 +621,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.clear {
         println!("Clearing existing data...");
         let (deleted_pastes, deleted_folders) = clear_existing_data(&db)?;
-        assert_folder_invariants(&db)?;
+        verify_folder_paste_counts(&db)?;
         println!(
             "Cleared {} pastes and {} folders",
             deleted_pastes, deleted_folders
@@ -748,7 +714,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    assert_folder_invariants(&db)?;
+    verify_folder_paste_counts(&db)?;
 
     let elapsed = start.elapsed();
     let rate = args.count as f64 / elapsed.as_secs_f64();
@@ -891,7 +857,7 @@ mod tests {
         let unfiled = Paste::new("c".to_string(), "c".to_string());
         persist_generated_paste(&db, &unfiled).expect("persist unfiled");
 
-        assert_folder_invariants(&db).expect("invariants after generation");
+        verify_folder_paste_counts(&db).expect("invariants after generation");
 
         let (deleted_pastes, deleted_folders) = clear_existing_data(&db).expect("clear data");
         assert_eq!(deleted_pastes, 3, "all generated pastes should be deleted");
@@ -905,6 +871,6 @@ mod tests {
             db.folders.list().expect("list folders").is_empty(),
             "clear should remove all folders"
         );
-        assert_folder_invariants(&db).expect("invariants after clear");
+        verify_folder_paste_counts(&db).expect("invariants after clear");
     }
 }

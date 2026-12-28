@@ -795,9 +795,7 @@ fn clear_delete_markers_resets_table_and_allows_reuse() {
     let folder_id = folder.id.clone();
     db.folders.create(&folder).expect("create folder");
 
-    db.folders
-        .mark_deleting(std::slice::from_ref(&folder_id))
-        .expect("mark deleting");
+    db.folders.mark_deleting(&folder_id).expect("mark deleting");
     assert!(
         db.folders.is_delete_marked(&folder_id).expect("is marked"),
         "marker should exist before clear"
@@ -812,7 +810,7 @@ fn clear_delete_markers_resets_table_and_allows_reuse() {
     );
 
     db.folders
-        .mark_deleting(std::slice::from_ref(&folder_id))
+        .mark_deleting(&folder_id)
         .expect("re-mark deleting after clear");
     assert!(
         db.folders.is_delete_marked(&folder_id).expect("re-marked"),

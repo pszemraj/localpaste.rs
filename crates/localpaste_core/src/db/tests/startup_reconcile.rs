@@ -276,9 +276,7 @@ fn database_new_clears_stale_folder_delete_markers() {
     let folder = Folder::new("marker-folder".to_string());
     let folder_id = folder.id.clone();
     db.folders.create(&folder).expect("create folder");
-    db.folders
-        .mark_deleting(std::slice::from_ref(&folder_id))
-        .expect("mark");
+    db.folders.mark_deleting(&folder_id).expect("mark");
     assert!(db.folders.is_delete_marked(&folder_id).expect("marked"));
     drop(db);
 

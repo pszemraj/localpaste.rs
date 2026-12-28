@@ -241,5 +241,5 @@ fn concurrent_reconcile_and_move_preserve_invariants() {
             "paste must reference an existing folder"
         );
     }
-    crate::test_support::assert_folder_counts_match_canonical(&db);
+    crate::folder_ops::verify_folder_paste_counts(&db).expect("canonical folder counts");
 }

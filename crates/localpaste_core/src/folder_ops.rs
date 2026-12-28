@@ -5,33 +5,8 @@ use crate::{
     models::{folder::Folder, paste::UpdatePasteRequest},
     AppError, Database,
 };
-use redb::ReadableTable;
+use redb::{ReadableDatabase, ReadableTable};
 use std::collections::{HashMap, HashSet};
-
-/// Validate that a folder can accept new paste assignments.
-///
-/// # Arguments
-/// - `db`: Open database handle.
-/// - `folder_id`: Candidate folder id.
-///
-/// # Returns
-/// `Ok(())` when the folder exists and is not delete-marked.
-///
-/// # Errors
-/// Returns [`AppError::NotFound`] for missing folders or
-/// [`AppError::BadRequest`] when delete is in progress.
-pub fn ensure_folder_assignable(db: &Database, folder_id: &str) -> Result<(), AppError> {
-    if db.folders.get(folder_id)?.is_none() {
-        return Err(AppError::NotFound);
-    }
-    if db.folders.is_delete_marked(folder_id)? {
-        return Err(AppError::BadRequest(format!(
-            "Folder with id '{}' is being deleted",
-            folder_id
-        )));
-    }
-    Ok(())
-}
 
 /// Map a missing-folder `NotFound` into a caller-facing validation message.
 ///
@@ -72,95 +47,75 @@ pub fn map_missing_folder_for_optional_request(
     }
 }
 
-/// Create a folder with canonical parent validation under the folder txn lock.
+/// Create or update a folder while holding the folder transaction lock.
 ///
 /// # Arguments
 /// - `db`: Open database handle.
+/// - `id`: Folder to update, or `None` to create a new folder.
 /// - `name`: Folder display name.
-/// - `parent_id`: Optional parent id (empty/whitespace clears to top-level).
+/// - `parent_id`: An empty parent clears the assignment. On update, omission preserves it.
 ///
 /// # Returns
-/// The created folder row.
+/// The saved folder.
 ///
 /// # Errors
-/// Returns parent validation errors or storage failures.
-pub fn create_folder_validated(
+/// Returns an error for an invalid parent, a missing update target, or a storage failure.
+pub fn save_folder(
     db: &Database,
+    id: Option<&str>,
     name: String,
     parent_id: Option<String>,
 ) -> Result<Folder, AppError> {
+    use crate::db::folder::read_assignable_folder;
+    use crate::db::tables::{FOLDERS, FOLDERS_DELETING};
+
     let _folder_guard = TransactionOps::acquire_folder_txn_guard(db)?;
-    let normalized_parent = parent_id
-        .map(|pid| pid.trim().to_string())
-        .filter(|pid| !pid.is_empty());
-
-    if let Some(parent_id) = normalized_parent.as_deref() {
-        ensure_folder_assignable(db, parent_id)
-            .map_err(|err| map_missing_folder_for_request(err, parent_id, "Parent folder"))?;
-    }
-
-    let folder = Folder::with_parent(name, normalized_parent);
-    db.folders.create(&folder)?;
-    Ok(folder)
-}
-
-/// Update a folder with canonical parent validation under the folder txn lock.
-///
-/// # Arguments
-/// - `db`: Open database handle.
-/// - `id`: Folder id to update.
-/// - `name`: New folder display name.
-/// - `parent_id`: Optional parent update (`None` keeps current, empty clears).
-///
-/// # Returns
-/// `Ok(Some(folder))` when updated, `Ok(None)` when the target folder is missing.
-///
-/// # Errors
-/// Returns validation or storage errors.
-pub fn update_folder_validated(
-    db: &Database,
-    id: &str,
-    name: String,
-    parent_id: Option<String>,
-) -> Result<Option<Folder>, AppError> {
-    let _folder_guard = TransactionOps::acquire_folder_txn_guard(db)?;
-    let parent_update = parent_id.map(|pid| pid.trim().to_string());
-
-    if let Some(parent_id) = parent_update.as_deref() {
-        if parent_id == id {
+    let parent_id = parent_id.map(|value| value.trim().to_owned());
+    if let Some(parent) = parent_id.as_deref().filter(|value| !value.is_empty()) {
+        if id == Some(parent) {
             return Err(AppError::BadRequest(
-                "Folder cannot be its own parent".to_string(),
+                "Folder cannot be its own parent".into(),
             ));
         }
-        if !parent_id.is_empty() {
-            ensure_folder_assignable(db, parent_id)
-                .map_err(|err| map_missing_folder_for_request(err, parent_id, "Parent folder"))?;
+        {
+            let txn = db.db.begin_read()?;
+            let folders = txn.open_table(FOLDERS)?;
+            let deleting = txn.open_table(FOLDERS_DELETING)?;
+            read_assignable_folder(&folders, &deleting, parent)
+                .map_err(|err| map_missing_folder_for_request(err, parent, "Parent folder"))?;
+        }
+        if let Some(id) = id {
             let folders = db.folders.list()?;
-            if introduces_cycle(&folders, id, parent_id) {
+            if introduces_cycle(&folder_parents(&folders), id, parent) {
                 return Err(AppError::BadRequest(
-                    "Updating folder would create cycle".to_string(),
+                    "Updating folder would create cycle".into(),
                 ));
             }
         }
     }
-
-    db.folders.update(id, name, parent_update)
+    if let Some(id) = id {
+        return db
+            .folders
+            .update(id, name, parent_id)?
+            .ok_or(AppError::NotFound);
+    }
+    let folder = Folder::with_parent(name, parent_id.filter(|value| !value.is_empty()));
+    db.folders.create(&folder)?;
+    Ok(folder)
 }
 
-/// Returns `true` if assigning `folder_id` under `new_parent_id` introduces a cycle.
-///
-/// # Arguments
-/// - `folders`: Full folder list.
-/// - `folder_id`: Folder being re-parented.
-/// - `new_parent_id`: Proposed parent id.
-///
-/// # Returns
-/// `true` when the proposed parent would create a cycle.
-pub fn introduces_cycle(folders: &[Folder], folder_id: &str, new_parent_id: &str) -> bool {
-    let parent_map: HashMap<&str, Option<&str>> = folders
+fn folder_parents(folders: &[Folder]) -> HashMap<&str, Option<&str>> {
+    folders
         .iter()
-        .map(|f| (f.id.as_str(), f.parent_id.as_deref()))
-        .collect();
+        .map(|folder| (folder.id.as_str(), folder.parent_id.as_deref()))
+        .collect()
+}
+
+fn introduces_cycle(
+    parent_map: &HashMap<&str, Option<&str>>,
+    folder_id: &str,
+    new_parent_id: &str,
+) -> bool {
     let mut current = Some(new_parent_id);
     let mut visited = HashSet::new();
 
@@ -244,56 +199,26 @@ pub fn delete_folder_tree_and_migrate_guarded<G, F>(
 where
     F: FnOnce(&[String]) -> Result<G, AppError>,
 {
-    let folder_guard = TransactionOps::acquire_folder_txn_guard(db)?;
-    let delete_order = folder_delete_order_for_root_locked(db, root_id)?;
-    let affected_paste_ids = collect_affected_paste_ids_locked(db, &delete_order)?;
-    let _external_guard = acquire_guard(&affected_paste_ids)?;
-    delete_folder_tree_and_migrate_with_order_locked(db, &folder_guard, delete_order)
-}
+    use crate::db::paste::{
+        apply_update_request, deserialize_paste, reverse_timestamp_key, write_paste_rows,
+    };
+    use crate::db::tables::{FOLDERS, FOLDERS_DELETING, PASTES};
 
-fn folder_delete_order_for_root_locked(
-    db: &Database,
-    root_id: &str,
-) -> Result<Vec<String>, AppError> {
+    let _folder_guard = TransactionOps::acquire_folder_txn_guard(db)?;
     let folders = db.folders.list()?;
     if !folders.iter().any(|f| f.id == root_id) {
         return Err(AppError::NotFound);
     }
-    Ok(folder_delete_order(&folders, root_id))
-}
-
-fn collect_affected_paste_ids_locked(
-    db: &Database,
-    delete_order: &[String],
-) -> Result<Vec<String>, AppError> {
+    let delete_order = folder_delete_order(&folders, root_id);
     let delete_set: HashSet<&str> = delete_order.iter().map(|id| id.as_str()).collect();
     let mut affected_paste_ids = Vec::new();
-    db.pastes.scan_canonical_meta(|meta| {
-        if meta
-            .folder_id
-            .as_deref()
-            .map(|folder_id| delete_set.contains(folder_id))
-            .unwrap_or(false)
-        {
-            affected_paste_ids.push(meta.id);
+    db.pastes.scan_canonical_paste_folders(|id, folder_id| {
+        if folder_id.is_some_and(|folder_id| delete_set.contains(folder_id)) {
+            affected_paste_ids.push(id.to_owned());
         }
         Ok(())
     })?;
-    affected_paste_ids.sort();
-    affected_paste_ids.dedup();
-    Ok(affected_paste_ids)
-}
-
-fn delete_folder_tree_and_migrate_with_order_locked(
-    db: &Database,
-    _folder_guard: &crate::db::FolderTxnGuard<'_>,
-    delete_order: Vec<String>,
-) -> Result<Vec<String>, AppError> {
-    use crate::db::paste::{apply_update_request, deserialize_paste, reverse_timestamp_key};
-    use crate::db::tables::{FOLDERS, FOLDERS_DELETING, PASTES, PASTES_BY_UPDATED, PASTES_META};
-    use crate::models::paste::PasteMeta;
-
-    let delete_set: HashSet<&str> = delete_order.iter().map(|id| id.as_str()).collect();
+    let _external_guard = acquire_guard(&affected_paste_ids)?;
     let clear_folder_update = UpdatePasteRequest {
         content: None,
         name: None,
@@ -306,8 +231,6 @@ fn delete_folder_tree_and_migrate_with_order_locked(
     let write_txn = db.db.begin_write()?;
     {
         let mut pastes = write_txn.open_table(PASTES)?;
-        let mut metas = write_txn.open_table(PASTES_META)?;
-        let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
         let mut folders = write_txn.open_table(FOLDERS)?;
         let mut deleting = write_txn.open_table(FOLDERS_DELETING)?;
 
@@ -315,26 +238,7 @@ fn delete_folder_tree_and_migrate_with_order_locked(
             deleting.insert(folder_id.as_str(), ())?;
         }
 
-        // First pass: find affected ids while preserving existing behavior that
-        // deserialization failures abort the delete transaction.
-        let mut affected_ids = Vec::new();
-        for entry in pastes.iter()? {
-            let (id_guard, value_guard) = entry?;
-            let paste = deserialize_paste(value_guard.value())?;
-            let in_delete_tree = paste
-                .folder_id
-                .as_deref()
-                .map(|folder_id| delete_set.contains(folder_id))
-                .unwrap_or(false);
-            if !in_delete_tree {
-                continue;
-            }
-            affected_ids.push(id_guard.value().to_string());
-        }
-
-        // Second pass: rewrite one paste at a time so large folder deletes do
-        // not buffer all serialized payloads in memory before writing.
-        for paste_id in affected_ids {
+        for paste_id in affected_paste_ids {
             let Some(paste_guard) = pastes.get(paste_id.as_str())? else {
                 continue;
             };
@@ -343,13 +247,13 @@ fn delete_folder_tree_and_migrate_with_order_locked(
             drop(paste_guard);
 
             apply_update_request(&mut paste, &clear_folder_update);
-            let encoded_paste = bincode::serialize(&paste)?;
-            let encoded_meta = bincode::serialize(&PasteMeta::from(&paste))?;
-            let new_recency_key = reverse_timestamp_key(paste.updated_at);
-            pastes.insert(paste_id.as_str(), encoded_paste.as_slice())?;
-            metas.insert(paste_id.as_str(), encoded_meta.as_slice())?;
-            let _ = updated.remove((old_recency_key, paste_id.as_str()))?;
-            updated.insert((new_recency_key, paste_id.as_str()), ())?;
+            write_paste_rows(
+                &write_txn,
+                &mut pastes,
+                &paste_id,
+                Some(old_recency_key),
+                Some(&paste),
+            )?;
         }
 
         for folder_id in &delete_order {
@@ -362,38 +266,52 @@ fn delete_folder_tree_and_migrate_with_order_locked(
     Ok(delete_order)
 }
 
-fn reconcile_folder_parent_invariants_locked(
+fn count_folder_assignments<'a>(
     db: &Database,
-    folders: &[Folder],
-) -> Result<(), AppError> {
-    let folder_ids: HashSet<&str> = folders.iter().map(|folder| folder.id.as_str()).collect();
-    let mut clear_parent_ids = HashSet::new();
+    folders: &'a [Folder],
+    mut on_orphan: impl FnMut(&str, &str) -> Result<(), AppError>,
+) -> Result<HashMap<&'a str, usize>, AppError> {
+    let mut counts = folders
+        .iter()
+        .map(|folder| (folder.id.as_str(), 0))
+        .collect::<HashMap<_, _>>();
+    db.pastes.scan_canonical_paste_folders(|id, folder_id| {
+        if let Some(folder_id) = folder_id {
+            if let Some(count) = counts.get_mut(folder_id) {
+                *count += 1;
+            } else {
+                on_orphan(id, folder_id)?;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(counts)
+}
 
-    for folder in folders {
-        let Some(parent_id) = folder.parent_id.as_deref() else {
-            continue;
-        };
-        let missing_parent = !folder_ids.contains(parent_id);
-        let self_parent = folder.id == parent_id;
-        let cyclic_parent = introduces_cycle(folders, folder.id.as_str(), parent_id);
-        if missing_parent || self_parent || cyclic_parent {
-            clear_parent_ids.insert(folder.id.clone());
+/// Verify that canonical folder assignments and stored counts agree.
+///
+/// # Returns
+/// `Ok(())` when every assigned folder exists and its count is exact.
+///
+/// # Errors
+/// Returns an error for a dangling assignment, a count mismatch, or storage failure.
+pub fn verify_folder_paste_counts(db: &Database) -> Result<(), AppError> {
+    let _folder_guard = TransactionOps::acquire_folder_txn_guard(db)?;
+    let folders = db.folders.list()?;
+    let counts = count_folder_assignments(db, &folders, |paste_id, folder_id| {
+        Err(AppError::StorageMessage(format!(
+            "paste {paste_id} references missing folder {folder_id}"
+        )))
+    })?;
+    for folder in &folders {
+        let expected = counts.get(folder.id.as_str()).copied().unwrap_or_default();
+        if folder.paste_count != expected {
+            return Err(AppError::StorageMessage(format!(
+                "folder {} count drift: expected {}, got {}",
+                folder.id, expected, folder.paste_count
+            )));
         }
     }
-
-    if clear_parent_ids.is_empty() {
-        return Ok(());
-    }
-
-    for folder in folders {
-        if !clear_parent_ids.contains(folder.id.as_str()) {
-            continue;
-        }
-        let _ = db
-            .folders
-            .update(folder.id.as_str(), folder.name.clone(), Some(String::new()))?;
-    }
-
     Ok(())
 }
 
@@ -407,50 +325,46 @@ fn reconcile_folder_parent_invariants_locked(
 /// Returns storage and serialization errors when reconciliation cannot complete.
 pub fn reconcile_folder_invariants(db: &Database) -> Result<(), AppError> {
     let folder_guard = TransactionOps::acquire_folder_txn_guard(db)?;
-    let initial_folders = db.folders.list()?;
-    reconcile_folder_parent_invariants_locked(db, &initial_folders)?;
-
     let folders = db.folders.list()?;
-    let folder_id_set: HashSet<String> = folders.iter().map(|folder| folder.id.clone()).collect();
-    let mut orphan_ids = Vec::new();
-    let mut exact_counts: HashMap<String, usize> = HashMap::new();
-
-    db.pastes.scan_canonical_meta(|meta| {
-        let Some(folder_id) = meta.folder_id.as_deref() else {
-            return Ok(());
-        };
-        if folder_id_set.contains(folder_id) {
-            *exact_counts.entry(folder_id.to_string()).or_insert(0) += 1;
-        } else {
-            orphan_ids.push(meta.id);
-        }
-        Ok(())
-    })?;
-
-    const ORPHAN_REPAIR_BATCH: usize = 1024;
-    for chunk in orphan_ids.chunks(ORPHAN_REPAIR_BATCH) {
-        for paste_id in chunk {
-            let update = UpdatePasteRequest {
-                content: None,
-                name: None,
-                language: None,
-                language_is_manual: None,
-                folder_id: Some(String::new()),
-                tags: None,
-            };
-            let _ = TransactionOps::move_paste_between_folders_locked(
-                db,
-                &folder_guard,
-                paste_id,
-                None,
-                update,
-            )?;
+    let parents = folder_parents(&folders);
+    for folder in &folders {
+        if let Some(parent_id) = folder.parent_id.as_deref() {
+            if !parents.contains_key(parent_id) || introduces_cycle(&parents, &folder.id, parent_id)
+            {
+                let _ = db
+                    .folders
+                    .update(&folder.id, folder.name.clone(), Some(String::new()))?;
+            }
         }
     }
 
-    for folder in db.folders.list()? {
-        let count = exact_counts.get(folder.id.as_str()).copied().unwrap_or(0);
-        db.folders.set_count(folder.id.as_str(), count)?;
+    let mut orphan_ids = Vec::new();
+    let counts = count_folder_assignments(db, &folders, |paste_id, _| {
+        orphan_ids.push(paste_id.to_owned());
+        Ok(())
+    })?;
+    for paste_id in orphan_ids {
+        let update = UpdatePasteRequest {
+            content: None,
+            name: None,
+            language: None,
+            language_is_manual: None,
+            folder_id: Some(String::new()),
+            tags: None,
+        };
+        let _ = TransactionOps::move_paste_between_folders_locked(
+            db,
+            &folder_guard,
+            &paste_id,
+            None,
+            update,
+        )?;
+    }
+    for folder in &folders {
+        db.folders.set_count(
+            &folder.id,
+            counts.get(folder.id.as_str()).copied().unwrap_or_default(),
+        )?;
     }
 
     Ok(())
@@ -471,8 +385,16 @@ mod tests {
         let leaf = Folder::with_parent("leaf".to_string(), Some(child.id.clone()));
         let folders = vec![root.clone(), child.clone(), leaf];
 
-        assert!(introduces_cycle(&folders, &root.id, &child.id));
-        assert!(!introduces_cycle(&folders, &child.id, &root.id));
+        assert!(introduces_cycle(
+            &folder_parents(&folders),
+            &root.id,
+            &child.id
+        ));
+        assert!(!introduces_cycle(
+            &folder_parents(&folders),
+            &child.id,
+            &root.id
+        ));
     }
 
     #[test]
@@ -622,23 +544,21 @@ mod tests {
     }
 
     #[test]
-    fn ensure_folder_assignable_rejects_missing_and_marked_folders() {
+    fn validate_parent_rejects_missing_and_marked_folders() {
         let (db, _dir) = crate::test_support::setup_temp_db();
 
         assert!(matches!(
-            ensure_folder_assignable(&db, "missing-folder"),
-            Err(AppError::NotFound)
+            save_folder(&db, None, "child".into(), Some("missing-folder".into())),
+            Err(AppError::BadRequest(ref message)) if message.contains("does not exist")
         ));
 
         let folder = Folder::new("root".to_string());
         let folder_id = folder.id.clone();
         db.folders.create(&folder).expect("create folder");
-        db.folders
-            .mark_deleting(std::slice::from_ref(&folder_id))
-            .expect("mark deleting");
+        db.folders.mark_deleting(&folder_id).expect("mark deleting");
         assert!(matches!(
-            ensure_folder_assignable(&db, folder_id.as_str()),
-            Err(AppError::BadRequest(_))
+            save_folder(&db, None, "child".into(), Some(folder_id)),
+            Err(AppError::BadRequest(ref message)) if message.contains("is being deleted")
         ));
     }
 
@@ -729,6 +649,6 @@ mod tests {
                 "paste must not reference a deleted folder"
             );
         }
-        crate::test_support::assert_folder_counts_match_canonical(&db);
+        verify_folder_paste_counts(&db).expect("canonical folder counts");
     }
 }

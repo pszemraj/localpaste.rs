@@ -1,5 +1,6 @@
 //! Persistent deleted-paste undo transactions.
 
+use super::folder::read_assignable_folder;
 use super::tables::{
     DELETED_PASTES, DELETED_PASTE_VERSIONS_CONTENT, DELETED_PASTE_VERSIONS_META, FOLDERS,
     FOLDERS_DELETING, PASTES, PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META,
@@ -376,16 +377,18 @@ impl TransactionOps {
                     },
                 )?;
 
-                let restore_folder = match paste.folder_id.as_deref() {
-                    Some(folder_id)
-                        if folders.get(folder_id)?.is_some()
-                            && deleting.get(folder_id)?.is_none() =>
+                let folder = match paste.folder_id.as_deref() {
+                    Some(folder_id) => match read_assignable_folder(&folders, &deleting, folder_id)
                     {
-                        paste.folder_id.clone()
-                    }
-                    _ => None,
+                        Ok(folder) => Some(folder),
+                        Err(AppError::NotFound | AppError::BadRequest(_)) => {
+                            paste.folder_id = None;
+                            None
+                        }
+                        Err(err) => return Err(err),
+                    },
+                    None => None,
                 };
-                paste.folder_id = restore_folder;
 
                 write_paste_rows(&write_txn, &mut pastes, &paste.id, None, Some(&paste))?;
 
@@ -395,7 +398,9 @@ impl TransactionOps {
                     &mut deleted_versions_content,
                     undo_token,
                 )?;
-                apply_folder_count_transition(&mut folders, None, paste.folder_id.as_deref())?;
+                if let (Some(folder_id), Some(folder)) = (paste.folder_id.as_deref(), folder) {
+                    apply_folder_count_transition(&mut folders, None, Some((folder_id, folder)))?;
+                }
                 Some(paste)
             }
         };

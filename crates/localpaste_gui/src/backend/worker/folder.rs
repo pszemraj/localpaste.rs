@@ -2,9 +2,7 @@
 
 use super::{send_error, WorkerState};
 use crate::backend::{CoreErrorSource, CoreEvent};
-use localpaste_core::folder_ops::{
-    create_folder_validated, delete_folder_tree_and_migrate_guarded, update_folder_validated,
-};
+use localpaste_core::folder_ops::{delete_folder_tree_and_migrate_guarded, save_folder};
 use tracing::error;
 
 /// Loads all folders and emits a `FoldersLoaded` or error event.
@@ -24,52 +22,26 @@ pub(super) fn handle_list_folders(state: &mut WorkerState) {
     }
 }
 
-/// Creates a folder after validation and emits `FolderSaved` on success.
+/// Save a folder and publish its result.
 ///
 /// # Arguments
-/// - `state`: Worker state containing db and event channel handles.
-/// - `name`: Requested folder display name.
-/// - `parent_id`: Optional parent folder id.
-pub(super) fn handle_create_folder(
+/// - `state`: Backend database, cache, and event channel.
+/// - `id`: Existing folder id, or `None` to create a folder.
+/// - `name`: Folder display name.
+/// - `parent_id`: Requested parent id.
+pub(super) fn handle_save_folder(
     state: &mut WorkerState,
+    id: Option<&str>,
     name: String,
     parent_id: Option<String>,
 ) {
-    match create_folder_validated(&state.db, name, parent_id) {
+    let operation = if id.is_some() { "Update" } else { "Create" };
+    match save_folder(&state.db, id, name, parent_id) {
         Ok(folder) => {
             state.query_cache.invalidate();
             let _ = state.evt_tx.send(CoreEvent::FolderSaved { folder });
         }
-        Err(err) => {
-            error!("backend create folder failed: {}", err);
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::Other,
-                format!("Create folder failed: {}", err),
-            );
-        }
-    }
-}
-
-/// Updates folder metadata and emits `FolderSaved` or error events.
-///
-/// # Arguments
-/// - `state`: Worker state containing db and event channel handles.
-/// - `id`: Target folder id.
-/// - `name`: New folder name.
-/// - `parent_id`: Optional replacement parent id.
-pub(super) fn handle_update_folder(
-    state: &mut WorkerState,
-    id: String,
-    name: String,
-    parent_id: Option<String>,
-) {
-    match update_folder_validated(&state.db, &id, name, parent_id) {
-        Ok(Some(folder)) => {
-            state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::FolderSaved { folder });
-        }
-        Ok(None) => {
+        Err(localpaste_core::AppError::NotFound) if id.is_some() => {
             send_error(
                 &state.evt_tx,
                 CoreErrorSource::Other,
@@ -77,11 +49,11 @@ pub(super) fn handle_update_folder(
             );
         }
         Err(err) => {
-            error!("backend update folder failed: {}", err);
+            error!(operation, "backend folder save failed: {err}");
             send_error(
                 &state.evt_tx,
                 CoreErrorSource::Other,
-                format!("Update folder failed: {}", err),
+                format!("{operation} folder failed: {err}"),
             );
         }
     }

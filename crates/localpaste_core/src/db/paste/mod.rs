@@ -598,23 +598,23 @@ impl PasteDb {
         Ok(ids)
     }
 
-    /// Scan canonical paste rows and invoke `on_meta` for each derived [`PasteMeta`].
+    /// Scan canonical paste ids and folder assignments without deriving metadata.
     ///
     /// # Returns
     /// `Ok(())` when scan completes.
     ///
     /// # Errors
     /// Returns an error when storage access, deserialization, or callback execution fails.
-    pub fn scan_canonical_meta<F>(&self, mut on_meta: F) -> Result<(), AppError>
+    pub(crate) fn scan_canonical_paste_folders<F>(&self, mut on_paste: F) -> Result<(), AppError>
     where
-        F: FnMut(PasteMeta) -> Result<(), AppError>,
+        F: FnMut(&str, Option<&str>) -> Result<(), AppError>,
     {
         let read_txn = self.db.begin_read()?;
         let pastes_table = read_txn.open_table(PASTES)?;
         for item in pastes_table.iter()? {
-            let (_, value) = item?;
+            let (key, value) = item?;
             let paste = deserialize_paste(value.value())?;
-            on_meta(PasteMeta::from(&paste))?;
+            on_paste(key.value(), paste.folder_id.as_deref())?;
         }
         Ok(())
     }

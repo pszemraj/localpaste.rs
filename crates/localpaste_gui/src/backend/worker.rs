@@ -443,7 +443,7 @@ fn dispatch_command(state: &mut WorkerState, search: &SearchWorker, cmd: CoreCmd
             true
         }
         CoreCmd::CreateFolder { name, parent_id } => {
-            folder::handle_create_folder(state, name, parent_id);
+            folder::handle_save_folder(state, None, name, parent_id);
             true
         }
         CoreCmd::UpdateFolder {
@@ -451,7 +451,7 @@ fn dispatch_command(state: &mut WorkerState, search: &SearchWorker, cmd: CoreCmd
             name,
             parent_id,
         } => {
-            folder::handle_update_folder(state, id, name, parent_id);
+            folder::handle_save_folder(state, Some(&id), name, parent_id);
             true
         }
         CoreCmd::DeleteFolder { id } => {

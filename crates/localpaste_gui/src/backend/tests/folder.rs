@@ -9,7 +9,7 @@ fn backend_rejects_assignment_into_delete_marked_folder() {
     let folder_id = folder.id.clone();
     db.folders.create(&folder).expect("create folder");
     db.folders
-        .mark_deleting(std::slice::from_ref(&folder_id))
+        .mark_deleting(&folder_id)
         .expect("mark folder deleting");
 
     let backend = spawn_backend(db, 10 * 1024 * 1024);

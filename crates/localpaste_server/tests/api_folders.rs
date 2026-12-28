@@ -311,11 +311,7 @@ async fn test_server_rejects_assignments_to_delete_marked_folder() {
     let folder = Folder::new("Marked".to_string());
     let folder_id = folder.id.clone();
     setup_state.db.folders.create(&folder).unwrap();
-    setup_state
-        .db
-        .folders
-        .mark_deleting(std::slice::from_ref(&folder_id))
-        .unwrap();
+    setup_state.db.folders.mark_deleting(&folder_id).unwrap();
 
     let (server, _locks) = test_server_for_state(state);
 

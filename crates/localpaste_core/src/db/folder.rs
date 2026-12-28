@@ -4,6 +4,57 @@ use crate::{db::tables::*, error::AppError, models::folder::*};
 use redb::{ReadableDatabase, ReadableTable};
 use std::sync::Arc;
 
+/// Read a canonical folder row by id.
+///
+/// # Arguments
+/// - `folders`: Open folder table from a read or write transaction.
+/// - `id`: Canonical folder id.
+///
+/// # Returns
+/// Matching folder, if one exists.
+///
+/// # Errors
+/// Returns an error when storage access or row decoding fails.
+pub(crate) fn read_folder(
+    folders: &impl ReadableTable<&'static str, &'static [u8]>,
+    id: &str,
+) -> Result<Option<Folder>, AppError> {
+    folders
+        .get(id)?
+        .map(|value| bincode::deserialize(value.value()).map_err(AppError::from))
+        .transpose()
+}
+
+/// Read a folder that can receive a new child or paste.
+///
+/// # Arguments
+/// - `folders`: Open folder table.
+/// - `deleting`: Delete markers from the same transaction.
+/// - `id`: Candidate folder id.
+///
+/// # Returns
+/// Folder whose id is available for assignment.
+///
+/// # Errors
+/// Returns `NotFound` for missing folders, `BadRequest` for delete markers,
+/// or an error when accessing or decoding a row fails.
+pub(crate) fn read_assignable_folder(
+    folders: &impl ReadableTable<&'static str, &'static [u8]>,
+    deleting: &impl ReadableTable<&'static str, ()>,
+    id: &str,
+) -> Result<Folder, AppError> {
+    let Some(value) = folders.get(id)? else {
+        return Err(AppError::NotFound);
+    };
+    if deleting.get(id)?.is_some() {
+        return Err(AppError::BadRequest(format!(
+            "Folder with id '{}' is being deleted",
+            id
+        )));
+    }
+    Ok(bincode::deserialize(value.value())?)
+}
+
 /// Accessor for folder-related redb tables.
 pub struct FolderDb {
     db: Arc<redb::Database>,
@@ -63,10 +114,7 @@ impl FolderDb {
     pub fn get(&self, id: &str) -> Result<Option<Folder>, AppError> {
         let read_txn = self.db.begin_read()?;
         let folders = read_txn.open_table(FOLDERS)?;
-        match folders.get(id)? {
-            Some(value) => Ok(Some(bincode::deserialize(value.value())?)),
-            None => Ok(None),
-        }
+        read_folder(&folders, id)
     }
 
     /// Update folder name and optionally parent id.
@@ -165,15 +213,20 @@ impl FolderDb {
         Ok(())
     }
 
-    /// Mark folders as in-progress for delete workflows.
+    /// Mark a folder as being deleted.
     ///
     /// # Returns
-    /// `Ok(())` when all markers are written.
+    /// `Ok(())` when the marker is written.
     ///
     /// # Errors
     /// Returns an error when storage operations fail.
-    pub fn mark_deleting(&self, folder_ids: &[String]) -> Result<(), AppError> {
-        self.set_delete_markers(folder_ids, true)
+    pub fn mark_deleting(&self, folder_id: &str) -> Result<(), AppError> {
+        let write_txn = self.db.begin_write()?;
+        write_txn
+            .open_table(FOLDERS_DELETING)?
+            .insert(folder_id, ())?;
+        write_txn.commit()?;
+        Ok(())
     }
 
     /// Check whether a folder id is currently delete-marked.
@@ -226,21 +279,5 @@ impl FolderDb {
 
         write_txn.commit()?;
         Ok(result)
-    }
-
-    fn set_delete_markers(&self, folder_ids: &[String], mark: bool) -> Result<(), AppError> {
-        let write_txn = self.db.begin_write()?;
-        {
-            let mut deleting = write_txn.open_table(FOLDERS_DELETING)?;
-            for folder_id in folder_ids {
-                if mark {
-                    deleting.insert(folder_id.as_str(), ())?;
-                } else {
-                    let _ = deleting.remove(folder_id.as_str())?;
-                }
-            }
-        }
-        write_txn.commit()?;
-        Ok(())
     }
 }

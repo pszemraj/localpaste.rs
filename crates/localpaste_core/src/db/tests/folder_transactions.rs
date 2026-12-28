@@ -84,9 +84,7 @@ fn create_with_folder_rejects_when_folder_is_marked_for_delete() {
     let folder = Folder::new("target-folder".to_string());
     let folder_id = folder.id.clone();
     db.folders.create(&folder).expect("create folder");
-    db.folders
-        .mark_deleting(std::slice::from_ref(&folder_id))
-        .expect("mark deleting");
+    db.folders.mark_deleting(&folder_id).expect("mark deleting");
 
     let mut paste = Paste::new("content".to_string(), "name".to_string());
     paste.folder_id = Some(folder_id.clone());
@@ -501,17 +499,28 @@ fn move_between_folders_rejects_conflicting_update_request_folder_id() {
         tags: None,
     };
 
-    let result = TransactionOps::move_paste_between_folders(
+    let destination = Some(fixture.new_folder_id.as_str());
+    let unlocked = TransactionOps::move_paste_between_folders(
         db,
         &fixture.paste_id,
-        Some(fixture.new_folder_id.as_str()),
+        destination,
+        update.clone(),
+    );
+    let guard = TransactionOps::acquire_folder_txn_guard(db).expect("folder guard");
+    let locked = TransactionOps::move_paste_between_folders_locked(
+        db,
+        &guard,
+        &fixture.paste_id,
+        destination,
         update,
     );
-    assert!(
-        matches!(result, Err(AppError::BadRequest(ref message)) if message.contains("does not match")),
-        "conflicting move folder assignment should be rejected: {:?}",
-        result
-    );
+    for result in [unlocked, locked] {
+        assert!(
+            matches!(result, Err(AppError::BadRequest(ref message)) if message.contains("does not match")),
+            "conflicting move folder assignment should be rejected: {:?}",
+            result
+        );
+    }
 
     let current = db
         .pastes
@@ -833,7 +842,7 @@ fn restore_deleted_paste_clears_original_folder_marked_for_delete() {
     )
     .expect("stage deleted paste"));
     db.folders
-        .mark_deleting(std::slice::from_ref(&fixture.old_folder_id))
+        .mark_deleting(&fixture.old_folder_id)
         .expect("mark folder deleting");
 
     let restored = TransactionOps::restore_deleted_paste_by_token(db, token)
