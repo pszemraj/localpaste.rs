@@ -1,8 +1,8 @@
 //! Unit tests for the `lpaste` CLI entrypoint module.
 
-use super::discovery::test_exports::{
+use super::discovery::{
     api_url, default_resolution_connect_hint, discovered_server_from_file_with_reachability,
-    discovery_probe_response_looks_like_localpaste,
+    matches_api_identity,
 };
 use super::output::test_exports::error_message_for_response;
 use super::{classify_command, ApiCommand, Cli, Commands, VersionAction};
@@ -698,7 +698,8 @@ fn resolve_server_fallback_matrix_for_invalid_unreachable_and_non_loopback_disco
 fn discovered_server_file_returns_none_when_reachability_check_fails() {
     with_discovery_env("stub-unreachable", None, |env| {
         env.write_discovery("http://127.0.0.1:45555");
-        let discovered = discovered_server_from_file_with_reachability(|_| false);
+        let discovered =
+            discovered_server_from_file_with_reachability(env.discovery_path.clone(), |_| false);
         assert!(discovered.is_none());
     });
 }
@@ -733,9 +734,7 @@ fn discovery_identity_probe_requires_localpaste_headers() {
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n{}: {}\r\n\r\n[]",
         LOCALPASTE_SERVER_HEADER, LOCALPASTE_SERVER_VALUE
     );
-    assert!(discovery_probe_response_looks_like_localpaste(
-        valid.as_bytes()
-    ));
+    assert!(matches_api_identity(valid.as_bytes()));
 
     let missing_headers = concat!(
         "HTTP/1.1 200 OK\r\n",
@@ -744,9 +743,7 @@ fn discovery_identity_probe_requires_localpaste_headers() {
         "[]"
     )
     .as_bytes();
-    assert!(!discovery_probe_response_looks_like_localpaste(
-        missing_headers
-    ));
+    assert!(!matches_api_identity(missing_headers));
 }
 
 #[test]
