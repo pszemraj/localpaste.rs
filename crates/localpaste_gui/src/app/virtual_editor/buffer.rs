@@ -190,25 +190,6 @@ impl RopeBuffer {
         self.rope.slice(start..end).to_string()
     }
 
-    /// Writes a UTF-8 snapshot for the given char range into `out`.
-    ///
-    /// # Arguments
-    /// - `range`: Global char range to read.
-    /// - `out`: Destination string that is cleared before writing.
-    pub(crate) fn slice_chars_into(&self, range: Range<usize>, out: &mut String) {
-        out.clear();
-        let start = range.start.min(self.char_len);
-        let end = range.end.min(self.char_len);
-        if start >= end {
-            return;
-        }
-        let slice = self.rope.slice(start..end);
-        out.reserve(slice.len_bytes());
-        for chunk in slice.chunks() {
-            out.push_str(chunk);
-        }
-    }
-
     /// Replace a char range with new text.
     ///
     /// # Arguments
@@ -304,13 +285,12 @@ mod tests {
     }
 
     #[test]
-    fn slice_chars_into_overwrites_existing_buffer() {
-        let buf = RopeBuffer::new("alpha\nbeta\ngamma");
-        let mut out = String::from("stale");
-        buf.slice_chars_into(6..10, &mut out);
-        assert_eq!(out, "beta");
-        buf.slice_chars_into(0..5, &mut out);
-        assert_eq!(out, "alpha");
+    fn slice_chars_returns_clamped_owned_text() {
+        let buf = RopeBuffer::new("alpha\nbéta\ngamma");
+        assert_eq!(buf.slice_chars(6..10), "béta");
+        assert_eq!(buf.slice_chars(0..5), "alpha");
+        assert_eq!(buf.slice_chars(11..usize::MAX), "gamma");
+        assert_eq!(buf.slice_chars(6..6), "");
     }
 
     #[test]

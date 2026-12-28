@@ -387,7 +387,15 @@ impl LocalPasteApp {
         None
     }
 
-    fn virtual_word_right_start(&self, cursor: usize) -> usize {
+    /// Finds the next word boundary for word-right navigation.
+    ///
+    /// The editor always lands at the *start* of the next word/token run so
+    /// word movement, shift-selection, and word-delete-forward all share the
+    /// same boundary semantics.
+    ///
+    /// # Returns
+    /// Cursor index positioned at the next token-start boundary.
+    pub(super) fn virtual_word_right_start(&self, cursor: usize) -> usize {
         let len = self.virtual_editor_buffer.len_chars();
         let mut idx = self.clamp_virtual_cursor_for_render(cursor).min(len);
         if idx >= len {
@@ -414,30 +422,6 @@ impl LocalPasteApp {
         }
 
         idx
-    }
-
-    /// Finds the next word boundary for word-right navigation.
-    ///
-    /// The editor always lands at the *start* of the next word/token run so
-    /// word movement, shift-selection, and word-delete-forward all share the
-    /// same boundary semantics.
-    ///
-    /// # Returns
-    /// Cursor index positioned at the next token-start boundary.
-    pub(super) fn virtual_word_right(&self, cursor: usize) -> usize {
-        self.virtual_word_right_start(cursor)
-    }
-
-    /// Returns the forward word-deletion boundary.
-    ///
-    /// Forward word deletion intentionally shares the same boundary helper as
-    /// word-right movement so navigation and deletion cannot disagree about
-    /// what constitutes the "next word".
-    ///
-    /// # Returns
-    /// Global cursor index representing the forward deletion boundary.
-    pub(super) fn virtual_word_delete_forward(&self, cursor: usize) -> usize {
-        self.virtual_word_right(cursor)
     }
 
     /// Computes the cursor target for vertical movement across wrapped rows/lines.

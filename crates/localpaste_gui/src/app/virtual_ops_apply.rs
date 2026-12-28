@@ -450,7 +450,7 @@ impl LocalPasteApp {
                     } else {
                         let cursor = self.virtual_editor_state.cursor();
                         let end = if *word {
-                            self.virtual_word_delete_forward(cursor)
+                            self.virtual_word_right_start(cursor)
                         } else {
                             self.complete_virtual_forward_target(
                                 cursor,
@@ -555,14 +555,14 @@ impl LocalPasteApp {
                         if let Some(range) = self.virtual_editor_state.selection_range() {
                             range.end
                         } else if *word {
-                            self.virtual_word_right(cursor)
+                            self.virtual_word_right_start(cursor)
                         } else {
                             cursor
                                 .saturating_add(1)
                                 .min(self.virtual_editor_buffer.len_chars())
                         }
                     } else if *word {
-                        self.virtual_word_right(cursor)
+                        self.virtual_word_right_start(cursor)
                     } else {
                         cursor
                             .saturating_add(1)
@@ -740,24 +740,12 @@ impl LocalPasteApp {
                     self.virtual_editor_state
                         .set_wrap_boundary_affinity(affinity);
                 }
-                VirtualInputCommand::Undo => {
+                VirtualInputCommand::Undo | VirtualInputCommand::Redo => {
                     result.changed |= self.cancel_virtual_ime_preedit_if_active(now);
-                    let delta = self.virtual_editor_history.undo(
+                    let delta = self.virtual_editor_history.replay(
                         &mut self.virtual_editor_buffer,
                         &mut self.virtual_editor_state,
-                    );
-                    if let Some(delta) = delta {
-                        result.changed = true;
-                        let _layout_ok = self.apply_virtual_layout_delta_with_recovery(delta, None);
-                        let _cursor_clamped = self.clamp_virtual_cursor_state_for_render();
-                        self.highlight_edit_hint = None;
-                    }
-                }
-                VirtualInputCommand::Redo => {
-                    result.changed |= self.cancel_virtual_ime_preedit_if_active(now);
-                    let delta = self.virtual_editor_history.redo(
-                        &mut self.virtual_editor_buffer,
-                        &mut self.virtual_editor_state,
+                        matches!(command, VirtualInputCommand::Redo),
                     );
                     if let Some(delta) = delta {
                         result.changed = true;

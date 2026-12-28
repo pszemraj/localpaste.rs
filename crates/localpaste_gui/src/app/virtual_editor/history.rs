@@ -231,54 +231,53 @@ impl VirtualEditorHistory {
         }
     }
 
-    /// Undo the most recent mutation.
+    /// Replay an edit, forward on redo and backward on undo.
     ///
     /// # Arguments
-    /// - `buffer`: Mutable text buffer to revert.
-    /// - `state`: Editor interaction state to restore cursor/selection position.
+    /// - `buffer`: Target of the replayed edit.
+    /// - `state`: Editor state that receives the recorded selection.
+    /// - `redo`: True to replay forward, false to undo.
     ///
     /// # Returns
-    /// The applied edit delta, or `None` when undo history is empty.
-    pub(crate) fn undo(
+    /// The edit delta, or `None` when the requested history is empty.
+    pub(crate) fn replay(
         &mut self,
         buffer: &mut RopeBuffer,
         state: &mut VirtualEditorState,
+        redo: bool,
     ) -> Option<VirtualEditDelta> {
-        let op = self.undo.pop_back()?;
-        self.undo_bytes = self.undo_bytes.saturating_sub(op_bytes(&op));
-        let inserted_chars = op.inserted.chars().count();
-        let end = op.start.saturating_add(inserted_chars);
-        let delta = buffer.replace_char_range(op.start..end, op.deleted.as_str());
-        state.restore_selection(op.before_cursor, op.before_anchor, buffer.len_chars());
-        self.redo.push(op);
-        delta
-    }
-
-    /// Redo the next mutation, if available.
-    ///
-    /// # Arguments
-    /// - `buffer`: Mutable text buffer to reapply into.
-    /// - `state`: Editor interaction state to move to the post-edit cursor.
-    ///
-    /// # Returns
-    /// The reapplied edit delta, or `None` when redo history is empty.
-    pub(crate) fn redo(
-        &mut self,
-        buffer: &mut RopeBuffer,
-        state: &mut VirtualEditorState,
-    ) -> Option<VirtualEditDelta> {
-        let Some(op) = self.redo.pop() else {
-            self.redo_misses = self.redo_misses.saturating_add(1);
-            return None;
+        let op = if redo {
+            let Some(op) = self.redo.pop() else {
+                self.redo_misses = self.redo_misses.saturating_add(1);
+                return None;
+            };
+            self.redo_hits = self.redo_hits.saturating_add(1);
+            op
+        } else {
+            self.undo.pop_back()?
         };
-        self.redo_hits = self.redo_hits.saturating_add(1);
-        let deleted_chars = op.deleted.chars().count();
-        let end = op.start.saturating_add(deleted_chars);
-        let delta = buffer.replace_char_range(op.start..end, op.inserted.as_str());
-        state.restore_selection(op.after_cursor, op.after_anchor, buffer.len_chars());
-        self.undo_bytes = self.undo_bytes.saturating_add(op_bytes(&op));
-        self.undo.push_back(op);
-        self.trim_undo();
+        let (removed, replacement, cursor, anchor) = if redo {
+            (&op.deleted, &op.inserted, op.after_cursor, op.after_anchor)
+        } else {
+            (
+                &op.inserted,
+                &op.deleted,
+                op.before_cursor,
+                op.before_anchor,
+            )
+        };
+        let end = op.start.saturating_add(removed.chars().count());
+        let delta = buffer.replace_char_range(op.start..end, replacement);
+        state.restore_selection(cursor, anchor, buffer.len_chars());
+
+        if redo {
+            self.undo_bytes = self.undo_bytes.saturating_add(op_bytes(&op));
+            self.undo.push_back(op);
+            self.trim_undo();
+        } else {
+            self.undo_bytes = self.undo_bytes.saturating_sub(op_bytes(&op));
+            self.redo.push(op);
+        }
         delta
     }
 
@@ -340,7 +339,7 @@ mod tests {
         }
 
         assert_eq!(history.undo_len(), 1);
-        assert!(history.undo(&mut buffer, &mut state).is_some());
+        assert!(history.replay(&mut buffer, &mut state, false).is_some());
         assert_eq!(buffer.to_string(), "abcde");
     }
 
@@ -389,9 +388,9 @@ mod tests {
             at: now,
         });
 
-        assert!(history.undo(&mut buffer, &mut state).is_some());
+        assert!(history.replay(&mut buffer, &mut state, false).is_some());
         assert_eq!(buffer.to_string(), "abc");
-        assert!(history.redo(&mut buffer, &mut state).is_some());
+        assert!(history.replay(&mut buffer, &mut state, true).is_some());
         assert_eq!(buffer.to_string(), "aXYZc");
         assert_eq!(history.redo_len(), 0);
         let perf = history.perf_stats();
@@ -417,7 +416,7 @@ mod tests {
             after_cursor: 2,
             at: now,
         });
-        assert!(history.undo(&mut buffer, &mut state).is_some());
+        assert!(history.replay(&mut buffer, &mut state, false).is_some());
 
         history.record_edit(RecordedEdit {
             start: 1,
@@ -432,7 +431,7 @@ mod tests {
 
         let perf = history.perf_stats();
         assert_eq!(perf.redo_invalidations, 1);
-        assert!(history.redo(&mut buffer, &mut state).is_none());
+        assert!(history.replay(&mut buffer, &mut state, true).is_none());
         assert_eq!(history.perf_stats().redo_misses, 1);
     }
 
@@ -503,10 +502,10 @@ mod tests {
         assert_eq!(history.perf_stats().trim_evictions, 1);
 
         for _ in 0..500 {
-            assert!(history.undo(&mut buffer, &mut state).is_some());
+            assert!(history.replay(&mut buffer, &mut state, false).is_some());
         }
         assert_eq!(buffer.to_string(), "A");
-        assert!(history.undo(&mut buffer, &mut state).is_none());
+        assert!(history.replay(&mut buffer, &mut state, false).is_none());
     }
 
     #[test]
@@ -540,11 +539,11 @@ mod tests {
 
         // Redo pushes the oversized edit back through the same bound.
         for _ in 0..2 {
-            assert!(history.undo(&mut buffer, &mut state).is_some());
+            assert!(history.replay(&mut buffer, &mut state, false).is_some());
             assert_eq!(buffer.to_string(), "abcE");
             assert_eq!((state.cursor(), state.anchor()), (4, Some(0)));
-            assert!(history.undo(&mut buffer, &mut state).is_none());
-            assert!(history.redo(&mut buffer, &mut state).is_some());
+            assert!(history.replay(&mut buffer, &mut state, false).is_none());
+            assert!(history.replay(&mut buffer, &mut state, true).is_some());
             assert_eq!(buffer.to_string(), "    abcE");
             assert_eq!(history.undo_len(), 1);
         }
