@@ -302,16 +302,12 @@ def is_pwsh_shell(shell: str) -> bool:
     return normalize_shell_name(shell) == "pwsh"
 
 
-def sanitize_for_bash(script: str) -> str:
-    return GHA_EXPR_RE.sub("GHA_EXPR", script)
-
-
 def check_bash_syntax(script: str, path: str) -> list[str]:
     if not can_run_bash():
         return []
     result = subprocess.run(
         ["bash", "-n"],
-        input=sanitize_for_bash(script),
+        input=GHA_EXPR_RE.sub("GHA_EXPR", script),
         capture_output=True,
         text=True,
         check=False,

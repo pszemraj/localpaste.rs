@@ -128,26 +128,32 @@ else:
                 self.assertEqual(len(state["calls"]), 1)
                 self.assertIn("::warning::", result.stdout)
 
-    def test_validator_keeps_notes_optional_and_asset_upload_required(self):
+    def test_validator_requires_assets_before_optional_notes(self):
         data = load_workflow()
         self.assertEqual(validate_workflow.validate_release_note_rules(WORKFLOW_PATH, data), [])
-        job = data["jobs"]["publish"]
-        note = validate_workflow.find_step(job, step_id="mac_gatekeeper")
-        note["continue-on-error"] = False
-        self.assertTrue(validate_workflow.validate_release_note_rules(WORKFLOW_PATH, data))
-        note["continue-on-error"] = True
-        upload = validate_workflow.find_step(job, step_id="publish_release")
-        upload["continue-on-error"] = True
-        self.assertTrue(validate_workflow.validate_release_note_rules(WORKFLOW_PATH, data))
-        del upload["continue-on-error"]
-        job["continue-on-error"] = True
-        self.assertTrue(validate_workflow.validate_release_note_rules(WORKFLOW_PATH, data))
 
-    def test_validator_requires_note_update_after_successful_asset_upload(self):
-        data = load_workflow()
-        steps = data["jobs"]["publish"]["steps"]
-        steps.insert(0, steps.pop())
-        self.assertTrue(validate_workflow.validate_release_note_rules(WORKFLOW_PATH, data))
+        for case, diagnostic in (
+            ("notes required", "macOS release-note update must use continue-on-error: true"),
+            ("upload optional", "release asset upload must remain required"),
+            ("job optional", "publish job must fail when required publishing fails"),
+            ("notes before upload", "macOS release-note update must follow asset upload"),
+        ):
+            with self.subTest(case=case):
+                data = load_workflow()
+                job = data["jobs"]["publish"]
+                note = validate_workflow.find_step(job, step_id="mac_gatekeeper")
+                upload = validate_workflow.find_step(job, step_id="publish_release")
+                if case == "notes required":
+                    note["continue-on-error"] = False
+                elif case == "upload optional":
+                    upload["continue-on-error"] = True
+                elif case == "job optional":
+                    job["continue-on-error"] = True
+                else:
+                    job["steps"].remove(note)
+                    job["steps"].insert(0, note)
+                errors = validate_workflow.validate_release_note_rules(WORKFLOW_PATH, data)
+                self.assertTrue(any(diagnostic in error for error in errors), errors)
 
     def test_signed_builds_skip_unsigned_install_instructions(self):
         data = load_workflow()
