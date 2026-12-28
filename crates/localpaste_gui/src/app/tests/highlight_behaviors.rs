@@ -2,104 +2,10 @@
 
 use super::super::editor::EditorLineIndex;
 use super::super::highlight::{
-    EditorLayoutCache, EditorLayoutRequest, HighlightPatch, HighlightRenderLine,
-    HighlightRequestMeta, HighlightRequestText, HighlightWorker, SyntectSettings, VirtualEditHint,
+    HighlightPatch, HighlightRenderLine, HighlightRequestMeta, HighlightRequestText,
+    HighlightWorker, VirtualEditHint,
 };
 use super::*;
-use eframe::egui::TextBuffer as _;
-
-#[test]
-fn highlight_cache_reuses_layout_when_unchanged() {
-    let mut cache = EditorLayoutCache::default();
-    let buffer = String::from("def foo():\n    return 1\n");
-    let syntect = SyntectSettings::default();
-    let revision = 0;
-
-    egui::__run_test_ui(|ui| {
-        egui::CentralPanel::default().show(ui, |ui| {
-            let font = egui::FontId::monospace(14.0);
-            let theme = CodeTheme::dark(14.0);
-            let _ = cache.layout(EditorLayoutRequest {
-                ui,
-                text: &buffer,
-                text_revision: Some(revision),
-                wrap_width: 400.0,
-                language_hint: "py",
-                use_plain: false,
-                theme: Some(&theme),
-                highlight_render: None,
-                highlight_version: 0,
-                editor_font: &font,
-                syntect: &syntect,
-            });
-            let first_ms = cache.last_highlight_ms;
-            let line_count = LinesWithEndings::from(buffer.as_str()).count();
-            let _ = cache.layout(EditorLayoutRequest {
-                ui,
-                text: &buffer,
-                text_revision: Some(revision),
-                wrap_width: 400.0,
-                language_hint: "py",
-                use_plain: false,
-                theme: Some(&theme),
-                highlight_render: None,
-                highlight_version: 0,
-                editor_font: &font,
-                syntect: &syntect,
-            });
-
-            assert_eq!(cache.last_highlight_ms, first_ms);
-            assert_eq!(cache.highlight_line_count(), line_count);
-        });
-    });
-}
-
-#[test]
-fn highlight_cache_updates_after_line_edit() {
-    let mut cache = EditorLayoutCache::default();
-    let mut buffer = String::from("line1\nline2\nline3\n");
-    let syntect = SyntectSettings::default();
-    let mut revision = 0;
-
-    egui::__run_test_ui(|ui| {
-        egui::CentralPanel::default().show(ui, |ui| {
-            let font = egui::FontId::monospace(14.0);
-            let theme = CodeTheme::dark(14.0);
-            let _ = cache.layout(EditorLayoutRequest {
-                ui,
-                text: &buffer,
-                text_revision: Some(revision),
-                wrap_width: 400.0,
-                language_hint: "py",
-                use_plain: false,
-                theme: Some(&theme),
-                highlight_render: None,
-                highlight_version: 0,
-                editor_font: &font,
-                syntect: &syntect,
-            });
-
-            buffer.insert_text("x", 0.into());
-            revision += 1;
-
-            let _ = cache.layout(EditorLayoutRequest {
-                ui,
-                text: &buffer,
-                text_revision: Some(revision),
-                wrap_width: 400.0,
-                language_hint: "py",
-                use_plain: false,
-                theme: Some(&theme),
-                highlight_render: None,
-                highlight_version: 0,
-                editor_font: &font,
-                syntect: &syntect,
-            });
-            let line_count = LinesWithEndings::from(buffer.as_str()).count();
-            assert_eq!(cache.highlight_line_count(), line_count);
-        });
-    });
-}
 
 #[test]
 fn align_old_lines_handles_insert_delete_and_replace_cases() {
@@ -844,6 +750,22 @@ fn virtual_editor_render_reuses_cached_galleys_across_idle_frames() {
             Arc::ptr_eq(&first, &second),
             "unchanged virtual editor frames should reuse shaped row galleys"
         );
+
+        let len = harness.app.active_text_chars();
+        harness.app.virtual_editor_state.set_cursor(0, len);
+        harness
+            .app
+            .apply_virtual_commands(ctx, &[VirtualInputCommand::InsertText("x".into())]);
+        run_editor_panel_once(&mut harness.app, ctx, egui::RawInput::default());
+        let edited = harness
+            .app
+            .virtual_galley_cache
+            .get(0, 0)
+            .expect("edited galley");
+        assert_eq!(edited.job.text, "xalpha");
+        for line in 1..harness.app.virtual_editor_buffer.line_count() {
+            assert!(harness.app.virtual_galley_cache.get(line, 0).is_some());
+        }
     });
 }
 

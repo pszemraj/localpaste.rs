@@ -153,40 +153,23 @@ impl LocalPasteApp {
             && staged_text_len == self.active_text_len_bytes()
     }
 
-    /// Emits an eager highlight trace event when tracing is enabled.
+    /// Emits an event when highlight tracing is enabled.
     ///
     /// # Arguments
     /// - `event`: Short event label.
-    /// - `details`: Preformatted event detail string.
-    pub(super) fn trace_highlight(&self, event: &str, details: &str) {
+    /// - `details`: Detail provider invoked only when tracing is enabled.
+    pub(super) fn trace_highlight<D: std::fmt::Display>(
+        &self,
+        event: &str,
+        details: impl FnOnce() -> D,
+    ) {
         if !self.highlight_trace_enabled {
             return;
         }
         info!(
             target: "localpaste_gui::highlight",
             event = event,
-            details = details,
-            "highlight trace"
-        );
-    }
-
-    /// Emits a lazily formatted highlight trace event.
-    ///
-    /// # Arguments
-    /// - `event`: Short event label.
-    /// - `details`: Lazy formatter invoked only when tracing is enabled.
-    pub(super) fn trace_highlight_lazy<F>(&self, event: &str, details: F)
-    where
-        F: FnOnce() -> String,
-    {
-        if !self.highlight_trace_enabled {
-            return;
-        }
-        let details = details();
-        info!(
-            target: "localpaste_gui::highlight",
-            event = event,
-            details = details.as_str(),
+            details = %details(),
             "highlight trace"
         );
     }
@@ -200,7 +183,7 @@ impl LocalPasteApp {
         self.highlight_edit_hint = None;
         self.virtual_galley_cache.evict_all();
         self.highlight_version = self.highlight_version.wrapping_add(1);
-        self.trace_highlight("clear", "cleared pending/render/staged");
+        self.trace_highlight("clear", || "cleared pending/render/staged");
     }
 
     fn queue_highlight_render_with_invalidation(
@@ -216,14 +199,14 @@ impl LocalPasteApp {
             // Receiving the reply completes this request even if validation
             // rejects its result. A later request must remain pending.
             self.highlight_pending = None;
-            self.trace_highlight("pending_clear", "worker render completed request");
+            self.trace_highlight("pending_clear", || "worker render completed request");
         }
         let Some(selected_id) = self.selected_id.as_deref() else {
-            self.trace_highlight("drop", "render ignored: no selected paste");
+            self.trace_highlight("drop", || "render ignored: no selected paste");
             return;
         };
         if render.paste_id != selected_id {
-            self.trace_highlight("drop", "render ignored: paste id mismatch");
+            self.trace_highlight("drop", || "render ignored: paste id mismatch");
             return;
         }
         let active_revision = self.active_revision();
@@ -235,18 +218,16 @@ impl LocalPasteApp {
             ) && (current.revision > render.revision
                 || (current.revision == render.revision && current.text_len >= render.text_len))
             {
-                self.trace_highlight(
-                    "drop",
-                    "render ignored: older/equal than current highlighted revision",
-                );
+                self.trace_highlight("drop", || {
+                    "render ignored: older/equal than current highlighted revision"
+                });
                 return;
             }
         }
         if render.revision < active_revision && self.highlight_render.is_some() {
-            self.trace_highlight(
-                "drop",
-                "render ignored: revision older than active text and stale render exists",
-            );
+            self.trace_highlight("drop", || {
+                "render ignored: revision older than active text and stale render exists"
+            });
             return;
         }
         if let Some(staged) = &self.highlight_staged {
@@ -257,11 +238,13 @@ impl LocalPasteApp {
             ) && (staged.revision > render.revision
                 || (staged.revision == render.revision && staged.text_len >= render.text_len))
             {
-                self.trace_highlight("drop", "render ignored: older/equal than staged revision");
+                self.trace_highlight("drop", || {
+                    "render ignored: older/equal than staged revision"
+                });
                 return;
             }
         }
-        self.trace_highlight_lazy("queue", || {
+        self.trace_highlight("queue", || {
             format!(
                 "queued staged render revision={} text_len={}",
                 render.revision, render.text_len
@@ -278,7 +261,7 @@ impl LocalPasteApp {
     pub(super) fn queue_highlight_reply(&mut self, reply: HighlightWorkerReply) {
         // Revisions restart on reload, including when the same paste is revisited.
         if reply.buffer_epoch != self.active_buffer_epoch {
-            self.trace_highlight("drop", "worker reply belongs to a replaced buffer");
+            self.trace_highlight("drop", || "worker reply belongs to a replaced buffer");
             return;
         }
         match reply.result {
@@ -310,14 +293,14 @@ impl LocalPasteApp {
             // Retrying against the worker's advanced cache yields a full render
             // when the displayed base no longer matches it.
             self.highlight_pending = None;
-            self.trace_highlight("pending_clear", "worker patch completed request");
+            self.trace_highlight("pending_clear", || "worker patch completed request");
         }
         let Some(selected_id) = self.selected_id.as_deref() else {
-            self.trace_highlight("drop", "patch ignored: no selected paste");
+            self.trace_highlight("drop", || "patch ignored: no selected paste");
             return;
         };
         if patch.paste_id != selected_id {
-            self.trace_highlight("drop", "patch ignored: paste id mismatch");
+            self.trace_highlight("drop", || "patch ignored: paste id mismatch");
             return;
         }
         let staged_matches_base = self
@@ -343,28 +326,25 @@ impl LocalPasteApp {
                 if staged.revision > patch.revision
                     || (staged.revision == patch.revision && staged.text_len >= patch.text_len)
                 {
-                    self.trace_highlight(
-                        "drop",
-                        "patch ignored: stale/duplicate against current staged base",
-                    );
+                    self.trace_highlight("drop", || {
+                        "patch ignored: stale/duplicate against current staged base"
+                    });
                     return;
                 }
                 if staged.lines.len() != patch.total_lines {
-                    self.trace_highlight(
-                        "drop",
-                        "patch ignored: line-count mismatch; waiting for full render",
-                    );
+                    self.trace_highlight("drop", || {
+                        "patch ignored: line-count mismatch; waiting for full render"
+                    });
                     return;
                 }
                 if range.end > patch.total_lines || range.start > range.end {
-                    self.trace_highlight("drop", "patch ignored: invalid line range");
+                    self.trace_highlight("drop", || "patch ignored: invalid line range");
                     return;
                 }
                 if patch.lines.len() != range.len() {
-                    self.trace_highlight(
-                        "drop",
-                        "patch ignored: range and patch line count mismatch",
-                    );
+                    self.trace_highlight("drop", || {
+                        "patch ignored: range and patch line count mismatch"
+                    });
                     return;
                 }
                 let hint_range = range.clone();
@@ -390,7 +370,7 @@ impl LocalPasteApp {
                     ));
             }
             if let Some(staged) = self.highlight_staged.as_ref() {
-                self.trace_highlight_lazy("queue", || {
+                self.trace_highlight("queue", || {
                     format!(
                         "merged patch into staged render revision={} text_len={}",
                         staged.revision, staged.text_len
@@ -409,32 +389,34 @@ impl LocalPasteApp {
             ) && render.revision == patch.base_revision
                 && render.text_len == patch.base_text_len
         }) else {
-            self.trace_highlight("drop", "patch ignored: no matching active render to merge");
+            self.trace_highlight("drop", || {
+                "patch ignored: no matching active render to merge"
+            });
             return;
         };
         if base.revision > patch.revision
             || (base.revision == patch.revision && base.text_len >= patch.text_len)
         {
-            self.trace_highlight(
-                "drop",
-                "patch ignored: stale/duplicate against current base",
-            );
+            self.trace_highlight("drop", || {
+                "patch ignored: stale/duplicate against current base"
+            });
             return;
         }
         if base.lines.len() != patch.total_lines {
-            self.trace_highlight(
-                "drop",
-                "patch ignored: line-count mismatch; waiting for full render",
-            );
+            self.trace_highlight("drop", || {
+                "patch ignored: line-count mismatch; waiting for full render"
+            });
             return;
         }
         let range = patch.line_range.clone();
         if range.end > patch.total_lines || range.start > range.end {
-            self.trace_highlight("drop", "patch ignored: invalid line range");
+            self.trace_highlight("drop", || "patch ignored: invalid line range");
             return;
         }
         if patch.lines.len() != range.len() {
-            self.trace_highlight("drop", "patch ignored: range and patch line count mismatch");
+            self.trace_highlight("drop", || {
+                "patch ignored: range and patch line count mismatch"
+            });
             return;
         }
 
@@ -473,7 +455,7 @@ impl LocalPasteApp {
             &render,
             staged_invalidation.as_ref(),
         );
-        self.trace_highlight_lazy("apply", || {
+        self.trace_highlight("apply", || {
             format!(
                 "applied staged render revision={} text_len={}",
                 render.revision, render.text_len
@@ -507,7 +489,7 @@ impl LocalPasteApp {
         if !self.staged_matches_active_snapshot(staged_paste_id, staged_revision, staged_text_len) {
             let active_revision = self.active_revision();
             let active_text_len = self.active_text_len_bytes();
-            self.trace_highlight_lazy("drop_stale_staged", || {
+            self.trace_highlight("drop_stale_staged", || {
                 format!(
                     "staged rev={} len={} active rev={} len={}",
                     staged_revision, staged_text_len, active_revision, active_text_len
@@ -522,14 +504,16 @@ impl LocalPasteApp {
                 && (current.revision > staged_revision
                     || (current.revision == staged_revision && current.text_len >= staged_text_len))
             {
-                self.trace_highlight("drop", "staged render superseded by current render");
+                self.trace_highlight("drop", || "staged render superseded by current render");
                 self.highlight_staged = None;
                 self.highlight_staged_invalidation = None;
                 return;
             }
         }
         if self.highlight_render.is_none() {
-            self.trace_highlight("apply_now", "no current render; apply staged immediately");
+            self.trace_highlight("apply_now", || {
+                "no current render; apply staged immediately"
+            });
             self.apply_staged_highlight();
             return;
         }
@@ -538,10 +522,10 @@ impl LocalPasteApp {
             .map(|last| now.duration_since(last) >= HIGHLIGHT_APPLY_IDLE)
             .unwrap_or(true);
         if idle {
-            self.trace_highlight("apply_idle", "applying staged render after idle");
+            self.trace_highlight("apply_idle", || "applying staged render after idle");
             self.apply_staged_highlight();
         } else {
-            self.trace_highlight("hold", "staged render waiting for idle threshold");
+            self.trace_highlight("hold", || "staged render waiting for idle threshold");
         }
     }
 
@@ -565,33 +549,34 @@ impl LocalPasteApp {
         let revision = self.active_revision();
         let text_len = self.active_text_len_bytes();
         if text_len >= HIGHLIGHT_PLAIN_THRESHOLD {
-            self.trace_highlight("skip_request", "plain threshold exceeded");
+            self.trace_highlight("skip_request", || "plain threshold exceeded");
             return false;
         }
         if let Some(pending) = &self.highlight_pending {
             if pending.matches(revision, text_len, language_hint, theme_key, paste_id) {
-                self.trace_highlight("skip_request", "matching highlight request already pending");
+                self.trace_highlight("skip_request", || {
+                    "matching highlight request already pending"
+                });
                 return false;
             }
         }
         if let Some(render) = &self.highlight_render {
             if render.matches_exact(revision, text_len, language_hint, theme_key, paste_id) {
-                self.trace_highlight("skip_request", "exact render already available");
+                self.trace_highlight("skip_request", || "exact render already available");
                 return false;
             }
         }
         if let Some(render) = &self.highlight_staged {
             if render.matches_exact(revision, text_len, language_hint, theme_key, paste_id) {
-                self.trace_highlight("skip_request", "exact render already staged");
+                self.trace_highlight("skip_request", || "exact render already staged");
                 return false;
             }
         }
         if debounce_active && (self.highlight_pending.is_some() || self.highlight_render.is_some())
         {
-            self.trace_highlight(
-                "skip_request",
-                "debounce active with pending/current render",
-            );
+            self.trace_highlight("skip_request", || {
+                "debounce active with pending/current render"
+            });
             return false;
         }
         true
@@ -719,7 +704,7 @@ impl LocalPasteApp {
                 .then_with(|| left.text_len.cmp(&right.text_len))
         })
         .map(|render| (render.revision, render.text_len));
-        self.trace_highlight_lazy("request", || {
+        self.trace_highlight("request", || {
             format!(
                 "dispatch revision={} text_len={} lang={} theme={} paste={}",
                 revision, text_len, language_hint, theme_key, paste_id
@@ -747,7 +732,7 @@ impl LocalPasteApp {
             // Worker channel is unavailable; do not leave a phantom pending request
             // that would suppress future highlight dispatch attempts.
             self.highlight_pending = None;
-            self.trace_highlight_lazy("send_fail", || {
+            self.trace_highlight("send_fail", || {
                 format!("highlight request dispatch failed: {}", err)
             });
         }
