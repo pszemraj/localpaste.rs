@@ -108,7 +108,13 @@ fn parse_errors_in_test_only_files_are_reported_without_including_test_bodies() 
     );
     write_file(&root.join("support.rs"), "fn broken( {");
     write_file(&root.join("tests/broken.rs"), "fn broken( {");
-    let files = collect_rust_files(&root).unwrap();
+    for dir in ["target", ".git"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+        write_file(&root.join(dir).join("generated.rs"), "fn broken( {");
+    }
+    assert_eq!(collect_rust_files(&root, &[]).unwrap().len(), 5);
+    let files = collect_rust_files(&root, EXCLUDED_DIRS).unwrap();
+    assert_eq!(files.len(), 3);
     for include_tests in [false, true] {
         let scan = scan_sources(temp.path(), &root, files.clone(), 5, include_tests);
         assert_eq!(scan.parse_errors.len(), 2);
@@ -129,7 +135,7 @@ fn checkout_under_tests_directory_keeps_production_bodies_in_the_audit() {
     fs::create_dir_all(root.join("tests")).unwrap();
     write_file(&root.join("lib.rs"), "fn production_helper() {}");
     write_file(&root.join("tests/support.rs"), "fn test_helper() {}");
-    let files = collect_rust_files(&root).unwrap();
+    let files = collect_rust_files(&root, EXCLUDED_DIRS).unwrap();
     let scan = scan_sources(temp.path(), &root, files.clone(), 5, false);
     assert_eq!(scan.functions.len(), 1);
     assert_eq!(scan.functions[0].simple_name, "production_helper");
@@ -191,7 +197,7 @@ fn test_module_context_applies_to_inline_and_external_helpers() {
     let mut args = base_args(root.clone());
     args.fail_on_findings = true;
     run(args).expect("test-only helpers must not appear in the production audit");
-    let files = collect_rust_files(&root).expect("collect fixtures");
+    let files = collect_rust_files(&root, EXCLUDED_DIRS).expect("collect fixtures");
     let scan = scan_sources(temp.path(), &root, files.clone(), 5, false);
     assert!(scan.functions.is_empty());
     let scan = scan_sources(temp.path(), &root, files, 5, true);
@@ -246,7 +252,7 @@ fn attribute_callback_refs_preserve_live_callbacks_without_masking_unrelated_sym
     let mut scan = scan_sources(
         temp.path(),
         &root,
-        collect_rust_files(&root).unwrap(),
+        collect_rust_files(&root, EXCLUDED_DIRS).unwrap(),
         5,
         false,
     );
@@ -259,7 +265,7 @@ fn attribute_callback_refs_preserve_live_callbacks_without_masking_unrelated_sym
     let include_tests = scan_sources(
         temp.path(),
         &root,
-        collect_rust_files(&root).unwrap(),
+        collect_rust_files(&root, EXCLUDED_DIRS).unwrap(),
         5,
         true,
     );
@@ -294,7 +300,7 @@ fn production_declaration_keeps_shared_test_support_in_the_audit() {
     "#,
     );
     write_file(&root.join("shared.rs"), "fn unused_shared_helper() {}");
-    let mut files = collect_rust_files(root).unwrap();
+    let mut files = collect_rust_files(root, EXCLUDED_DIRS).unwrap();
     for _ in 0..2 {
         let scan = scan_sources(root, root, files.clone(), 5, false);
         assert_eq!(scan.functions.len(), 1);
@@ -313,7 +319,7 @@ fn external_mod_file_inherits_test_context_without_becoming_a_root() {
     fs::create_dir_all(root.join("support")).unwrap();
     write_file(&root.join("lib.rs"), "#[cfg(test)] mod support;");
     write_file(&root.join("support/mod.rs"), "fn support_helper() {}");
-    let mut files = collect_rust_files(root).unwrap();
+    let mut files = collect_rust_files(root, EXCLUDED_DIRS).unwrap();
     for _ in 0..2 {
         assert!(scan_sources(root, root, files.clone(), 5, false)
             .functions
@@ -340,7 +346,7 @@ fn standalone_bin_modules_resolve_next_to_the_entrypoint() {
     fs::create_dir_all(&root).unwrap();
     write_file(&root.join("a.rs"), "#[cfg(test)] mod support; fn main() {}");
     write_file(&root.join("support.rs"), "fn support_helper() {}");
-    let mut files = collect_rust_files(&root).unwrap();
+    let mut files = collect_rust_files(&root, EXCLUDED_DIRS).unwrap();
     for _ in 0..2 {
         let production = scan_sources(temp.path(), &root, files.clone(), 5, false);
         assert_eq!(production.functions.len(), 1);
@@ -370,7 +376,7 @@ fn orphan_root_discovery_follows_path_modules_before_seeding_children() {
     );
     write_file(&root.join("fixtures/support.rs"), "mod nested;");
     write_file(&root.join("fixtures/nested.rs"), "fn nested_helper() {}");
-    let mut files = collect_rust_files(&root).unwrap();
+    let mut files = collect_rust_files(&root, EXCLUDED_DIRS).unwrap();
     for _ in 0..2 {
         assert!(scan_sources(temp.path(), &root, files.clone(), 5, false)
             .functions

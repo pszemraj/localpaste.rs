@@ -12,13 +12,13 @@
 
 use clap::Parser;
 use quote::ToTokens;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsStr;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::{collections::hash_map::DefaultHasher, ffi::OsStr};
 use syn::{Attribute, Visibility};
-use walkdir::WalkDir;
 
 #[path = "check_ast_dupes/normalize.rs"]
 mod normalize;
@@ -31,6 +31,11 @@ use similarity::{find_similarity_pairs, print_duplicate_findings, print_near_mis
 #[path = "shared/cli_parsers.rs"]
 mod cli_parsers;
 use cli_parsers::parse_positive_usize;
+#[path = "shared/rust_sources.rs"]
+mod rust_sources;
+use rust_sources::{collect_rust_files, normalize_path};
+
+const EXCLUDED_DIRS: &[&str] = &["target", ".git"];
 
 #[derive(Debug, Parser)]
 #[command(
@@ -169,7 +174,7 @@ fn run(args: Args) -> Result<(), String> {
 
     // Read module declarations before filtering tests so out-of-line helpers
     // inherit the same test-only context as their declaring module.
-    let files = collect_rust_files(scan_root.as_path())?;
+    let files = collect_rust_files(&scan_root, EXCLUDED_DIRS)?;
     let scan = scan_sources(&cwd, &scan_root, files, args.k, args.include_tests);
     let mut functions = scan.functions;
     let parse_errors = scan.parse_errors;
@@ -230,30 +235,6 @@ fn run(args: Args) -> Result<(), String> {
     }
 
     Ok(())
-}
-
-fn collect_rust_files(root: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut out = Vec::new();
-    let walker = WalkDir::new(root).into_iter().filter_entry(|entry| {
-        if !entry.file_type().is_dir() {
-            return true;
-        }
-        let name = entry.file_name();
-        if name == OsStr::new("target") || name == OsStr::new(".git") {
-            return false;
-        }
-        true
-    });
-
-    for entry in walker {
-        let entry = entry.map_err(|err| err.to_string())?;
-        let path = entry.path();
-        if entry.file_type().is_file() && path.extension().and_then(OsStr::to_str) == Some("rs") {
-            out.push(path.to_path_buf());
-        }
-    }
-    out.sort();
-    Ok(out)
 }
 
 fn find_likely_dead_symbols(
@@ -783,10 +764,6 @@ fn cfg_without_test(meta: &syn::Meta) -> Option<bool> {
 
 fn allows_dead_code(attrs: &[Attribute]) -> bool {
     has_attr_meta_contains(attrs, "allow", "dead_code")
-}
-
-fn normalize_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
 }
 
 fn path_has_tests_segment(path: &Path) -> bool {
