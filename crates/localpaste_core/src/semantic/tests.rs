@@ -565,6 +565,10 @@ fn explicit_documents_override_code_and_log_signals() {
             "```python\nprint('hello')\n```\nNotes after the example",
             PasteKind::Document,
         ),
+        (
+            "```python `invalid`\nA short prose note to keep.\n```",
+            PasteKind::Document,
+        ),
         ("```python\nprint('hello')", PasteKind::Document),
         ("```python\nprint('hello')\n~~~", PasteKind::Document),
     ] {

@@ -198,7 +198,8 @@ fn parse_markdown_fence_opener(line: &str) -> Option<MarkdownFence> {
         return None;
     }
     let len = remainder.chars().take_while(|ch| *ch == marker).count();
-    (len >= 3).then_some(MarkdownFence { marker, len })
+    (len >= 3 && (marker != '`' || !remainder[len..].contains('`')))
+        .then_some(MarkdownFence { marker, len })
 }
 
 fn line_closes_markdown_fence(line: &str, fence: MarkdownFence) -> bool {
