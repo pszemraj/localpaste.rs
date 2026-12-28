@@ -186,6 +186,19 @@ impl LocalPasteApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
     }
 
+    /// Resolve the append target before staging or dispatching Shift+Paste.
+    ///
+    /// # Returns
+    /// The pending selection, current paste or first visible row, in that order.
+    /// Without a target the first clipboard payload creates a new editor.
+    pub(super) fn editor_paste_target(&self) -> Option<&str> {
+        // Appending to the outgoing paste would re-dirty it and stall the switch.
+        self.pending_selection_id
+            .as_deref()
+            .or(self.selected_id.as_deref())
+            .or_else(|| self.pastes.first().map(|paste| paste.id.as_str()))
+    }
+
     /// Appends clipboard text to the end of the open paste.
     ///
     /// Routing only calls this when the editor lacks focus; a focused editor
@@ -204,14 +217,7 @@ impl LocalPasteApp {
         if texts.is_empty() {
             return;
         }
-        // A switch deferred behind a save already belongs to the paste the user
-        // chose; appending to the outgoing paste would re-dirty it and stall the switch.
-        let target = self
-            .pending_selection_id
-            .clone()
-            .or_else(|| self.selected_id.clone())
-            .or_else(|| self.pastes.first().map(|paste| paste.id.clone()));
-        let Some(id) = target else {
+        let Some(id) = self.editor_paste_target().map(str::to_owned) else {
             self.create_new_paste_with_content(texts.concat());
             return;
         };

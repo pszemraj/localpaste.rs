@@ -358,7 +358,7 @@ fn command_shift_v_pending_append_is_dropped_when_selection_moves_elsewhere() {
 }
 
 #[test]
-fn command_shift_v_with_no_pastes_creates_one() {
+fn command_shift_v_with_no_pastes_creates_one_and_replays_the_suffix() {
     let (mut harness, _events) = make_app_with_event_tx();
     let ctx = egui::Context::default();
     harness.app.selected_id = None;
@@ -367,11 +367,35 @@ fn command_shift_v_with_no_pastes_creates_one() {
     harness.app.all_pastes.clear();
     harness.app.reset_virtual_editor("");
 
-    press_paste_into_editor(&mut harness, &ctx, "clip");
-
-    assert!(drain_cmds(&harness)
-        .iter()
-        .any(|cmd| matches!(cmd, CoreCmd::CreatePaste { content, .. } if content == "clip")));
+    let app = &mut harness.app;
+    run_discovery_frame_once(
+        app,
+        &ctx,
+        vec![
+            egui::Event::ModifiersChanged(command_shift()),
+            egui::Event::Paste("clip".into()),
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            egui::Event::Text("!".into()),
+            command_key_event(egui::Key::S),
+        ],
+    );
+    let CoreCmd::CreatePaste {
+        request_id,
+        content,
+    } = recv_cmd(&harness.cmd_rx)
+    else {
+        panic!("expected creation on an empty store");
+    };
+    assert_eq!(content, "clip");
+    run_discovery_frame_once(app, &ctx, vec![]);
+    let paste = Paste::new(content, "new".into());
+    let created_id = paste.id.clone();
+    finish_creation(app, &harness.cmd_rx, paste, Some(request_id));
+    run_discovery_frame_once(app, &ctx, vec![]);
+    assert_eq!(app.active_snapshot(), "clip!");
+    assert!(
+        matches!(recv_cmd(&harness.cmd_rx), CoreCmd::UpdatePasteVirtual { id, .. } if id == created_id)
+    );
 }
 
 #[test]

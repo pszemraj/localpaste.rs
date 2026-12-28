@@ -586,6 +586,31 @@ fn recv_cmd(rx: &Receiver<CoreCmd>) -> CoreCmd {
     }
 }
 
+/// Deliver the creation acknowledgement and the locked read of the new paste.
+fn finish_creation(
+    app: &mut LocalPasteApp,
+    commands: &Receiver<CoreCmd>,
+    paste: Paste,
+    request_id: Option<u64>,
+) {
+    app.apply_event(CoreEvent::PasteCreated {
+        paste: paste.clone(),
+        request_id,
+    });
+    let CoreCmd::GetPaste {
+        id,
+        selection_epoch,
+    } = recv_cmd(commands)
+    else {
+        panic!("expected the created paste to load under its lock");
+    };
+    assert_eq!(id, paste.id);
+    app.apply_event(CoreEvent::PasteLoaded {
+        paste,
+        selection_epoch,
+    });
+}
+
 mod api_refresh;
 mod backend_dispatch;
 mod collections_and_search;

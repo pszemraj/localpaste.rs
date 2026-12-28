@@ -2,30 +2,6 @@
 
 use super::*;
 
-fn finish_creation(
-    app: &mut LocalPasteApp,
-    commands: &Receiver<CoreCmd>,
-    paste: Paste,
-    request_id: Option<u64>,
-) {
-    app.apply_event(CoreEvent::PasteCreated {
-        paste: paste.clone(),
-        request_id,
-    });
-    let CoreCmd::GetPaste {
-        id,
-        selection_epoch,
-    } = recv_cmd(commands)
-    else {
-        panic!("expected the created paste to load under its lock");
-    };
-    assert_eq!(id, paste.id);
-    app.apply_event(CoreEvent::PasteLoaded {
-        paste,
-        selection_epoch,
-    });
-}
-
 #[test]
 fn paste_created_clean_visible_focuses_editor_after_content_on_next_render() {
     let mut harness = make_app();

@@ -75,25 +75,25 @@ impl LocalPasteApp {
                 Some(index + 1)
             }
         });
-        // A plain paste can create an editor. Finish its first payload before
-        // dispatching the suffix, even if two native presses arrived together.
-        // Shift-paste already processes every payload in order as one batch.
+        // Finish a paste that can create an editor before dispatching its suffix.
+        // Shift+Paste can keep a whole batch when it has an append target.
         let mut split_at = split_at.unwrap_or(events.len());
-        if matches!(
+        let plain_creates = matches!(
             self.paste_as_new_intent,
             crate::app::PasteAsNewIntent::Requested(_)
         ) || (!ctx.egui_wants_keyboard_input()
             && !self.focus_editor_next
-            && !self.virtual_editor_state.has_focus)
-        {
-            let mut shifted = false;
+            && !self.virtual_editor_state.has_focus);
+        let shift_creates = self.editor_paste_target().is_none();
+        if plain_creates || shift_creates {
+            let mut creates = plain_creates;
             for (index, event) in events.iter().take(split_at).enumerate() {
                 match shortcuts::runtime_shortcut_action(event) {
-                    Some(RuntimeShortcutAction::PasteIntoEditor) => shifted = true,
-                    Some(RuntimeShortcutAction::PlainPaste) => shifted = false,
+                    Some(RuntimeShortcutAction::PasteIntoEditor) => creates = shift_creates,
+                    Some(RuntimeShortcutAction::PlainPaste) => creates = plain_creates,
                     _ => {}
                 }
-                if !shifted && matches!(event, egui::Event::Paste(_)) {
+                if creates && matches!(event, egui::Event::Paste(_)) {
                     split_at = index + 1;
                     break;
                 }
