@@ -117,41 +117,34 @@ fn same_frame_blank_editor_click_and_arrow_moves_from_eof() {
     assert!(harness.app.virtual_editor_state.selection_range().is_none());
 }
 
+/// Locate the rendered caret in a separate app so the test starts unfocused.
+fn first_row_caret(text: &str, column: usize) -> egui::Pos2 {
+    let mut harness = make_app();
+    harness.app.reset_virtual_editor(text);
+    set_virtual_cursor_at(&mut harness.app, 0, column);
+    let ctx = egui::Context::default();
+    configure_virtual_editor_test_ctx(&ctx);
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new(VIRTUAL_EDITOR_ID)));
+    run_editor_panel_once_output(
+        &mut harness.app,
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen_rect()),
+            ..Default::default()
+        },
+    )
+    .platform_output
+    .ime
+    .expect("caret location")
+    .cursor_rect
+    .center()
+}
+
 #[test]
 fn drag_selection_frame_without_new_press_preserves_anchor() {
     let text = "abcdef\n";
-    let (row_pos, row_cursor) = [16.0, 40.0, 80.0, 140.0, 240.0, 360.0, 520.0]
-        .into_iter()
-        .flat_map(|x| (0..260).map(move |idx| egui::pos2(x, 20.0 + idx as f32)))
-        .find_map(|pos| {
-            let mut candidate = make_app();
-            candidate.app.reset_virtual_editor(text);
-            let candidate_ctx = egui::Context::default();
-            configure_virtual_editor_test_ctx(&candidate_ctx);
-            run_editor_panel_once(
-                &mut candidate.app,
-                &candidate_ctx,
-                egui::RawInput {
-                    screen_rect: Some(screen_rect()),
-                    ..Default::default()
-                },
-            );
-            run_editor_panel_once(
-                &mut candidate.app,
-                &candidate_ctx,
-                egui::RawInput {
-                    screen_rect: Some(screen_rect()),
-                    events: primary_click_events(pos),
-                    ..Default::default()
-                },
-            );
-            let cursor = candidate.app.virtual_editor_state.cursor();
-            let len = candidate.app.virtual_editor_buffer.len_chars();
-            let focused = candidate_ctx.memory(|m| m.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID)));
-            (focused && cursor > 0 && cursor < len).then_some((pos, cursor))
-        })
-        .expect("candidate click should hit a rendered editor row after the first char");
-
+    let row_cursor = 3;
+    let row_pos = first_row_caret(text, row_cursor);
     let mut harness = make_app();
     harness.app.reset_virtual_editor(text);
     let ctx = egui::Context::default();
@@ -174,6 +167,8 @@ fn drag_selection_frame_without_new_press_preserves_anchor() {
         },
     );
 
+    assert_editor_focus(&ctx);
+    assert_eq!(harness.app.virtual_editor_state.cursor(), row_cursor);
     let len = harness.app.virtual_editor_buffer.len_chars();
     harness.app.virtual_editor_state.set_cursor(0, len);
     harness
@@ -367,41 +362,11 @@ fn viewport_focus_signal_prevents_repeated_false_global_focus_from_blurring_edit
 
 #[test]
 fn same_frame_row_click_and_arrow_starts_from_clicked_cursor() {
-    let mut candidate_points = [16.0, 40.0, 80.0, 140.0, 240.0]
-        .into_iter()
-        .flat_map(|x| (0..240).map(move |idx| egui::pos2(x, 20.0 + idx as f32)));
-    let (click_pos, clicked_cursor, len) = candidate_points
-        .find_map(|click_pos| {
-            let mut click_only = make_app();
-            click_only.app.reset_virtual_editor("abcdef\n");
-            let click_ctx = egui::Context::default();
-            configure_virtual_editor_test_ctx(&click_ctx);
-            run_editor_panel_once(
-                &mut click_only.app,
-                &click_ctx,
-                egui::RawInput {
-                    screen_rect: Some(screen_rect()),
-                    ..Default::default()
-                },
-            );
-            run_editor_panel_once(
-                &mut click_only.app,
-                &click_ctx,
-                egui::RawInput {
-                    screen_rect: Some(screen_rect()),
-                    events: primary_click_events(click_pos),
-                    ..Default::default()
-                },
-            );
-            let cursor = click_only.app.virtual_editor_state.cursor();
-            let len = click_only.app.virtual_editor_buffer.len_chars();
-            let focused = click_ctx.memory(|m| m.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID)));
-            (focused && cursor < len).then_some((click_pos, cursor, len))
-        })
-        .expect("candidate click should hit a rendered editor row");
-
+    let text = "abcdef\n";
+    let clicked_cursor = 3;
+    let click_pos = first_row_caret(text, clicked_cursor);
     let mut same_frame = make_app();
-    same_frame.app.reset_virtual_editor("abcdef\n");
+    same_frame.app.reset_virtual_editor(text);
     let same_frame_ctx = egui::Context::default();
     configure_virtual_editor_test_ctx(&same_frame_ctx);
     run_editor_panel_once(
@@ -429,7 +394,7 @@ fn same_frame_row_click_and_arrow_starts_from_clicked_cursor() {
     assert_editor_focus(&same_frame_ctx);
     assert_eq!(
         same_frame.app.virtual_editor_state.cursor(),
-        clicked_cursor.saturating_add(1).min(len)
+        clicked_cursor + 1
     );
 }
 
