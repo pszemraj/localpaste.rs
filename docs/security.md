@@ -21,6 +21,8 @@ The headless server (`localpaste`) and the API embedded in the GUI read the same
 | `MAX_PASTE_SIZE` | `10485760` | Maximum paste size in bytes, for API and GUI writes |
 | `AUTO_SAVE_INTERVAL` | `2000` | GUI autosave delay in milliseconds |
 | `AUTO_BACKUP` | disabled | Headless server only: back up an existing database at startup |
+| `LOCALPASTE_BACKUP_DIR` | `DB_PATH` | Base directory for [GUI, manual and startup backups](deployment.md#backups) |
+| `LOCALPASTE_BACKUP_RETENTION_LIMIT` | unlimited | Positive number of managed snapshots to keep per store |
 | `LOCALPASTE_SEARCH_CASE_SENSITIVE` | disabled | Case-sensitive matching for search requests that omit `case_sensitive` |
 | `LOCALPASTE_VERSION_INTERVAL_SECS` | `300` | Minimum seconds between saved history snapshots of a paste (`>= 1`) |
 | `LOCALPASTE_VERSION_RETENTION_LIMIT` | `200` | Maximum history snapshots kept per paste (`1..=1000`) |

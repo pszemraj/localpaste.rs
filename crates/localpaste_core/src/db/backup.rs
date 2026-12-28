@@ -8,15 +8,18 @@ use super::tables::{
 use super::time_util::unix_timestamp_seconds;
 use crate::error::AppError;
 use redb::{ReadableDatabase, ReadableTable};
-use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use tempfile::TempPath;
 
 /// Backup manager for a database path.
 pub struct BackupManager {
-    db_path: PathBuf,
     db_file_path: PathBuf,
+    backup_dir: PathBuf,
+    retention_limit: Option<NonZeroUsize>,
 }
 
 impl BackupManager {
@@ -25,12 +28,64 @@ impl BackupManager {
     /// # Returns
     /// A new [`BackupManager`] bound to `db_path`.
     pub fn new(db_path: &str) -> Self {
-        let db_path = PathBuf::from(db_path);
-        let db_file_path = db_path.join(REDB_FILE_NAME);
+        let backup_dir = PathBuf::from(db_path);
         Self {
-            db_path,
-            db_file_path,
+            db_file_path: backup_dir.join(REDB_FILE_NAME),
+            backup_dir,
+            retention_limit: None,
         }
+    }
+
+    /// Read the backup destination and retention settings for an open database.
+    ///
+    /// With either `LOCALPASTE_BACKUP_DIR` or `LOCALPASTE_BACKUP_RETENTION_LIMIT`
+    /// configured, snapshots live in a subdirectory unique to the source path.
+    /// Without either setting, snapshots are written beside the database.
+    ///
+    /// # Arguments
+    /// - `db_path`: The database directory.
+    ///
+    /// # Returns
+    /// A backup manager with the resolved location and retention limit.
+    ///
+    /// # Errors
+    /// Returns an error if a setting is invalid or the source path cannot be resolved.
+    pub fn from_env(db_path: &str) -> Result<Self, AppError> {
+        const DIR: &str = "LOCALPASTE_BACKUP_DIR";
+        const RETENTION: &str = "LOCALPASTE_BACKUP_RETENTION_LIMIT";
+        let destination = optional_env(DIR)?;
+        let retention_limit = optional_env(RETENTION)?
+            .map(|raw| {
+                raw.parse::<NonZeroUsize>().map_err(|_| {
+                    AppError::StorageMessage(format!("{RETENTION} must be a positive integer"))
+                })
+            })
+            .transpose()?;
+        let mut manager = Self::new(db_path);
+        if destination.is_some() || retention_limit.is_some() {
+            let source = fs::canonicalize(db_path)
+                .map_err(|err| path_error("resolve backup source", Path::new(db_path), err))?;
+            // Use the store's canonical location as its identity. Aliases share a
+            // directory, while changing the store location starts a new backup series.
+            let location = blake3::hash(source.as_os_str().as_encoded_bytes());
+            let destination = destination
+                .map(crate::config::expand_tilde)
+                .unwrap_or_else(|| db_path.to_owned());
+            let destination = std::path::absolute(&destination).map_err(|err| {
+                path_error("resolve backup destination", Path::new(&destination), err)
+            })?;
+            manager.backup_dir = destination.join(format!("localpaste-{location}"));
+            manager.retention_limit = retention_limit;
+        }
+        Ok(manager)
+    }
+
+    /// Report the backup location.
+    ///
+    /// # Returns
+    /// The directory where completed snapshots will appear.
+    pub fn backup_dir(&self) -> &Path {
+        &self.backup_dir
     }
 
     /// Create a backup by snapshotting all known tables into a new redb file.
@@ -51,15 +106,12 @@ impl BackupManager {
             return Ok(String::new());
         }
 
-        let timestamp = unix_timestamp_seconds(SystemTime::now())?;
+        self.prepare_backup_dir()?;
         let staging_dir = tempfile::Builder::new()
             .prefix(".localpaste-backup-")
-            .tempdir_in(&self.db_path)
+            .tempdir_in(&self.backup_dir)
             .map_err(|err| {
-                AppError::StorageMessage(format!(
-                    "Failed to prepare backup staging directory in {}: {err}",
-                    self.db_path.display()
-                ))
+                path_error("prepare backup staging directory in", &self.backup_dir, err)
             })?;
         let staged = TempPath::from_path(staging_dir.path().join(REDB_FILE_NAME));
 
@@ -85,16 +137,66 @@ impl BackupManager {
         drop(backup_db);
         drop(source_read);
 
-        let backup_path = self.publish_backup(staged, timestamp)?;
+        let backup_path =
+            self.publish_backup(staged, unix_timestamp_seconds(SystemTime::now())?)?;
+        if let Some(limit) = self.retention_limit {
+            if let Err(err) = self.prune_backups(limit.get(), &backup_path) {
+                tracing::warn!(path = %self.backup_dir.display(), "Could not apply backup retention: {err}");
+            }
+        }
         tracing::info!("Created database backup at: {:?}", backup_path);
         Ok(backup_path.to_string_lossy().to_string())
     }
 
-    fn publish_backup(&self, mut staged: TempPath, timestamp: u64) -> Result<PathBuf, AppError> {
-        let stem = format!("{REDB_FILE_NAME}.backup.{timestamp}");
+    /// Ensure that the backup directory exists before publishing or opening it.
+    ///
+    /// # Returns
+    /// `Ok(())` when the directory is ready.
+    ///
+    /// # Errors
+    /// Returns an error on a directory access failure or if a directory with
+    /// retention enabled resolves through a symlink in its final component.
+    pub fn prepare_backup_dir(&self) -> Result<(), AppError> {
+        fs::create_dir_all(&self.backup_dir)
+            .map_err(|err| path_error("create backup directory", &self.backup_dir, err))?;
+        // A managed directory should never redirect retention to another store.
+        if self.retention_limit.is_some()
+            && fs::symlink_metadata(&self.backup_dir)
+                .map_err(|err| path_error("inspect backup directory", &self.backup_dir, err))?
+                .is_symlink()
+        {
+            return Err(AppError::StorageMessage(format!(
+                "Backup retention requires a real directory at {}",
+                self.backup_dir.display()
+            )));
+        }
+        Ok(())
+    }
+
+    fn publish_backup(
+        &self,
+        mut staged: TempPath,
+        mut timestamp: u64,
+    ) -> Result<PathBuf, AppError> {
         let mut suffix = 0;
+        if self.retention_limit.is_some() {
+            // Pruning may have freed an earlier suffix. Continue the sequence
+            // so that filename order still follows publication order.
+            if let Some(((previous_timestamp, previous_suffix), _)) = self
+                .managed_backups()
+                .map_err(|err| path_error("list managed backups in", &self.backup_dir, err))?
+                .into_iter()
+                .max_by_key(|(order, _)| *order)
+            {
+                if previous_timestamp >= timestamp {
+                    timestamp = previous_timestamp;
+                    suffix = next_backup_suffix(previous_suffix)?;
+                }
+            }
+        }
+        let stem = format!("{REDB_FILE_NAME}.backup.{timestamp}");
         loop {
-            let backup_path = self.db_path.join(if suffix == 0 {
+            let backup_path = self.backup_dir.join(if suffix == 0 {
                 format!("{stem}.redb")
             } else {
                 format!("{stem}.{suffix}.redb")
@@ -103,17 +205,43 @@ impl BackupManager {
                 Ok(()) => return Ok(backup_path),
                 Err(err) if err.error.kind() == ErrorKind::AlreadyExists => {
                     staged = err.path;
-                    suffix += 1;
+                    suffix = next_backup_suffix(suffix)?;
                 }
                 Err(err) => {
-                    return Err(AppError::StorageMessage(format!(
-                        "Failed to publish backup at {}: {}",
-                        backup_path.display(),
-                        err.error
-                    )));
+                    return Err(path_error("publish backup at", &backup_path, err.error));
                 }
             }
         }
+    }
+
+    fn managed_backups(&self) -> io::Result<Vec<((u64, u64), PathBuf)>> {
+        let mut backups = Vec::new();
+        for entry in fs::read_dir(&self.backup_dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(order) = name.to_str().and_then(backup_order) {
+                if entry.file_type()?.is_file() {
+                    backups.push((order, entry.path()));
+                }
+            }
+        }
+        Ok(backups)
+    }
+
+    fn prune_backups(&self, limit: usize, new_backup: &Path) -> io::Result<()> {
+        let mut backups = self.managed_backups()?;
+        backups.sort_unstable_by_key(|(order, _)| std::cmp::Reverse(*order));
+        for (_, path) in backups.into_iter().skip(limit) {
+            // A concurrent publisher may have created newer snapshots.
+            if path != new_backup {
+                match fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+        Ok(())
     }
 
     fn copy_bytes_table(
@@ -214,6 +342,40 @@ impl BackupManager {
     }
 }
 
+fn next_backup_suffix(suffix: u64) -> Result<u64, AppError> {
+    suffix
+        .checked_add(1)
+        .ok_or_else(|| AppError::StorageMessage("Backup filename suffix exhausted".to_owned()))
+}
+
+fn optional_env(name: &str) -> Result<Option<String>, AppError> {
+    match std::env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(Some(value.trim().to_owned())),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        _ => Err(AppError::StorageMessage(format!(
+            "{name} must be nonempty text"
+        ))),
+    }
+}
+
+fn backup_order(file_name: &str) -> Option<(u64, u64)> {
+    let key = file_name
+        .strip_prefix(REDB_FILE_NAME)?
+        .strip_prefix(".backup.")?
+        .strip_suffix(".redb")?;
+    let (timestamp_raw, suffix_raw) = key.split_once('.').unwrap_or((key, "0"));
+    let timestamp: u64 = timestamp_raw.parse().ok()?;
+    let suffix: u64 = suffix_raw.parse().ok()?;
+    (timestamp.to_string() == timestamp_raw
+        && suffix.to_string() == suffix_raw
+        && (suffix != 0 || timestamp_raw == key))
+        .then_some((timestamp, suffix))
+}
+
+fn path_error(action: &str, path: &Path, err: io::Error) -> AppError {
+    AppError::StorageMessage(format!("Failed to {action} {}: {err}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{unix_timestamp_seconds, BackupManager, REDB_FILE_NAME};
@@ -223,6 +385,7 @@ mod tests {
         PASTES_META, PASTES_META_STATE,
     };
     use crate::db::TransactionOps;
+    use crate::env::{env_lock, EnvGuard};
     use crate::error::AppError;
     use crate::models::folder::Folder;
     use crate::models::paste::{Paste, UpdatePasteRequest};
@@ -322,6 +485,104 @@ mod tests {
             .map(|entry| entry.expect("DB directory entry").path())
             .collect();
         assert_eq!(remaining, [source_path]);
+    }
+
+    #[test]
+    fn retention_keeps_the_newest_backup_for_each_store() {
+        let _lock = env_lock().lock().expect("env lock");
+        let dir = TempDir::new().expect("temp dir");
+        let destination = dir.path().join("backups");
+        let _destination = EnvGuard::set(
+            "LOCALPASTE_BACKUP_DIR",
+            destination.to_str().expect("backup directory"),
+        );
+        let _retention = EnvGuard::set("LOCALPASTE_BACKUP_RETENTION_LIMIT", "1");
+        let open = |name: &str| {
+            let db_path = dir.path().join(name);
+            fs::create_dir(&db_path).expect("create DB directory");
+            let db = redb::Database::create(db_path.join(REDB_FILE_NAME)).expect("create DB");
+            let manager = BackupManager::from_env(db_path.to_str().expect("DB path"))
+                .expect("backup manager");
+            assert_eq!(manager.backup_dir().parent(), Some(destination.as_path()));
+            assert!(!manager.backup_dir().exists());
+            (db, manager)
+        };
+        let (db, manager) = open("first");
+        let (other_db, other) = open("second");
+        let other_backup = other.create_backup(&other_db).expect("other backup");
+        let first = manager.create_backup(&db).expect("first backup");
+        let unrelated = manager.backup_dir().join("data.redb.backup.current.redb");
+        fs::write(&unrelated, "keep").expect("write unrelated file");
+        let directory = manager.backup_dir().join("data.redb.backup.123.redb");
+        fs::create_dir(&directory).expect("create unrelated directory");
+        #[cfg(unix)]
+        let symlink = {
+            let path = manager.backup_dir().join("data.redb.backup.124.redb");
+            std::os::unix::fs::symlink(&other_backup, &path).expect("create unrelated symlink");
+            path
+        };
+        let newest = manager.create_backup(&db).expect("newest backup");
+        assert_ne!(first, newest);
+        assert!(!std::path::Path::new(&first).exists());
+        assert!(redb::Database::open(&newest).is_ok());
+        assert!(redb::Database::open(&other_backup).is_ok());
+        assert!(unrelated.is_file());
+        assert!(directory.is_dir());
+        #[cfg(unix)]
+        assert!(symlink.is_symlink());
+    }
+
+    #[test]
+    fn pruning_and_clock_changes_preserve_backup_order() {
+        let dir = TempDir::new().expect("temp dir");
+        let mut manager = BackupManager::new(dir.path().to_str().expect("DB path"));
+        manager.retention_limit = std::num::NonZeroUsize::new(1);
+        let mut names = Vec::new();
+        for timestamp in [123, 123, 122] {
+            let staged = dir.path().join("staged");
+            fs::write(&staged, "backup").expect("stage backup");
+            let path = manager
+                .publish_backup(TempPath::from_path(staged), timestamp)
+                .expect("publish");
+            manager.prune_backups(1, &path).expect("prune");
+            assert_eq!(fs::read_dir(dir.path()).expect("list files").count(), 1);
+            names.push(path.file_name().expect("backup name").to_owned());
+        }
+        assert_eq!(
+            names,
+            [
+                "data.redb.backup.123.redb",
+                "data.redb.backup.123.1.redb",
+                "data.redb.backup.123.2.redb",
+            ]
+        );
+    }
+
+    #[test]
+    fn backup_config_defaults_and_rejects_malformed_options() {
+        let _lock = env_lock().lock().expect("env lock");
+        let _dir = EnvGuard::remove("LOCALPASTE_BACKUP_DIR");
+        let _limit = EnvGuard::remove("LOCALPASTE_BACKUP_RETENTION_LIMIT");
+        let temp = TempDir::new().expect("temp dir");
+        let source = temp.path().to_str().expect("DB path");
+        let defaults = BackupManager::from_env(source).expect("backup config");
+        assert_eq!(defaults.backup_dir(), temp.path());
+        assert_eq!(defaults.retention_limit, None);
+        for invalid in ["", "0", "-1", "many"] {
+            let _invalid = EnvGuard::set("LOCALPASTE_BACKUP_RETENTION_LIMIT", invalid);
+            assert!(BackupManager::from_env(source).is_err());
+        }
+        {
+            let _invalid = EnvGuard::set("LOCALPASTE_BACKUP_DIR", " ");
+            assert!(BackupManager::from_env(source).is_err());
+        }
+        let _configured = EnvGuard::set("LOCALPASTE_BACKUP_RETENTION_LIMIT", "2");
+        let retention = BackupManager::from_env(source).expect("retention config");
+        assert_eq!(retention.backup_dir().parent(), Some(temp.path()));
+        assert_eq!(
+            retention.retention_limit.map(std::num::NonZeroUsize::get),
+            Some(2)
+        );
     }
 
     #[test]

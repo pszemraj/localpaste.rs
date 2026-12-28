@@ -27,8 +27,11 @@ pub struct Config {
     pub search_case_sensitive: bool,
 }
 
-/// Expand tilde (~) in paths to the user's home directory
-fn expand_tilde(path: String) -> String {
+/// Expand a leading tilde using the user's home directory.
+///
+/// # Returns
+/// The expanded path or the original when expansion is unavailable.
+pub(crate) fn expand_tilde(path: String) -> String {
     if let Some(rest) = path.strip_prefix("~/") {
         if let Some(home) = resolve_home_dir() {
             return home.join(rest).to_string_lossy().to_string();

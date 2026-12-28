@@ -1,7 +1,11 @@
 //! Headless API server entrypoint.
 
 use localpaste_core::DEFAULT_PORT;
-use localpaste_server::{config::Config, db::Database, serve_router, AppState};
+use localpaste_server::{
+    config::Config,
+    db::{backup::BackupManager, Database},
+    serve_router, AppState,
+};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -96,8 +100,9 @@ async fn main() -> anyhow::Result<()> {
     localpaste_core::detection::prewarm();
 
     if config.auto_backup && db_exists_before_open {
-        let backup_manager = localpaste_server::db::backup::BackupManager::new(&config.db_path);
-        if let Err(err) = backup_manager.create_backup(database.db.as_ref()) {
+        let result = BackupManager::from_env(&config.db_path)
+            .and_then(|manager| manager.create_backup(database.db.as_ref()));
+        if let Err(err) = result {
             tracing::warn!("Failed to create auto-backup: {}", err);
         }
     }
@@ -155,6 +160,10 @@ fn print_help() {
     println!(
         "  AUTO_BACKUP       Create backup at startup when DB already exists (1/0/true/false)"
     );
+    println!("  LOCALPASTE_BACKUP_DIR  Base directory for backups (default: database directory)");
+    println!(
+        "  LOCALPASTE_BACKUP_RETENTION_LIMIT  Maximum backups per store (positive count, default: unlimited)"
+    );
     println!(
         "  LOCALPASTE_SEARCH_CASE_SENSITIVE  Preserve case when matching default search queries (1/0/true/false)"
     );
@@ -173,9 +182,8 @@ fn run_backup(config: &Config) -> anyhow::Result<()> {
     let db_dir = Path::new(&config.db_path);
 
     if db_file.is_file() {
+        let backup_manager = BackupManager::from_env(&config.db_path)?;
         let temp_db = Database::new(&config.db_path)?;
-
-        let backup_manager = localpaste_server::db::backup::BackupManager::new(&config.db_path);
         let backup_path = backup_manager.create_backup(temp_db.db.as_ref())?;
         println!("Database backed up to: {}", backup_path);
     } else if db_dir.is_dir() && localpaste_server::db::looks_like_legacy_sled_layout(db_dir)? {
