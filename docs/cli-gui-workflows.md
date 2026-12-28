@@ -34,7 +34,7 @@ Replace quoted `<...>` placeholders with IDs from `lpaste list` or `lpaste versi
 
 Use `search-meta` for [tags, language, or derived terms](language-detection.md#filter-and-search-semantics). Use `search` to include the body.
 
-`search` and `search-meta` print metadata rows, at most 50. They inherit the server's default case behavior, set by [`LOCALPASTE_SEARCH_CASE_SENSITIVE`](security.md#environment-variables). Use an explicit flag to override the default.
+`search` and `search-meta` print metadata rows, at most 50. They inherit the server's default case behavior, set by [`LOCALPASTE_SEARCH_CASE_SENSITIVE`](config_reference.env). Use an explicit flag to override the default.
 
 ```bash
 lpaste search --case-sensitive Needle

@@ -22,7 +22,7 @@ The test reports parser time and rendered span counts. Keep the build profile fi
 
 ## Runbook
 
-Start the GUI on a disposable database with the [trace flags](gui-notes.md#runtime-flags) enabled. Binding to port zero lets the OS pick a free port.
+Start the GUI on a disposable database with the [trace flags](../config_reference.env) enabled. Binding to port zero lets the OS pick a free port.
 
 ### PowerShell
 
@@ -102,6 +102,6 @@ Run the [functional GUI checklist](gui-notes.md#manual-gui-checklist) first.
 6. Type near the middle of a long wrapped line such as minified JSON. Check for stalls spanning several frames.
 7. Open a paste of about 200 KiB. CPU use should drop near idle between repaints.
 8. Resize the window. Check for long gaps in highlighting.
-9. When tracing is enabled, check the virtual input, highlighting and performance logs against the [runtime flags](gui-notes.md#runtime-flags).
+9. When tracing is enabled, check the virtual input, highlighting and performance logs against the [runtime flags](../config_reference.env).
 
 [Open performance work](backlog.md)

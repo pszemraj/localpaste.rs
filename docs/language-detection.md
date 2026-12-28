@@ -8,7 +8,7 @@ Language detection supplies a stored label for highlighting and export. Search a
 - `localpaste_gui` and `localpaste_server` enable `magika` by default.
 - `localpaste_cli` sends content to the API for detection by the GUI or server.
 
-Magika builds download [ONNX Runtime](security.md#environment-variables) binaries. To run detection without Magika, disable the binary crate's default features.
+Magika builds download ONNX Runtime binaries. [`MAGIKA_FORCE_CPU`](config_reference.env) controls provider selection. To run detection without Magika, disable the binary crate's default features.
 
 ```bash
 cargo run -p localpaste_gui --bin localpaste-gui --no-default-features

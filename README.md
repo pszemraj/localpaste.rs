@@ -6,9 +6,9 @@ LocalPaste stores technical text locally for editing, search, diff, and version 
 
 Save snippets, logs, stack traces, config fragments, prompts, queries, links or notes. The GUI [detects the language](docs/language-detection.md) and highlights supported formats. Search titles, metadata or body text, then narrow the list by language or a smart filter such as Today, Code or Logs.
 
-`Ctrl/Cmd+K` opens the command palette. Use `Ctrl/Cmd+Shift+K` to find, open, copy or delete a paste. Use Diff to compare pastes. In History, preview an older version, restore it or duplicate it as a new paste. You can undo a deletion for a few seconds.
+`Ctrl/Cmd+K` opens the command palette. Use `Ctrl/Cmd+Shift+K` to find, open, copy or delete a paste. Use Diff to compare pastes. In History, preview an older version, restore it or duplicate it as a new paste. You have a few seconds to undo a GUI deletion. CLI and API deletes are permanent.
 
-The desktop app exposes a localhost API for terminal capture and scripts. Use `lpaste` with an open GUI or run the standalone server when working without the desktop app.
+The desktop app exposes a [localhost API](docs/security.md) for terminal capture and scripts. Other local processes can read and change pastes without signing in. Use `lpaste` with an open GUI or run the standalone server when working without the desktop app.
 
 ## Quick start
 
@@ -34,7 +34,7 @@ Default GUI and server builds use Magika. See [detection build options](docs/lan
 
 ## Server and CLI
 
-Release downloads contain the GUI. To install the standalone server and CLI, run these commands from the source checkout with Cargo's binary directory (`~/.cargo/bin` by default) on `PATH`.
+Release downloads contain the GUI only. On Linux and Windows, the downloaded `localpaste` executable opens the GUI. The following commands install a **standalone server** with the same name and a separate `lpaste` CLI. Run them from the [source checkout](#quick-start) with Cargo's binary directory (`~/.cargo/bin` by default) on `PATH`.
 
 ```bash
 cargo install --locked --path crates/localpaste_server --bin localpaste
@@ -43,7 +43,7 @@ localpaste --help
 lpaste --version
 ```
 
-With the GUI open, use only the CLI commands in terminal B. The GUI and standalone server [cannot open the same database at once](docs/storage.md#operational-expectations). For a standalone session, run the server in terminal A first.
+If the GUI is running, skip terminal A. The GUI already serves the API and the [database allows one writer](docs/storage.md#operational-expectations). Otherwise, start the server in terminal A and leave it running.
 
 ```bash
 # Terminal A: serve on the default local endpoint, 127.0.0.1:38411
@@ -57,6 +57,16 @@ lpaste list --limit 5
 ```
 
 The list should show `quickstart` and its paste ID. Use the ID to [retrieve or restore a paste](docs/cli-gui-workflows.md). See also [running the server as a service](docs/deployment.md) and the [documentation map](docs/README.md).
+
+## Configuration
+
+Defaults work without a config file. LocalPaste reads [environment variables](docs/config_reference.env) and does not load `.env` automatically. To try the GUI with a separate database under `./data/localpaste`, close the first instance and run this from the checkout in Bash or Zsh.
+
+```bash
+(set -a; . ./.env.example && cargo run)
+```
+
+The [example](.env.example) applies only to that launch. For CLI access, set the same `DB_PATH` in the second terminal or [specify the API address](docs/cli-gui-workflows.md#connect-to-the-running-gui).
 
 ## License
 

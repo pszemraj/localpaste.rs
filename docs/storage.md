@@ -49,7 +49,7 @@ History and delete undo depend on separate stored rows.
 
 ## Version history storage
 
-A normal content edit archives the outgoing content as a snapshot in the same transaction, except when it matches the latest snapshot or the latest snapshot is younger than `LOCALPASTE_VERSION_INTERVAL_SECS`. The first content change always records one. Retention pruning removes the oldest snapshot metadata and content rows in the same transaction. A write also prunes a history that exceeds a lowered `LOCALPASTE_VERSION_RETENTION_LIMIT`, even when it records no new snapshot. See the [defaults and valid ranges](security.md#environment-variables).
+A normal content edit archives the outgoing content as a snapshot in the same transaction, except when it matches the latest snapshot or the latest snapshot is younger than `LOCALPASTE_VERSION_INTERVAL_SECS`. The first content change always records one. Retention pruning removes the oldest snapshot metadata and content rows in the same transaction. A write also prunes a history that exceeds a lowered `LOCALPASTE_VERSION_RETENTION_LIMIT`, even when it records no new snapshot. See the [defaults and valid ranges](config_reference.env).
 
 [Restore](cli-gui-workflows.md#restore-or-duplicate) replaces the body and language settings on the existing paste. The GUI also saves pending title and tag edits in that transaction. Restore archives the outgoing saved state and any distinct editor draft, even within the snapshot interval. It skips recovery snapshots that match the target or duplicate the most recent snapshot. Retention then keeps the newest snapshots across the old history and the new recovery snapshots. With a limit of one, only the newest snapshot survives.
 

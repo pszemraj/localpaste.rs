@@ -9,7 +9,8 @@
 | Using `lpaste` alongside the GUI | [cli-gui-workflows.md](cli-gui-workflows.md) |
 | Recovering a paste | [Restore or duplicate a version](cli-gui-workflows.md#restore-or-duplicate) or [undo a deletion](storage.md#delete-undo-staging) |
 | Running a background service and recovering an entire database | [Deployment](deployment.md) and [backups](deployment.md#backups) |
-| Security defaults, exposure policy, and environment variables | [security.md](security.md) |
+| Environment settings and defaults | [Configuration reference](config_reference.env) and [example](../.env.example) |
+| API access, request limits and exposure | [Security](security.md) |
 | Choosing a data directory or upgrading an existing store | [Database selection and migration](storage.md#choosing-a-database) |
 | Language detection, normalization, and highlighting | [language-detection.md](language-detection.md) |
 

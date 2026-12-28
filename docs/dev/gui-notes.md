@@ -4,23 +4,9 @@
 
 ## Runtime flags
 
-| Setting | Effect |
-| --- | --- |
-| `EGUI_INSPECTION=1` | Opt in to egui's inspection server at `127.0.0.1:5719` for widget-tree reads, clicks, typing, and screenshots through the egui MCP server. Inspection stays off when unset. Use a disposable `DB_PATH` and an unused API `PORT` when driving the app. Inspection actions change the running GUI and its database. |
-| `LOCALPASTE_EDITOR_PERF_LOG=1` | Periodic local frame snapshots (`avg/p50/p95/p99/worst`) plus list/search and redo-cache counters. |
-| `LOCALPASTE_BACKEND_PERF_LOG=1` | Local backend list/search cache hit/miss and latency logs. |
-| `LOCALPASTE_EDITOR_INPUT_TRACE=1` | Virtual input routing trace. |
-| `LOCALPASTE_HIGHLIGHT_TRACE=1` | Highlight request/apply/drop lifecycle trace. |
-| `LOCALPASTE_LOG_FILE=<path>` | Append GUI tracing logs to a file (useful on Windows release builds where no console is shown). |
-| `LOCALPASTE_LINUX_DESKTOP_ENTRY=force\|off` | Linux-only desktop-entry setup override. `force` writes the managed user entry. `off` (also `0`, `false`, `no`, `skip`, `disable`, `disabled`) disables desktop-entry setup for isolated probe or test launches. |
-| `LOCALPASTE_NAV_PROBE_LOG=<path>` | Enables per-frame NDJSON navigation probe logging. |
-| `LOCALPASTE_NAV_PROBE_SCENARIO=<id>` | Labels probe frames for runner assertions. |
-| `LOCALPASTE_NAV_PROBE_SEED_TEXT=<text>`, `LOCALPASTE_NAV_PROBE_SEED_NAME=<name>`, `LOCALPASTE_NAV_PROBE_SEED_CURSOR=<char\|line:col>` | Seed the disposable in-memory probe paste and initial caret. |
-| `LOCALPASTE_NAV_PROBE_FOCUS_EDITOR=1` | Requests initial virtual-editor focus until the active native window acquires it. Later focus changes follow normal app behavior. Only `1` and `true` enable it. |
-| `LOCALPASTE_NAV_PROBE_CLEAR_SELECTION=1` | With probe logging enabled, clears the first loaded startup selection once while retaining sidebar rows, so native paste tests can exercise the no-open fallback. Later selection and paste follow normal app behavior. |
-| `LOCALPASTE_NAV_PROBE_PYTHON=<path>` | Runner/assertion Python executable override. |
+Set [GUI environment variables](../config_reference.env) before launching the app. For [egui inspection](https://github.com/emilk/egui/blob/0.36.2/crates/egui_inspection/README.md), use a disposable `DB_PATH` and an unused API port. The inspection server lets clients read the widget tree, take screenshots, click controls and type into the running GUI.
 
-The four perf and trace flags accept `1`, `true`, `yes`, `on` and `0`, `false`, `no`, `off` (case-insensitive, whitespace trimmed). An unrecognized value logs a warning and counts as false.
+For [performance traces](gui-perf-protocol.md#runbook), use `LOCALPASTE_LOG_FILE` when the launcher hides console output. Set `LOCALPASTE_NAV_PROBE_PYTHON` to override the Python executable in the [probe runners](#navigation-probe).
 
 ## Keyboard and navigation contract
 
@@ -60,7 +46,7 @@ IME surrounding-text deletion removes characters outside the selection or active
 
 ## Navigation probe
 
-The navigation probe writes per-frame NDJSON for native keyboard focus and caret checks: actual viewport and caret bounds, visible-caret status, Find focus, and scroll offset, so contracts assert visibility as well as cursor indices. The OS-specific runner scripts set the probe environment variables listed in [Runtime Flags](#runtime-flags). Set them directly only for local debugging or manual Wayland checks.
+The navigation probe writes per-frame NDJSON for native keyboard focus and caret checks: actual viewport and caret bounds, visible-caret status, Find focus, and scroll offset, so contracts assert visibility as well as cursor indices. The runners set the [navigation probe variables](../config_reference.env). Set them directly only for local debugging or manual Wayland checks.
 
 - Scenario contract: [nav_contract.json](nav_contract.json)
 - Assertion checker: [../../tools/nav_probe_assert.py](../../tools/nav_probe_assert.py)
@@ -192,6 +178,8 @@ Routine confirmations and progress, such as `Copied paste content.` or `Saving c
 ### Startup and styling
 
 The GUI installs its [dark palette and font](ui-palette.md) independent of the system theme. Editor geometry uses the resolved font if the named Editor style is missing.
+
+On Linux, LocalPaste can install a user icon and a desktop entry for stable installations and Cargo builds. It skips AppImages and leaves unmanaged entries in place. See [`LOCALPASTE_LINUX_DESKTOP_ENTRY`](../config_reference.env) to disable setup for a test run or allow a transient executable.
 
 Floating windows use [`ModalWindowExt::show_modal`](../../crates/localpaste_gui/src/app/ui/mod.rs). They keep their close button where supported and cannot collapse.
 

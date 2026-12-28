@@ -6,36 +6,9 @@ By default the API listens on `127.0.0.1` and accepts cross-origin browser reque
 
 CORS governs which web pages may read API responses. Local processes can connect directly.
 
-## Runtime configuration
+## Request size
 
-The headless server (`localpaste`) and the API embedded in the GUI read the same environment variables, except where noted.
-
-### Environment variables
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `DB_PATH` | [Platform data directory](storage.md#choosing-a-database) | Directory holding the [database and support files](storage.md#backend-and-file-layout) |
-| `PORT` | `38411` | Listener port used when `BIND` is unset |
-| `BIND` | unset | Listen address as `IP:port`, such as `127.0.0.1:3055` or `[::1]:3055`. Overrides `PORT` and accepts IP literals only |
-| `ALLOW_PUBLIC_ACCESS` | disabled | [Permit non-loopback listeners and cross-origin requests](#when-allow_public_access-is-needed) |
-| `MAX_PASTE_SIZE` | `10485760` | Maximum paste size in bytes, for API and GUI writes |
-| `AUTO_SAVE_INTERVAL` | `2000` | GUI autosave delay in milliseconds |
-| `AUTO_BACKUP` | disabled | [Create a startup backup](deployment.md#backups) (headless server) |
-| `LOCALPASTE_BACKUP_DIR` | `DB_PATH` | Base directory for [GUI, manual and startup backups](deployment.md#backups) |
-| `LOCALPASTE_BACKUP_RETENTION_LIMIT` | unlimited | Positive number of managed snapshots to keep per store |
-| `LOCALPASTE_SEARCH_CASE_SENSITIVE` | disabled | Case-sensitive matching for search requests that omit `case_sensitive` |
-| `LOCALPASTE_VERSION_INTERVAL_SECS` | `300` | Minimum seconds between saved history snapshots of a paste (`>= 1`) |
-| `LOCALPASTE_VERSION_RETENTION_LIMIT` | `200` | Maximum history snapshots kept per paste (`1..=1000`) |
-| `LOCALPASTE_PASTE_VERSION_INTERVAL_SECS` | unset | Legacy fallback for `LOCALPASTE_VERSION_INTERVAL_SECS` |
-| `MAGIKA_FORCE_CPU` | `true` | With Magika enabled, run ONNX Runtime on the CPU. Set to `false` to use the runtime's provider defaults |
-| `RUST_LOG` | server `localpaste=info,tower_http=warn`, GUI `localpaste=warn,localpaste_gui=info` | Tracing filter |
-| `LP_SERVER` | unset | Explicit [`lpaste` API endpoint](cli-gui-workflows.md#connect-to-the-running-gui) |
-
-`localpaste` rejects malformed listener, numeric, history and boolean settings during startup. The GUI logs a warning and falls back to defaults for those values. A blank `DB_PATH` is a server startup error and selects the default store in the GUI. An ambiguous default path prevents either app from starting. The backup options are checked when the operation runs. Set variables in the process environment. See [`.env.example`](../.env.example) for examples.
-
-`MAX_PASTE_SIZE` applies to decoded paste content. For HTTP requests, the limit is six times `MAX_PASTE_SIZE` plus 16 KiB, capped at 256 MiB. The larger limit accommodates JSON escaping. With `MAX_PASTE_SIZE` above about 42 MiB, heavily escaped content can reach the request cap first.
-
-See [database ownership](storage.md#operational-expectations) when setting `DB_PATH`.
+[`MAX_PASTE_SIZE`](config_reference.env) applies to decoded paste content. For HTTP requests, the limit is six times `MAX_PASTE_SIZE` plus 16 KiB, capped at 256 MiB. The larger limit accommodates JSON escaping. With `MAX_PASTE_SIZE` above about 42 MiB, heavily escaped content can reach the request cap first.
 
 ## Public exposure (not recommended)
 
@@ -71,7 +44,7 @@ server {
 
 ### When `ALLOW_PUBLIC_ACCESS` is needed
 
-Set `ALLOW_PUBLIC_ACCESS=1` if the listener needs a non-loopback address, for example when a proxy runs on another host, or if web pages from other origins call the API directly. With public access disabled and a non-loopback `BIND`, the server exits. The GUI uses `127.0.0.1` with the requested port.
+Set [`ALLOW_PUBLIC_ACCESS=1`](config_reference.env) only when a proxy needs to reach a non-loopback listener or web pages from other origins must call the API directly. A reverse proxy on the same host can use the default listener.
 
 > [!WARNING]
 > Public access allows CORS from any origin. Add authentication at the proxy.

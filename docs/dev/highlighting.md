@@ -72,7 +72,7 @@ At load time the module also appends scope mappings to every bundled theme so th
 
 ## Tracing and validation
 
-[`LOCALPASTE_HIGHLIGHT_TRACE=1`](gui-notes.md#runtime-flags) logs request, queue, drop, and apply events from the UI and a timing line for each worker pass, under the `localpaste_gui::highlight` target.
+[`LOCALPASTE_HIGHLIGHT_TRACE=1`](../config_reference.env) logs request, queue, drop, and apply events from the UI and a timing line for each worker pass, under the `localpaste_gui::highlight` target.
 
 Run the GUI highlight tests for debounce, staging, repaint, grammar resolution, and parity between incremental and cold parsing.
 

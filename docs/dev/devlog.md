@@ -64,7 +64,7 @@ rustdoc-checker crates --strict
 
 After these checks, run the [server/CLI smoke test](#server-and-cli-smoke-test) and the [GUI checklist](gui-notes.md#manual-gui-checklist) as applicable, then commit the validated change. Resolve warnings or record a reason in the [backlog](backlog.md) or [LOC exceptions](loc-exceptions.toml).
 
-For documentation-only changes, verify the affected commands, links and examples.
+For documentation-only changes, verify the affected commands, links and examples. When editing environment readers, update the [reference](../config_reference.env) and run `cargo test -p localpaste_tools --test config_reference` to check the key list, defaults and [example](../../.env.example).
 
 For changes to `.github/workflows/*` or `.github/scripts/*`, run the following checks locally. See [workflow triggers and packaging checks](release-pipeline.md#workflows) for CI coverage.
 
