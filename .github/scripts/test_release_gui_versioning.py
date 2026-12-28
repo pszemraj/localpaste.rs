@@ -90,8 +90,10 @@ class ReleaseVersioningTests(unittest.TestCase):
         )
 
     def test_normalize_packaging_tag_rejects_invalid_semver(self) -> None:
-        with self.assertRaisesRegex(VersionValidationError, "Cargo semver"):
-            normalize_packaging_tag("0.5")
+        for tag in ("0.5", "1١.2.3", "1.2.3-١a"):
+            with self.subTest(tag=tag):
+                with self.assertRaisesRegex(VersionValidationError, "Cargo semver"):
+                    normalize_packaging_tag(tag)
 
     def test_packager_version_for_windows_strips_prerelease_and_build_metadata(self) -> None:
         self.assertEqual(
