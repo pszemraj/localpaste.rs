@@ -51,7 +51,7 @@ fn align_old_lines_handles_insert_delete_and_replace_cases() {
 fn editor_line_index_tracks_lines_and_trailing_newlines() {
     let text = "alpha\nbeta\n";
     let mut index = EditorLineIndex::default();
-    index.rebuild(0, text);
+    index.rebuild(text);
 
     assert_eq!(index.line_count(), 3);
     assert_eq!(index.line_without_newline(text, 0), "alpha");

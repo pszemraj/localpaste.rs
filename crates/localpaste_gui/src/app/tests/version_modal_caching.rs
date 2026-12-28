@@ -1,46 +1,36 @@
 //! Regression coverage for cached History/Diff modal preview state.
 
 use super::*;
+use crate::app::version_ui::SnapshotSource;
 
 #[test]
 fn active_snapshot_cache_reuses_snapshot_until_editor_revision_changes() {
     let mut harness = make_app();
     set_active_content(&mut harness.app, "first\nsecond");
 
-    assert!(harness.app.sync_active_snapshot_cache());
-    assert_eq!(
-        harness.app.version_ui.active_snapshot_cache_text,
-        "first\nsecond"
-    );
-    assert_eq!(
-        harness
-            .app
-            .version_ui
-            .active_snapshot_preview_lines
-            .line_count(),
-        2
-    );
+    assert!(harness
+        .app
+        .sync_snapshot_preview(SnapshotSource::WorkingCopy));
+    assert_eq!(harness.app.version_ui.active_snapshot.text, "first\nsecond");
+    assert_eq!(harness.app.version_ui.active_snapshot.lines.line_count(), 2);
     assert!(
-        !harness.app.sync_active_snapshot_cache(),
+        !harness
+            .app
+            .sync_snapshot_preview(SnapshotSource::WorkingCopy),
         "repeated cache sync should be a no-op when active buffer identity is unchanged"
     );
 
     let end = harness.app.active_text_chars();
     insert_active_text(&mut harness.app, "!", end);
 
-    assert!(harness.app.sync_active_snapshot_cache());
+    assert!(harness
+        .app
+        .sync_snapshot_preview(SnapshotSource::WorkingCopy));
     assert_eq!(
-        harness.app.version_ui.active_snapshot_cache_text,
+        harness.app.version_ui.active_snapshot.text,
         "first\nsecond!"
     );
-    assert_eq!(
-        harness
-            .app
-            .version_ui
-            .active_snapshot_preview_lines
-            .line_count(),
-        2
-    );
+    assert_eq!(harness.app.version_ui.active_snapshot.lines.line_count(), 2);
 }
 
 #[test]
@@ -59,11 +49,11 @@ fn history_preview_cache_reuses_loaded_snapshot_until_selected_version_changes()
             content: "text".to_string(),
         });
 
-    assert!(harness.app.sync_history_preview_cache());
-    assert_eq!(harness.app.version_ui.history_preview_text, "text");
-    assert_eq!(harness.app.version_ui.history_preview_lines.line_count(), 1);
+    assert!(harness.app.sync_snapshot_preview(SnapshotSource::History));
+    assert_eq!(harness.app.version_ui.history_preview.text, "text");
+    assert_eq!(harness.app.version_ui.history_preview.lines.line_count(), 1);
     assert!(
-        !harness.app.sync_history_preview_cache(),
+        !harness.app.sync_snapshot_preview(SnapshotSource::History),
         "identical snapshot selections should reuse the cached preview body"
     );
 
@@ -79,9 +69,9 @@ fn history_preview_cache_reuses_loaded_snapshot_until_selected_version_changes()
             content: "next".to_string(),
         });
 
-    assert!(harness.app.sync_history_preview_cache());
-    assert_eq!(harness.app.version_ui.history_preview_text, "next");
-    assert_eq!(harness.app.version_ui.history_preview_lines.line_count(), 1);
+    assert!(harness.app.sync_snapshot_preview(SnapshotSource::History));
+    assert_eq!(harness.app.version_ui.history_preview.text, "next");
+    assert_eq!(harness.app.version_ui.history_preview.lines.line_count(), 1);
 }
 
 #[test]
@@ -92,12 +82,15 @@ fn diff_preview_cache_queues_worker_request_and_reuses_it_until_inputs_change() 
         !harness.app.sync_diff_preview_cache(),
         "diff cache should stay cold until a comparison target is loaded"
     );
-    assert!(harness.app.version_ui.diff_preview.is_none());
-    assert!(harness.app.version_ui.active_snapshot_cache_text.is_empty());
+    assert!(harness.app.version_ui.diff.preview.is_none());
+    assert!(harness.app.version_ui.active_snapshot.text.is_empty());
 
     let mut rhs = Paste::new("beta-content".to_string(), "Beta".to_string());
     rhs.id = "beta".to_string();
-    harness.app.version_ui.diff_target_paste = Some(rhs);
+    harness.app.version_ui.diff_target_id = Some(rhs.id.clone());
+    harness
+        .app
+        .apply_event(CoreEvent::DiffTargetLoaded { paste: rhs });
 
     assert!(harness.app.sync_diff_preview_cache());
     let request_id = match recv_cmd(&harness.cmd_rx) {
@@ -112,7 +105,7 @@ fn diff_preview_cache_queues_worker_request_and_reuses_it_until_inputs_change() 
         }
         other => panic!("unexpected command: {:?}", other),
     };
-    assert!(harness.app.version_ui.diff_preview.is_none());
+    assert!(harness.app.version_ui.diff.preview.is_none());
     assert!(
         !harness.app.sync_diff_preview_cache(),
         "same current snapshot + in-flight worker request should not redispatch"
@@ -128,8 +121,7 @@ fn diff_preview_cache_queues_worker_request_and_reuses_it_until_inputs_change() 
         harness
             .app
             .version_ui
-            .diff_target_paste
-            .as_ref()
+            .diff_target_paste()
             .map(|paste| paste.id.as_str()),
         Some("beta")
     );
@@ -140,7 +132,7 @@ fn diff_preview_cache_queues_worker_request_and_reuses_it_until_inputs_change() 
             unified: Vec::new(),
         },
     });
-    assert!(harness.app.version_ui.diff_preview.is_none());
+    assert!(harness.app.version_ui.diff.preview.is_none());
     harness.app.selected_id = selected_id;
     assert!(harness.app.sync_diff_preview_cache());
     let request_id = match recv_cmd(&harness.cmd_rx) {
@@ -162,7 +154,7 @@ fn diff_preview_cache_queues_worker_request_and_reuses_it_until_inputs_change() 
         },
     });
     assert!(matches!(
-        harness.app.version_ui.diff_preview.as_ref(),
+        harness.app.version_ui.diff.preview.as_ref(),
         Some(crate::app::ui::diff_modal::InlineDiffPreview::Lines(lines)) if !lines.is_empty()
     ));
     assert!(
@@ -193,7 +185,10 @@ fn diff_preview_cache_waits_for_in_flight_worker_before_queueing_latest_revision
     let mut harness = make_app();
     let mut rhs = Paste::new("beta-content".to_string(), "Beta".to_string());
     rhs.id = "beta".to_string();
-    harness.app.version_ui.diff_target_paste = Some(rhs);
+    harness.app.version_ui.diff_target_id = Some(rhs.id.clone());
+    harness
+        .app
+        .apply_event(CoreEvent::DiffTargetLoaded { paste: rhs });
 
     assert!(harness.app.sync_diff_preview_cache());
     let request_id = match recv_cmd(&harness.cmd_rx) {
@@ -240,7 +235,10 @@ fn diff_preview_cache_invalidates_when_rhs_content_changes_without_metadata_chan
     let mut rhs = Paste::new("beta-one".to_string(), "Beta".to_string());
     rhs.id = "beta".to_string();
     let stable_updated_at = rhs.updated_at;
-    harness.app.version_ui.diff_target_paste = Some(rhs);
+    harness.app.version_ui.diff_target_id = Some(rhs.id.clone());
+    harness
+        .app
+        .apply_event(CoreEvent::DiffTargetLoaded { paste: rhs });
 
     assert!(harness.app.sync_diff_preview_cache());
     let request_id = match recv_cmd(&harness.cmd_rx) {
@@ -266,7 +264,9 @@ fn diff_preview_cache_invalidates_when_rhs_content_changes_without_metadata_chan
     let mut rhs_same_metadata = Paste::new("beta-two".to_string(), "Beta".to_string());
     rhs_same_metadata.id = "beta".to_string();
     rhs_same_metadata.updated_at = stable_updated_at;
-    harness.app.version_ui.diff_target_paste = Some(rhs_same_metadata);
+    harness.app.apply_event(CoreEvent::DiffTargetLoaded {
+        paste: rhs_same_metadata,
+    });
 
     assert!(
         harness.app.sync_diff_preview_cache(),
@@ -295,18 +295,21 @@ fn diff_preview_cache_short_circuits_large_payloads_before_snapshot_clone() {
 
     let mut rhs = Paste::new("y".to_string(), "Beta".to_string());
     rhs.id = "beta".to_string();
-    harness.app.version_ui.diff_target_paste = Some(rhs);
+    harness.app.version_ui.diff_target_id = Some(rhs.id.clone());
+    harness
+        .app
+        .apply_event(CoreEvent::DiffTargetLoaded { paste: rhs });
 
     assert!(harness.app.sync_diff_preview_cache());
     assert_eq!(
-        harness.app.version_ui.diff_preview,
+        harness.app.version_ui.diff.preview,
         Some(crate::app::ui::diff_modal::InlineDiffPreview::TooLarge {
             lhs_bytes: crate::app::ui::diff_modal::MAX_INLINE_DIFF_BYTES,
             rhs_bytes: 1,
         })
     );
     assert!(
-        harness.app.version_ui.active_snapshot_cache_text.is_empty(),
+        harness.app.version_ui.active_snapshot.text.is_empty(),
         "oversized diff previews should not materialize the current editor snapshot"
     );
     assert!(matches!(
@@ -383,7 +386,10 @@ fn diff_rows_tint_changed_lines_across_the_pane() {
     harness.app.open_diff_modal();
     let mut rhs = Paste::new("beta-content".to_string(), "Beta".to_string());
     rhs.id = "beta".to_string();
-    harness.app.version_ui.diff_target_paste = Some(rhs);
+    harness.app.version_ui.diff_target_id = Some(rhs.id.clone());
+    harness
+        .app
+        .apply_event(CoreEvent::DiffTargetLoaded { paste: rhs });
     assert!(harness.app.sync_diff_preview_cache());
     let CoreCmd::ComputeDiffPreview { request_id, .. } = recv_cmd(&harness.cmd_rx) else {
         panic!("expected a diff preview request");

@@ -129,7 +129,7 @@ impl LocalPasteApp {
                     right.label(RichText::new("Line diff").small().color(COLOR_TEXT_MUTED));
                     right.add_space(4.0);
 
-                    match self.version_ui.diff_target_paste.as_ref() {
+                    match self.version_ui.diff_target_paste() {
                         None => {
                             if self.version_ui.diff_loading_target {
                                 right.label(
@@ -158,7 +158,7 @@ impl LocalPasteApp {
 
                             // Preview generation is cached by active buffer revision + diff target.
                             // Repaints should not reclone large buffers or rerun the diff engine.
-                            match self.version_ui.diff_preview.as_ref() {
+                            match self.version_ui.diff.preview.as_ref() {
                                 None => {
                                     right.label(
                                         RichText::new("Preparing diff preview...")
@@ -273,10 +273,7 @@ impl LocalPasteApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        inline_diff_preview_from_response, InlineDiffPreview, MAX_INLINE_DIFF_BYTES,
-        MAX_INLINE_DIFF_LINES,
-    };
+    use super::{inline_diff_preview_from_response, InlineDiffPreview, MAX_INLINE_DIFF_LINES};
     use localpaste_core::diff::{unified_diff_lines, DiffResponse};
 
     #[test]
@@ -296,17 +293,6 @@ mod tests {
         assert!(
             matches!(changed, InlineDiffPreview::Lines(lines) if !lines.is_empty()),
             "changed content should produce inline diff lines"
-        );
-
-        assert_eq!(
-            InlineDiffPreview::TooLarge {
-                lhs_bytes: MAX_INLINE_DIFF_BYTES,
-                rhs_bytes: 1,
-            },
-            InlineDiffPreview::TooLarge {
-                lhs_bytes: MAX_INLINE_DIFF_BYTES,
-                rhs_bytes: 1,
-            }
         );
     }
 
@@ -340,20 +326,6 @@ mod tests {
             preview,
             InlineDiffPreview::TooManyLines {
                 line_count: MAX_INLINE_DIFF_LINES + 1,
-            }
-        );
-    }
-
-    #[test]
-    fn too_large_preview_state_is_reserved_for_pre_dispatch_size_gates() {
-        assert_eq!(
-            InlineDiffPreview::TooLarge {
-                lhs_bytes: MAX_INLINE_DIFF_BYTES,
-                rhs_bytes: 1,
-            },
-            InlineDiffPreview::TooLarge {
-                lhs_bytes: MAX_INLINE_DIFF_BYTES,
-                rhs_bytes: 1,
             }
         );
     }

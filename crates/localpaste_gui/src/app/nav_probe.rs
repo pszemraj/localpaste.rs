@@ -306,9 +306,7 @@ impl LocalPasteApp {
         self.version_ui.history_restore_confirm_target = None;
         self.version_ui.diff_modal_open = false;
         self.version_ui.diff_query.clear();
-        self.version_ui.diff_target_id = None;
-        self.version_ui.diff_target_paste = None;
-        self.version_ui.diff_loading_target = false;
+        self.version_ui.clear_diff_target_state();
         self.reset_virtual_editor(text.as_str());
 
         if env_truthy("LOCALPASTE_NAV_PROBE_FOCUS_EDITOR") {

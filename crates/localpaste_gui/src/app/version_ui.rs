@@ -1,7 +1,6 @@
 //! Version-history and diff modal state/helpers for the editor panel.
 
-use super::ui::diff_modal::InlineDiffPreview;
-use super::{editor::EditorLineIndex, LocalPasteApp, SaveStatus, SEARCH_DEBOUNCE};
+use super::{LocalPasteApp, SaveStatus, SEARCH_DEBOUNCE};
 use crate::backend::{CoreCmd, CoreEvent, PasteSummary};
 use eframe::egui;
 use localpaste_core::models::paste::{Paste, RestoreDraft, VersionMeta, VersionSnapshot};
@@ -9,7 +8,8 @@ use std::time::Instant;
 
 mod cache;
 
-use cache::{ActiveSnapshotCacheKey, DiffPreviewCacheKey, HistoryPreviewCacheKey};
+pub(super) use cache::SnapshotSource;
+use cache::{DiffPreview, SnapshotPreview};
 
 const MAX_DIFF_CANDIDATES: usize = 40;
 const RESTORE_TRANSITION_BLOCKED_STATUS: &str =
@@ -31,26 +31,28 @@ pub(crate) struct VersionUiState {
     pub(super) history_restore_confirm_open: bool,
     pub(super) history_restore_confirm_target: Option<u64>,
     pub(super) history_restore_in_flight_paste_id: Option<String>,
-    active_snapshot_cache_key: Option<ActiveSnapshotCacheKey>,
-    pub(super) active_snapshot_cache_text: String,
-    pub(super) active_snapshot_preview_lines: EditorLineIndex,
-    history_preview_cache_key: Option<HistoryPreviewCacheKey>,
-    pub(super) history_preview_text: String,
-    pub(super) history_preview_lines: EditorLineIndex,
+    pub(super) active_snapshot: SnapshotPreview,
+    pub(super) history_preview: SnapshotPreview,
     pub(super) diff_modal_open: bool,
     pub(super) diff_query: String,
     /// One-shot query focus request, retained until the diff window is rendered.
     pub(super) diff_query_focus_requested: bool,
     pub(super) diff_target_id: Option<String>,
-    pub(super) diff_target_paste: Option<Paste>,
+    diff_target_paste: Option<Paste>,
     pub(super) diff_loading_target: bool,
-    diff_preview_cache_key: Option<DiffPreviewCacheKey>,
-    diff_preview_pending_request_id: Option<u64>,
     diff_preview_request_seq: u64,
-    pub(super) diff_preview: Option<InlineDiffPreview>,
+    pub(super) diff: DiffPreview,
 }
 
 impl VersionUiState {
+    /// Returns the loaded right-hand paste for Diff.
+    ///
+    /// # Returns
+    /// The loaded target, or `None` while unselected or loading.
+    pub(super) fn diff_target_paste(&self) -> Option<&Paste> {
+        self.diff_target_paste.as_ref()
+    }
+
     /// Clears any open restore-confirm dialog state and captured target version id.
     pub(super) fn clear_history_restore_confirm(&mut self) {
         self.history_restore_confirm_open = false;
@@ -60,7 +62,7 @@ impl VersionUiState {
     fn clear_history_snapshot_state(&mut self) {
         self.history_snapshot = None;
         self.history_loading_snapshot_id = None;
-        self.clear_history_preview_cache();
+        self.history_preview.clear();
     }
 
     fn begin_history_restore_for(&mut self, paste_id: String) {
@@ -94,7 +96,7 @@ impl VersionUiState {
         self.diff_target_id = None;
         self.diff_target_paste = None;
         self.diff_loading_target = false;
-        self.clear_diff_preview_cache();
+        self.diff = Default::default();
     }
 
     /// Clears diff-target selection state.
@@ -109,7 +111,7 @@ impl VersionUiState {
         self.diff_modal_open = false;
         self.clear_history_selection();
         self.clear_diff_selection();
-        self.clear_active_snapshot_cache();
+        self.active_snapshot.clear();
     }
 }
 
@@ -466,10 +468,9 @@ impl LocalPasteApp {
 
     /// Side-loads a paste for diff comparison without changing active selection.
     pub(super) fn request_diff_target(&mut self, id: String) {
+        self.version_ui.clear_diff_target_state();
         self.version_ui.diff_target_id = Some(id.clone());
-        self.version_ui.diff_target_paste = None;
         self.version_ui.diff_loading_target = true;
-        self.version_ui.clear_diff_preview_cache();
         if !self.dispatch_backend_cmd(CoreCmd::GetDiffTargetPaste { id }) {
             self.version_ui.clear_diff_target_state();
             self.notify("Diff load failed: backend unavailable.");
@@ -483,14 +484,6 @@ impl LocalPasteApp {
 
     fn is_active_diff_target_request(&self, paste_id: &str) -> bool {
         self.version_ui.diff_target_id.as_deref() == Some(paste_id)
-    }
-
-    fn maybe_capture_diff_target_from_loaded_paste(&mut self, paste: &Paste) {
-        if self.version_ui.diff_target_id.as_deref() == Some(paste.id.as_str()) {
-            self.version_ui.diff_target_paste = Some(paste.clone());
-            self.version_ui.diff_loading_target = false;
-            self.version_ui.clear_diff_preview_cache();
-        }
     }
 
     /// Returns filtered paste candidates for diff target picking.
@@ -527,8 +520,12 @@ impl LocalPasteApp {
     /// Applies version/diff backend events to detached modal state.
     pub(super) fn on_version_event(&mut self, event: &CoreEvent) {
         match event {
-            CoreEvent::DiffTargetLoaded { paste } => {
-                self.maybe_capture_diff_target_from_loaded_paste(paste);
+            CoreEvent::DiffTargetLoaded { paste }
+                if self.is_active_diff_target_request(&paste.id) =>
+            {
+                self.version_ui.diff_target_paste = Some(paste.clone());
+                self.version_ui.diff_loading_target = false;
+                self.version_ui.diff = Default::default();
             }
             CoreEvent::PasteSaved { paste }
                 if self.version_ui.history_modal_open

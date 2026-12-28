@@ -511,7 +511,7 @@ fn history_modal_headless_render_handles_long_inline_snapshot_band() {
     );
 
     assert!(harness.app.version_ui.history_modal_open);
-    assert_eq!(harness.app.version_ui.history_preview_text, long_snapshot);
+    assert_eq!(harness.app.version_ui.history_preview.text, long_snapshot);
     assert!(
         !output.shapes.is_empty(),
         "headless modal render should produce paint output for the long inline snapshot"

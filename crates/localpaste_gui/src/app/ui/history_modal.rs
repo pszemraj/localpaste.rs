@@ -4,6 +4,7 @@ use super::super::*;
 use super::{ModalWindowExt as _, ViewportFitExt as _};
 use crate::app::editor::EditorLineIndex;
 use crate::app::text_coords::prefix_by_chars;
+use crate::app::version_ui::SnapshotSource;
 use chrono::{DateTime, Local, TimeZone, Utc};
 use eframe::egui::{self, RichText};
 use localpaste_core::models::paste::VersionMeta;
@@ -240,11 +241,12 @@ impl LocalPasteApp {
         let close_confirm_on_escape =
             escape_pressed && self.version_ui.history_restore_confirm_open;
         let history_label_now = Utc::now();
-        if self.version_ui.history_selected_index == 0 {
-            let _recomputed_active_snapshot = self.sync_active_snapshot_cache();
+        let preview_source = if self.version_ui.history_selected_index == 0 {
+            SnapshotSource::WorkingCopy
         } else {
-            let _recomputed_history_preview = self.sync_history_preview_cache();
-        }
+            SnapshotSource::History
+        };
+        self.sync_snapshot_preview(preview_source);
 
         egui::Window::new("History")
             .id(egui::Id::new("History"))
@@ -389,19 +391,11 @@ impl LocalPasteApp {
                         }
                     }
 
-                    if self.version_ui.history_selected_index == 0 {
-                        render_history_preview(
-                            right,
-                            &mut self.version_ui.active_snapshot_cache_text,
-                            &self.version_ui.active_snapshot_preview_lines,
-                        );
-                    } else {
-                        render_history_preview(
-                            right,
-                            &mut self.version_ui.history_preview_text,
-                            &self.version_ui.history_preview_lines,
-                        );
-                    }
+                    let preview = match preview_source {
+                        SnapshotSource::WorkingCopy => &mut self.version_ui.active_snapshot,
+                        SnapshotSource::History => &mut self.version_ui.history_preview,
+                    };
+                    render_history_preview(right, &mut preview.text, &preview.lines);
                 });
             });
 
