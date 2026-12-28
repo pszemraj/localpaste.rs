@@ -554,6 +554,47 @@ fn history_rows_hover_neutral_and_keep_the_selection_fill() {
 }
 
 #[test]
+fn history_actions_use_the_visible_snapshot_when_an_arrow_arrives_on_release() {
+    for label in ["Restore this version", "Duplicate as New Paste"] {
+        let mut harness = make_app();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        open_history_with_versions(app);
+        let meta = &app.version_ui.history_versions[0];
+        app.version_ui.history_snapshot = Some(localpaste_core::models::paste::VersionSnapshot {
+            paste_id: "alpha".into(),
+            version_id_ms: meta.version_id_ms,
+            created_at: meta.created_at,
+            content_hash: meta.content_hash.clone(),
+            len: meta.len,
+            language: meta.language.clone(),
+            language_is_manual: meta.language_is_manual,
+            content: "version one".into(),
+        });
+        for _ in 0..3 {
+            run_discovery_frame_once(app, &ctx, vec![]);
+        }
+        let output = run_discovery_frame_once(app, &ctx, vec![]);
+        let pos = rendered_label_center(&output, label);
+        run_discovery_frame_once(app, &ctx, primary_pointer_events(pos, true));
+        let mut release = primary_pointer_events(pos, false);
+        release.push(key_event(egui::Key::ArrowDown, egui::Modifiers::NONE));
+        run_discovery_frame_once(app, &ctx, release);
+        if label == "Restore this version" {
+            assert_eq!(app.version_ui.history_restore_confirm_target, Some(1));
+        } else {
+            assert!(harness.cmd_rx.try_iter().any(|cmd| matches!(
+                cmd,
+                CoreCmd::DuplicatePasteVersion {
+                    version_id_ms: 1,
+                    ..
+                }
+            )));
+        }
+    }
+}
+
+#[test]
 fn history_snapshot_caption_shows_a_readable_save_time() {
     let mut harness = make_app();
     let ctx = egui::Context::default();

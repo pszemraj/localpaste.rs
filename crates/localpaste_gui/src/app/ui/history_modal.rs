@@ -405,17 +405,16 @@ impl LocalPasteApp {
                 });
             });
 
-        if let Some(index) = pending_selected_index {
+        // A click acts on the displayed snapshot, even if an arrow arrived this frame.
+        if pending_duplicate {
+            self.duplicate_selected_history_version();
+        } else if pending_open_restore_confirm {
+            self.open_history_restore_confirm();
+        } else if let Some(index) = pending_selected_index {
             self.set_history_selected_index(index);
         }
         if pending_refresh {
             self.request_versions_for_selected();
-        }
-        if pending_duplicate {
-            self.duplicate_selected_history_version();
-        }
-        if pending_open_restore_confirm {
-            self.open_history_restore_confirm();
         }
         if close_history_on_escape {
             keep_open = false;
