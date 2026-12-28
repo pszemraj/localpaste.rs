@@ -2472,7 +2472,7 @@ checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 
 [[package]]
 name = "localpaste_cli"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2484,7 +2484,7 @@ dependencies = [
 
 [[package]]
 name = "localpaste_core"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bincode",
  "blake3",
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "localpaste_gui"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bincode",
  "chrono",
@@ -2533,7 +2533,7 @@ dependencies = [
 
 [[package]]
 name = "localpaste_server"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "anyhow",
  "axum",
@@ -2552,7 +2552,7 @@ dependencies = [
 
 [[package]]
 name = "localpaste_tools"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "clap",
  "localpaste_core",
