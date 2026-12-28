@@ -8,7 +8,7 @@ import shutil
 import tarfile
 import unittest
 import uuid
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -126,79 +126,39 @@ class ReleaseGuiPrepareTests(unittest.TestCase):
                     "3.14.1.8722",
                 )
 
-    def test_prepare_accepts_prerelease_workspace_version(self) -> None:
-        with workspace_tempdir() as root:
-            target = "x86_64-unknown-linux-gnu"
-            packager_config = create_packager_fixture(root, "linux", target)
-
-            with working_directory(root):
+    def test_prepare_projects_prerelease_workspace_version_for_each_runner(self) -> None:
+        for runner, target, expected_version, executable in (
+            ("Linux", "x86_64-unknown-linux-gnu", "0.5.0-beta.1", "localpaste"),
+            ("Windows", "x86_64-pc-windows-msvc", "0.5.0", "localpaste.exe"),
+        ):
+            with self.subTest(runner=runner), workspace_tempdir() as root:
+                platform = runner.lower()
+                suffix = f"{platform}-x86_64"
+                config = create_packager_fixture(root, platform, target)
                 argv = [
-                    "release_gui_prepare.py",
-                    "--tag",
-                    "0.5.0-beta.1",
-                    "--target",
-                    target,
-                    "--asset-suffix",
-                    "linux-x86_64",
-                    "--packager-config",
-                    str(packager_config),
-                    "--runner-os",
-                    "Linux",
+                    "release_gui_prepare.py", "--tag", "0.5.0-beta.1", "--target", target,
+                    "--asset-suffix", suffix, "--packager-config", str(config), "--runner-os", runner,
                 ]
-                with mock.patch("sys.argv", argv):
+                with working_directory(root), mock.patch("sys.argv", argv), ExitStack() as mocks:
+                    if runner == "Windows":
+                        runtime_dir = root / "crt"
+                        runtime_dir.mkdir()
+                        for name in REQUIRED_DLLS:
+                            (runtime_dir / name).write_bytes(b"runtime fixture")
+                        mocks.enter_context(mock.patch.object(
+                            release_gui_prepare, "discover_wix_bin",
+                            return_value=(Path("C:/WiX/bin"), "3.14.1"),
+                        ))
+                        mocks.enter_context(mock.patch.object(
+                            release_gui_prepare, "discover_vc_runtime",
+                            return_value=sorted(runtime_dir.glob("*.dll")),
+                        ))
                     self.assertEqual(release_gui_prepare.main(), 0)
 
-            effective_config = packager_config.with_name("packager.effective.json")
-            self.assertTrue(effective_config.is_file())
-            self.assertEqual(
-                json.loads(effective_config.read_text(encoding="utf-8"))["version"],
-                "0.5.0-beta.1",
-            )
-            self.assertTrue((root / "dist" / "stage" / "linux-x86_64" / "localpaste").is_file())
-
-    def test_prepare_windows_uses_numeric_version_for_prerelease_workspace_version(self) -> None:
-        with workspace_tempdir() as root:
-            target = "x86_64-pc-windows-msvc"
-            packager_config = create_packager_fixture(root, "windows", target)
-            runtime_dir = root / "crt"
-            runtime_dir.mkdir()
-            for name in REQUIRED_DLLS:
-                (runtime_dir / name).write_bytes(b"runtime fixture")
-
-            with working_directory(root):
-                argv = [
-                    "release_gui_prepare.py",
-                    "--tag",
-                    "0.5.0-beta.1",
-                    "--target",
-                    target,
-                    "--asset-suffix",
-                    "windows-x86_64",
-                    "--packager-config",
-                    str(packager_config),
-                    "--runner-os",
-                    "Windows",
-                ]
-                with (
-                    mock.patch("sys.argv", argv),
-                    mock.patch.object(
-                        release_gui_prepare,
-                        "discover_wix_bin",
-                        return_value=(Path("C:/WiX/bin"), "3.14.1"),
-                    ),
-                    mock.patch.object(release_gui_prepare, "discover_vc_runtime", return_value=runtime_dir),
-                ):
-                    self.assertEqual(release_gui_prepare.main(), 0)
-
-            effective_config = packager_config.with_name("packager.effective.json")
-            self.assertTrue(effective_config.is_file())
-            self.assertEqual(
-                json.loads(effective_config.read_text(encoding="utf-8"))["version"],
-                "0.5.0",
-            )
-            self.assertTrue(
-                (root / "dist" / "stage" / "windows-x86_64" / "localpaste.exe").is_file()
-            )
+                effective = config.with_name("packager.effective.json")
+                self.assertTrue(effective.is_file())
+                self.assertEqual(json.loads(effective.read_text(encoding="utf-8"))["version"], expected_version)
+                self.assertTrue((root / "dist" / "stage" / suffix / executable).is_file())
 
 
 class ReleaseGuiCollectTests(unittest.TestCase):

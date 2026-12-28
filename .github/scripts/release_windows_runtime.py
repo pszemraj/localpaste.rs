@@ -46,14 +46,13 @@ def vc_redist_roots() -> Iterator[Path]:
                         key=lambda path: tuple(int(part) for part in path.name.split(".")), reverse=True)
 
 
-def discover_vc_runtime() -> Path:
-    """Find the x64 redistributable shipped with the runner's Visual Studio tools."""
+def discover_vc_runtime() -> list[Path]:
+    """Find the verified DLLs in the runner's x64 C++ redistributable."""
     for root in vc_redist_roots():
         for candidate in sorted(root.glob("x64/Microsoft.VC*.CRT")):
             try:
-                runtime_dlls(candidate)
+                return runtime_dlls(candidate)
             except ValueError:
                 continue
-            return candidate
     raise ValueError("failed to locate a complete x64 Microsoft C++ redistributable; "
                      "install the Visual Studio C++ tools or set VCToolsRedistDir")

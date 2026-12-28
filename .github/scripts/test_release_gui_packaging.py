@@ -35,7 +35,7 @@ class WindowsPackagingTests(unittest.TestCase):
             crt = create_crt(root / "active")
             with mock.patch.dict(os.environ, {"VCToolsRedistDir": str(root / "active")}), \
                     mock.patch.object(release_windows_runtime.subprocess, "run") as run:
-                self.assertEqual(release_windows_runtime.discover_vc_runtime(), crt)
+                self.assertEqual(release_windows_runtime.discover_vc_runtime(), sorted(crt.glob("*.dll")))
                 run.assert_not_called()
 
     def test_vswhere_discovery_selects_newest_complete_numeric_version(self):
@@ -51,7 +51,7 @@ class WindowsPackagingTests(unittest.TestCase):
             result = subprocess.CompletedProcess([], 0, stdout=str(root / "visual-studio") + "\n")
             with mock.patch.dict(os.environ, {"ProgramFiles(x86)": str(root / "program-files")}, clear=True), \
                     mock.patch.object(release_windows_runtime.subprocess, "run", return_value=result) as run:
-                self.assertEqual(release_windows_runtime.discover_vc_runtime(), expected)
+                self.assertEqual(release_windows_runtime.discover_vc_runtime(), sorted(expected.glob("*.dll")))
                 self.assertIn("Microsoft.VisualStudio.Component.VC.Tools.x86.x64", run.call_args.args[0])
 
     def test_discovery_rejects_incomplete_redist(self):

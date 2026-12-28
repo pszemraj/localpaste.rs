@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from release_versioning import VersionValidationError, fail, packaging_parser, parse_packaging_version
-from release_windows_runtime import discover_vc_runtime, runtime_dlls
+from release_windows_runtime import discover_vc_runtime
 
 
 def append_github_env(name: str, value: str) -> None:
@@ -280,8 +280,7 @@ def main() -> int:
     if runner_os == "Windows":
         stage_dir = Path("dist") / "stage" / args.asset_suffix
         try:
-            runtime_dir = discover_vc_runtime()
-            dlls = runtime_dlls(runtime_dir)
+            dlls = discover_vc_runtime()
         except ValueError as exc:
             fail(str(exc))
         resources = config.setdefault("resources", [])
@@ -290,7 +289,7 @@ def main() -> int:
             shutil.copy2(dll, staged)
             # A filename target installs beside localpaste.exe, not in a subdirectory.
             resources.append({"src": str(staged.resolve()), "target": dll.name})
-        print(f"staged Microsoft C++ runtime from {runtime_dir}")
+        print(f"staged Microsoft C++ runtime from {dlls[0].parent}")
 
     effective_config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     append_github_env("PACKAGER_CONFIG_PATH", str(effective_config.resolve()))
