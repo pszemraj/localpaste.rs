@@ -445,7 +445,7 @@ impl LocalPasteApp {
         };
         let draft =
             (self.save_status == SaveStatus::Dirty || self.metadata_dirty).then(|| RestoreDraft {
-                content: self.active_snapshot(),
+                content: self.draft_for_storage().to_string(),
                 language: self.edit_language.clone(),
                 language_is_manual: self.edit_language_is_manual,
                 name: self.metadata_dirty.then(|| self.edit_name.clone()),

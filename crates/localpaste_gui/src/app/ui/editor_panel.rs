@@ -38,7 +38,7 @@ impl LocalPasteApp {
                     self.set_status("Copied API paste link.");
                 }
                 if toolbar.duplicate {
-                    self.create_new_paste_with_content(self.active_snapshot());
+                    self.create_new_paste_with_content(self.draft_for_storage().to_string());
                     self.set_status("Duplicated paste into a new draft.");
                 }
                 if toolbar.export {

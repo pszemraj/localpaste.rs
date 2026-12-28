@@ -381,6 +381,28 @@ fn virtual_editor_autosave_dispatches_rope_snapshot_command() {
 }
 
 #[test]
+fn autosave_preserves_text_displaced_by_ime_preedit() {
+    let mut harness = make_app();
+    let app = &mut harness.app;
+    app.reset_virtual_editor("a日本b");
+    app.virtual_editor_state.set_cursor(1, 4);
+    app.virtual_editor_state.move_cursor(3, 4, true);
+    let result = app.apply_virtual_commands(
+        &egui::Context::default(),
+        &[VirtualInputCommand::ImePreedit("に".to_string())],
+    );
+    assert!(result.changed);
+    app.mark_dirty();
+    app.last_edit_at = Some(Instant::now() - app.autosave_delay);
+    app.maybe_autosave();
+    let CoreCmd::UpdatePasteVirtual { content, .. } = recv_cmd(&harness.cmd_rx) else {
+        panic!("expected autosave");
+    };
+    assert_eq!(content.to_string(), "a日本b");
+    assert_eq!(app.active_snapshot(), "aにb");
+}
+
+#[test]
 fn nav_probe_seed_blocks_content_save_dispatch() {
     let _lock = env_lock().lock().expect("env lock");
     let log_dir = TempDir::new().expect("nav probe temp dir");

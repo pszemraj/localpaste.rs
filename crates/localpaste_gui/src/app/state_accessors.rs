@@ -60,6 +60,20 @@ impl LocalPasteApp {
         self.virtual_editor_buffer.to_string()
     }
 
+    /// Snapshot for storage without changing any in-progress IME composition.
+    ///
+    /// # Returns
+    /// The working copy with provisional text replaced by the text it displaced.
+    pub(super) fn draft_for_storage(&self) -> ropey::Rope {
+        let mut draft = self.virtual_editor_buffer.rope().clone();
+        let ime = &self.virtual_editor_state.ime;
+        if let Some(range) = &ime.preedit_range {
+            draft.remove(range.clone());
+            draft.insert(range.start, &ime.original_text);
+        }
+        draft
+    }
+
     /// Returns the current selected list/search summary when available.
     ///
     /// # Returns

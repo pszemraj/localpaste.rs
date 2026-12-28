@@ -251,7 +251,7 @@ impl LocalPasteApp {
 
         let command = CoreCmd::UpdatePasteVirtual {
             id,
-            content: self.virtual_editor_buffer.rope().clone(),
+            content: self.draft_for_storage(),
         };
 
         self.send_update_paste_or_mark_failed(command, mode)
@@ -812,7 +812,7 @@ impl LocalPasteApp {
             return;
         };
 
-        let content = self.active_snapshot();
+        let content = self.draft_for_storage().to_string();
         let path_for_write = path.clone();
         let completion = ExportCompletion {
             paste_id,

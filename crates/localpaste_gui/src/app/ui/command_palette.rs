@@ -183,7 +183,7 @@ impl LocalPasteApp {
                     self.set_status("Load a paste before duplicating it.");
                     return;
                 }
-                self.create_new_paste_with_content(self.active_snapshot());
+                self.create_new_paste_with_content(self.draft_for_storage().to_string());
                 self.command_palette_open = false;
             }
             CommandPaletteAction::Copy => {
