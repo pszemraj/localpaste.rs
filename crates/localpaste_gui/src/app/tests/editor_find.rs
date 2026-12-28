@@ -1,6 +1,7 @@
 //! Current-paste find behavior and sidebar search handoff regressions.
 
 use super::*;
+use crate::app::editor_find::FindTarget;
 
 #[test]
 fn editor_find_selects_first_match_and_wraps_navigation() {
@@ -28,21 +29,21 @@ fn editor_find_selects_first_match_and_wraps_navigation() {
     );
     assert!(harness.app.virtual_cursor_reveal.is_some());
 
-    harness.app.editor_find_next();
+    harness.app.select_editor_find_match(FindTarget::Next);
     assert_eq!(harness.app.editor_find.active_match, Some(1));
     assert_eq!(
         harness.app.virtual_editor_state.selection_range(),
         Some(18..24)
     );
 
-    harness.app.editor_find_next();
+    harness.app.select_editor_find_match(FindTarget::Next);
     assert_eq!(harness.app.editor_find.active_match, Some(0));
     assert_eq!(
         harness.app.virtual_editor_state.selection_range(),
         Some(6..12)
     );
 
-    harness.app.editor_find_previous();
+    harness.app.select_editor_find_match(FindTarget::Previous);
     assert_eq!(harness.app.editor_find.active_match, Some(1));
 }
 
@@ -61,7 +62,7 @@ fn editor_find_rebuilds_after_buffer_revision_changes() {
         .replace_char_range(len..len, " needle")
         .expect("append text");
 
-    harness.app.editor_find_next();
+    harness.app.select_editor_find_match(FindTarget::Next);
     assert_eq!(harness.app.editor_find.matches, vec![0..6, 13..19]);
     assert_eq!(harness.app.editor_find.active_match, Some(1));
     assert_eq!(
@@ -78,7 +79,7 @@ fn editor_find_selects_first_match_after_switching_pastes() {
         harness.app.reset_virtual_editor("needle old needle");
         harness.app.open_editor_find();
         harness.app.set_editor_find_query("needle".into());
-        harness.app.editor_find_next();
+        harness.app.select_editor_find_match(FindTarget::Next);
         let paste = Paste::new("new needle then needle".into(), "Next paste".into());
         harness.app.select_loaded_paste(paste);
         let ctx = egui::Context::default();
@@ -88,7 +89,7 @@ fn editor_find_selects_first_match_after_switching_pastes() {
             harness.app.virtual_editor_state.selection_range(),
             Some(4..10)
         );
-        harness.app.editor_find_next();
+        harness.app.select_editor_find_match(FindTarget::Next);
         assert_eq!(
             harness.app.virtual_editor_state.selection_range(),
             Some(16..22)

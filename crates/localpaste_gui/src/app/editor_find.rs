@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Location to reveal in the current search results.
+pub(super) enum FindTarget {
+    Index(usize),
+    Next,
+    Previous,
+}
+
 impl LocalPasteApp {
     /// Opens the current-paste find bar and focuses its query input.
     pub(super) fn open_editor_find(&mut self) {
@@ -9,7 +16,7 @@ impl LocalPasteApp {
         self.editor_find.focus_requested = true;
         self.ensure_editor_find_matches_current();
         if let Some(active) = self.editor_find.active_match {
-            self.select_editor_find_match(active);
+            self.select_editor_find_match(FindTarget::Index(active));
         }
     }
 
@@ -50,7 +57,7 @@ impl LocalPasteApp {
         }
         self.editor_find.open = true;
         self.editor_find.focus_requested = false;
-        self.select_editor_find_match(0);
+        self.select_editor_find_match(FindTarget::Index(0));
     }
 
     /// Settle Find and the caret before replaying input for the loaded paste.
@@ -112,7 +119,7 @@ impl LocalPasteApp {
             last_buffer_epoch: Some(self.active_buffer_epoch),
             last_buffer_revision: Some(self.active_revision()),
         };
-        self.select_editor_find_match(0);
+        self.select_editor_find_match(FindTarget::Index(0));
         true
     }
 
@@ -124,39 +131,6 @@ impl LocalPasteApp {
     /// Toggles case sensitivity for current-paste find and rebuilds matches.
     pub(super) fn set_editor_find_case_sensitive(&mut self, case_sensitive: bool) {
         self.update_editor_find(EditorFindUpdate::CaseSensitive(case_sensitive));
-    }
-
-    /// Advances to the next current-paste find match, wrapping at the end.
-    ///
-    /// # Panics
-    /// Does not intentionally panic.
-    pub(super) fn editor_find_next(&mut self) {
-        self.ensure_editor_find_matches_current();
-        let count = self.editor_find.matches.len();
-        if count == 0 {
-            return;
-        }
-        let next = self
-            .editor_find
-            .active_match
-            .map(|active| (active + 1) % count)
-            .unwrap_or(0);
-        self.select_editor_find_match(next);
-    }
-
-    /// Moves to the previous current-paste find match, wrapping at the start.
-    pub(super) fn editor_find_previous(&mut self) {
-        self.ensure_editor_find_matches_current();
-        let count = self.editor_find.matches.len();
-        if count == 0 {
-            return;
-        }
-        let previous = self
-            .editor_find
-            .active_match
-            .map(|active| if active == 0 { count - 1 } else { active - 1 })
-            .unwrap_or(0);
-        self.select_editor_find_match(previous);
     }
 
     /// Renders the compact current-paste find row below the editor toolbar.
@@ -181,7 +155,7 @@ impl LocalPasteApp {
         let mut clear_focus_request = false;
 
         ui.scope(|ui| {
-            apply_editor_find_row_style(ui);
+            style::apply_compact_editor_row_spacing(ui, 26.0);
             ui.horizontal_wrapped(|ui| {
                 self.claim_discovery_focus(ui, find_id);
                 let response = ui.add(
@@ -243,10 +217,10 @@ impl LocalPasteApp {
             self.set_editor_find_case_sensitive(case_sensitive);
         }
         if previous_requested {
-            self.editor_find_previous();
+            self.select_editor_find_match(FindTarget::Previous);
         }
         if next_requested {
-            self.editor_find_next();
+            self.select_editor_find_match(FindTarget::Next);
         }
         if close_requested {
             self.close_editor_find();
@@ -342,11 +316,27 @@ impl LocalPasteApp {
             });
         self.editor_find.active_match = Some(active);
         if select_match {
-            self.select_editor_find_match(active);
+            self.select_editor_find_match(FindTarget::Index(active));
         }
     }
 
-    fn select_editor_find_match(&mut self, index: usize) {
+    /// Selects a match by index or moves to an adjacent result with wraparound.
+    pub(super) fn select_editor_find_match(&mut self, target: FindTarget) {
+        let index = match target {
+            FindTarget::Index(index) => index,
+            FindTarget::Next | FindTarget::Previous => {
+                self.ensure_editor_find_matches_current();
+                let count = self.editor_find.matches.len();
+                match self.editor_find.active_match {
+                    None => 0,
+                    Some(active) if matches!(target, FindTarget::Previous) => active
+                        .checked_sub(1)
+                        .unwrap_or_else(|| count.saturating_sub(1)),
+                    Some(active) if active + 1 < count => active + 1,
+                    Some(_) => 0,
+                }
+            }
+        };
         let Some(range) = self.editor_find.matches.get(index).cloned() else {
             return;
         };
@@ -388,14 +378,6 @@ fn editor_find_button(label: impl Into<egui::WidgetText>) -> egui::Button<'stati
     egui::Button::new(label)
         .small()
         .sense(non_focusable_click_sense())
-}
-
-fn apply_editor_find_row_style(ui: &mut egui::Ui) {
-    let mut compact_style = (**ui.style()).clone();
-    compact_style.spacing.button_padding = egui::vec2(8.0, 4.0);
-    compact_style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    compact_style.spacing.interact_size.y = 26.0;
-    ui.set_style(compact_style);
 }
 
 #[cfg(test)]

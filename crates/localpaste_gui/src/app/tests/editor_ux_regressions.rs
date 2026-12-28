@@ -1,6 +1,7 @@
 //! Rendered geometry, focus ownership, and block-edit regressions.
 
 use super::*;
+use crate::app::editor_find::FindTarget;
 
 #[test]
 fn review_regression_line_break_deletion_joins_lines_atomically() {
@@ -464,7 +465,7 @@ fn long_wrapped_document_reveals_jumps_eof_edits_and_distant_find_without_focus(
     harness.app.open_editor_find();
     harness.app.set_editor_find_query("NEEDLE".into());
     for _ in 0..4 {
-        harness.app.editor_find_next();
+        harness.app.select_editor_find_match(FindTarget::Next);
         render_editor_frames(&mut harness.app, &ctx, 950.0);
         assert_caret_visible(&harness.app);
         if harness.app.editor_find.active_match != Some(0) {

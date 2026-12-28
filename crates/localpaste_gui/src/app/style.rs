@@ -242,3 +242,15 @@ impl LocalPasteApp {
         self.style_applied = true;
     }
 }
+
+/// Applies the spacing shared by the toolbar and Find.
+///
+/// # Arguments
+/// - `ui`: Row to configure.
+/// - `height`: Control height in points.
+pub(super) fn apply_compact_editor_row_spacing(ui: &mut egui::Ui, height: f32) {
+    let spacing = &mut ui.style_mut().spacing;
+    spacing.button_padding = egui::vec2(8.0, 4.0);
+    spacing.item_spacing = egui::vec2(8.0, 6.0);
+    spacing.interact_size.y = height;
+}
