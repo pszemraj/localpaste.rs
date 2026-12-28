@@ -476,6 +476,7 @@ fn shell_command_sequences_override_leading_setup_comments() {
         "source code is at https://example.com\ncargo check\n",
         "cd albums are on the shelf/desk\ncargo check\n",
         "for item in a b; do\n  if true; then\n    echo \"$item\"\ndone",
+        "for item in a b; do\n  if true; then # ignored; fi\n    echo \"$item\"\ndone",
     ] {
         assert!(!looks_like_shell_command_sequence(content), "{content}");
     }

@@ -66,6 +66,7 @@ pub(super) fn shell_control_lines(
 
 /// Split a control line at each `;` outside quotes and parentheses, so an
 /// arithmetic header `for ((i = 0; i < 3; i++))` and `echo "a; b"` stay whole.
+/// Ignore comments before splitting so a commented-out closer cannot end a block.
 fn statements(line: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0i32;
@@ -78,6 +79,13 @@ fn statements(line: &str) -> Vec<&str> {
             (None, '\'' | '"') => quote = Some(ch),
             (None, '(') => depth += 1,
             (None, ')') => depth -= 1,
+            (None, '#')
+                if depth == 0
+                    && (index == start || line[..index].ends_with(char::is_whitespace)) =>
+            {
+                out.push(line[start..index].trim());
+                return out;
+            }
             (None, ';') if depth <= 0 => {
                 out.push(line[start..index].trim());
                 start = index + 1;

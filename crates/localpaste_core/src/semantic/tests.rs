@@ -532,6 +532,10 @@ fn explicit_documents_override_code_and_log_signals() {
         ("```json\n{\"name\":\"Ada\"}\n```", PasteKind::Config),
         ("\n  ~~~sh\necho hello world\n  ~~~~\n", PasteKind::Code),
         ("```\necho hello world\n```", PasteKind::Code),
+        (
+            "```\nfor item in alpha beta; do\n  if test -n \"$item\"; then # only run when the name is present\n    process_widget \"$item\"\n  fi # only process the nonempty values\ndone\n```",
+            PasteKind::Code,
+        ),
         ("```text\nINFO Starting the server\n```", PasteKind::Log),
         (
             "```text\nA short prose note to keep.\n```",
