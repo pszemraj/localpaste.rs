@@ -155,7 +155,7 @@ pub(crate) fn should_record_version(
         .created_at
         .signed_duration_since(latest.created_at)
         .num_seconds();
-    elapsed_secs >= min_interval_secs as i64
+    u64::try_from(elapsed_secs).is_ok_and(|elapsed| elapsed >= min_interval_secs)
 }
 
 #[derive(Debug, Clone, Deserialize)]

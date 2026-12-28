@@ -96,7 +96,7 @@ fn lowered_retention_limit_prunes_existing_history_on_next_write_without_new_sna
         paste_id
     };
 
-    let _interval_guard = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "3600");
+    let _interval_guard = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", &u64::MAX.to_string());
     let _limit_guard = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "2");
     let db = with_db_init_test_lock(|| Database::new(db_path_str).expect("reopen db"));
     update_existing_paste(
