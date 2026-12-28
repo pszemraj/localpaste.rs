@@ -4,6 +4,7 @@ use super::deprecation::maybe_with_folder_deprecation_headers;
 use super::normalize::normalize_optional_for_update;
 use crate::{error::HttpError, models::paste::*, naming, AppError, AppState};
 use axum::{
+    body::Bytes,
     extract::{Path, Query, State},
     http::HeaderValue,
     response::Response,
@@ -422,21 +423,26 @@ pub async fn reset_hard_paste_version(
 /// - `state`: Application state.
 /// - `id`: Source paste identifier.
 /// - `version_id_ms`: Source version id.
-/// - `req`: Optional naming override for the duplicate.
+/// - `body`: Empty or a JSON object with an optional naming override.
 ///
 /// # Returns
 /// Newly created paste as JSON.
 ///
 /// # Errors
-/// Returns an error if paste/version does not exist or creation fails.
+/// Returns an error for an invalid body, a missing paste or version, or a failed write.
 pub async fn duplicate_paste_version(
     State(state): State<AppState>,
     Path((id, version_id_ms)): Path<(String, u64)>,
-    payload: Option<Json<DuplicateVersionRequest>>,
+    body: Bytes,
 ) -> Result<Json<Paste>, HttpError> {
-    let req = payload
-        .map(|Json(req)| req)
-        .unwrap_or(DuplicateVersionRequest { name: None });
+    // Option<Json<_>> also treats a rejected payload as an absent body.
+    let name = if body.is_empty() {
+        None
+    } else {
+        serde_json::from_slice::<DuplicateVersionRequest>(&body)
+            .map_err(|err| AppError::BadRequest(format!("Invalid duplicate request: {err}")))?
+            .name
+    };
     let paste = state
         .db
         .pastes
@@ -444,7 +450,7 @@ pub async fn duplicate_paste_version(
             id.as_str(),
             version_id_ms,
             state.config.max_paste_size,
-            req.name,
+            name,
         )?
         .ok_or(AppError::NotFound)?;
     state.notify_api_mutation();

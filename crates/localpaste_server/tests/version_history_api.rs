@@ -44,12 +44,16 @@ async fn test_duplicate_version_accepts_empty_body_and_uses_generated_name() {
     let versions: Vec<serde_json::Value> = list_versions_response.json();
     let version_id = versions[0]["version_id_ms"].as_u64().unwrap();
 
-    let duplicate_response = server
-        .post(&format!(
-            "/api/paste/{}/versions/{}/duplicate",
-            paste_id, version_id
-        ))
+    let duplicate_path = format!("/api/paste/{paste_id}/versions/{version_id}/duplicate");
+    let invalid = server
+        .post(&duplicate_path)
+        .json(&json!({"name": 123}))
         .await;
+    assert_eq!(invalid.status_code(), StatusCode::BAD_REQUEST);
+    let rows: Vec<serde_json::Value> = server.get("/api/pastes").await.json();
+    assert_eq!(rows.len(), 1, "invalid input must not create a duplicate");
+
+    let duplicate_response = server.post(&duplicate_path).await;
     assert_eq!(duplicate_response.status_code(), StatusCode::OK);
     let duplicated: serde_json::Value = duplicate_response.json();
     assert_eq!(duplicated["content"], "v1");
