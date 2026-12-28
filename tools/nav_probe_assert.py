@@ -379,7 +379,7 @@ def validate_manifest(manifest: Any) -> list[str]:
     if manifest.get("assert_enabled") is not True:
         failures.append("manifest.assert_enabled must be true")
     shutdown_mode = manifest.get("shutdown_mode")
-    if shutdown_mode is not None and shutdown_mode not in {"Kill", "CloseMainWindow"}:
+    if shutdown_mode is not None and shutdown_mode not in ("Kill", "CloseMainWindow"):
         failures.append("manifest.shutdown_mode must be 'Kill' or 'CloseMainWindow'")
     key_delay_ms = manifest.get("key_delay_ms")
     if key_delay_ms is not None and (not isinstance(key_delay_ms, int) or key_delay_ms < 0):
@@ -435,7 +435,7 @@ def validate_manifest(manifest: Any) -> list[str]:
     completed_runs = manifest.get("completed_runs")
     if not isinstance(completed_runs, list):
         failures.append("manifest.completed_runs must be a list")
-    else:
+    elif not failures:
         expected = {
             (
                 run.get("scenario_id"),
@@ -453,6 +453,9 @@ def validate_manifest(manifest: Any) -> list[str]:
             )
             for run in completed_runs
             if isinstance(run, dict)
+            and isinstance(run.get("scenario_id"), str)
+            and isinstance(run.get("log_scenario_id"), str)
+            and isinstance(run.get("repeat_index"), int)
         }
         if len(completed_runs) != len(runs) or actual != expected:
             failures.append("manifest.completed_runs must exactly match manifest.runs")
@@ -939,6 +942,13 @@ def main() -> int:
         help="Validate Windows send_keys against a nav_probe_run_windows.ps1 Send-NavChord switch",
     )
     args = parser.parse_args()
+    if args.require_full_windows_ctrl or args.min_repeat_count is not None:
+        if args.manifest is None or args.check_spec or args.self_test:
+            parser.error("Windows proof requirements need a --manifest assertion run")
+        if args.platform not in (None, "windows"):
+            parser.error("Windows proof requirements cannot override the platform to another OS")
+    if args.require_full_windows_ctrl and args.scenario:
+        parser.error("--require-full-windows-ctrl cannot be combined with --scenario")
     try:
         scenario_aliases = parse_scenario_aliases(args.scenario_alias)
     except ValueError as error:
@@ -976,7 +986,7 @@ def main() -> int:
         if manifest is None:
             return 1
         manifest_failures = validate_manifest(manifest)
-        if not isinstance(manifest, dict):
+        if manifest_failures:
             print("navigation probe manifest validation failed:", file=sys.stderr)
             for failure in manifest_failures:
                 print(f"- {failure}", file=sys.stderr)
@@ -1007,9 +1017,10 @@ def main() -> int:
         return 1
     failures = validate_spec(spec, args.windows_runner)
     failures.extend(validate_scenario_aliases(spec, scenario_aliases))
-    failures.extend(manifest_failures)
     if manifest is not None:
-        failures.extend(validate_manifest_selection(manifest, spec))
+        # A full proof must cover each repeat even for manifests predating -Only.
+        selection = {"only": [], **manifest} if args.require_full_windows_ctrl else manifest
+        failures.extend(validate_manifest_selection(selection, spec))
         failures.extend(
             validate_manifest_requirements(
                 manifest,
