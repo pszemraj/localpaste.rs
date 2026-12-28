@@ -66,6 +66,7 @@ fn save_metadata_now_mode_matrix_emits_expected_language_and_tags() {
 
     for case in cases {
         let mut harness = make_app();
+        harness.app.selected_paste.as_mut().unwrap().tags = vec!["previous".into()];
         harness.app.metadata_dirty = true;
         harness.app.edit_name = case.name.to_string();
         harness.app.edit_language = case.language.map(str::to_string);

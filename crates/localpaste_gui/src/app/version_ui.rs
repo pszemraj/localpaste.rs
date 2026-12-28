@@ -445,9 +445,7 @@ impl LocalPasteApp {
                 language: self.edit_language.clone(),
                 language_is_manual: self.edit_language_is_manual,
                 name: self.metadata_dirty.then(|| self.edit_name.clone()),
-                tags: self
-                    .metadata_dirty
-                    .then(|| super::util::parse_tags_csv(&self.edit_tags)),
+                tags: self.edited_tags(),
             });
         if !self.dispatch_backend_cmd(CoreCmd::RestoreVersion {
             id: id.clone(),

@@ -54,6 +54,32 @@ fn restore_submits_one_command_and_keeps_draft_on_failure() {
 }
 
 #[test]
+fn renaming_does_not_reparse_unchanged_api_tags_on_save_or_restore() {
+    for restore in [false, true] {
+        let mut harness = make_app();
+        let app = &mut harness.app;
+        let mut paste = app.selected_paste.clone().unwrap();
+        paste.tags = vec!["New York, NY".into(), "Review".into(), "review".into()];
+        app.select_loaded_paste(paste);
+        app.edit_name = "New title".into();
+        app.refresh_metadata_dirty();
+        if restore {
+            app.version_ui.history_restore_confirm_target = Some(42);
+            app.restore_selected_history_version();
+        } else {
+            app.save_metadata_now();
+        }
+        match recv_cmd(&harness.cmd_rx) {
+            CoreCmd::RestoreVersion {
+                draft: Some(draft), ..
+            } => assert!(draft.tags.is_none()),
+            CoreCmd::UpdatePasteMeta { tags, .. } => assert!(tags.is_none()),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn history_pauses_only_automatic_saves() {
     for explicit in [false, true] {
         let mut harness = make_app();

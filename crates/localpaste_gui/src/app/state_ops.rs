@@ -743,7 +743,7 @@ impl LocalPasteApp {
         } else {
             (None, None)
         };
-        let tags = Some(parse_tags_csv(self.edit_tags.as_str()));
+        let tags = self.edited_tags();
         self.metadata_save_request = None;
         if !self.dispatch_backend_cmd(CoreCmd::UpdatePasteMeta {
             id,
@@ -795,6 +795,18 @@ impl LocalPasteApp {
             let _ = tx.send(completion);
         });
         self.set_status("Export started...");
+    }
+
+    /// Only parse tags the user edited. API tags can contain commas or differ by case.
+    ///
+    /// # Returns
+    /// Replacement tags, including an empty list for an explicit clear.
+    pub(super) fn edited_tags(&self) -> Option<Vec<String>> {
+        let changed = self
+            .selected_paste
+            .as_ref()
+            .is_none_or(|paste| self.edit_tags != paste.tags.join(", "));
+        changed.then(|| parse_tags_csv(&self.edit_tags))
     }
 
     fn metadata_draft_snapshot(&self) -> MetadataDraftSnapshot {
