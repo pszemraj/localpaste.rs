@@ -14,6 +14,8 @@ use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
 use localpaste_core::{
     config::env_flag_enabled,
     db::{TransactionOps, UndoTokenSelection},
+    models::paste::UpdatePasteRequest,
+    validation::paste_content_size_error,
     Database,
 };
 use localpaste_server::{LockOwnerId, PasteLockManager};
@@ -317,7 +319,24 @@ fn dispatch_command(state: &mut WorkerState, search: &SearchWorker, cmd: CoreCmd
             true
         }
         CoreCmd::UpdatePasteVirtual { id, content } => {
-            paste::handle_update_paste_virtual(state, id, content);
+            if let Some(message) =
+                paste_content_size_error(content.len_bytes(), state.max_paste_size)
+            {
+                send_error(&state.evt_tx, CoreErrorSource::SaveContent, message);
+                return true;
+            }
+            paste::handle_update_paste(
+                state,
+                id,
+                UpdatePasteRequest {
+                    content: Some(content.to_string()),
+                    name: None,
+                    language: None,
+                    language_is_manual: None,
+                    folder_id: None,
+                    tags: None,
+                },
+            );
             true
         }
         CoreCmd::UpdatePasteMeta {
@@ -328,14 +347,17 @@ fn dispatch_command(state: &mut WorkerState, search: &SearchWorker, cmd: CoreCmd
             folder_id,
             tags,
         } => {
-            paste::handle_update_paste_meta(
+            paste::handle_update_paste(
                 state,
                 id,
-                name,
-                language,
-                language_is_manual,
-                folder_id,
-                tags,
+                UpdatePasteRequest {
+                    content: None,
+                    name,
+                    language,
+                    language_is_manual,
+                    folder_id,
+                    tags,
+                },
             );
             true
         }

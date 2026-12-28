@@ -160,6 +160,55 @@ pub fn acquire_folder_scoped_mutation_guards<'db, 'locks>(
     Ok((folder_guard, mutation_guard))
 }
 
+/// Apply a paste patch under the required edit and folder locks.
+///
+/// A supplied folder field moves the paste. Whitespace clears the assignment.
+///
+/// # Arguments
+/// - `db`: Database containing the paste.
+/// - `locks`: Shared edit lock manager.
+/// - `paste_id`: Paste to update.
+/// - `update`: Requested changes to its content or metadata.
+/// - `owner_id`: GUI owner allowed to retain its edit lock, if any.
+///
+/// # Returns
+/// The updated paste, or `None` when the paste does not exist.
+///
+/// # Errors
+/// Returns an error on lock conflict, invalid folder assignment, or storage failure.
+pub fn update_paste_guarded(
+    db: &crate::Database,
+    locks: &PasteLockManager,
+    paste_id: &str,
+    mut update: crate::models::paste::UpdatePasteRequest,
+    owner_id: Option<&LockOwnerId>,
+) -> Result<Option<crate::models::paste::Paste>, AppError> {
+    const LOCKED: &str = "Paste is currently open for editing.";
+    if let Some(folder) = update.folder_id.take() {
+        let folder = folder.trim();
+        let destination = (!folder.is_empty()).then_some(folder);
+        let (folder_guard, _mutation_guard) =
+            acquire_folder_scoped_mutation_guards(db, locks, paste_id, LOCKED, owner_id)?;
+        crate::db::TransactionOps::move_paste_between_folders_locked(
+            db,
+            &folder_guard,
+            paste_id,
+            destination,
+            update,
+        )
+        .map_err(|err| {
+            localpaste_core::folder_ops::map_missing_folder_for_optional_request(
+                err,
+                destination,
+                "Folder",
+            )
+        })
+    } else {
+        let _mutation_guard = acquire_paste_mutation_guard(locks, paste_id, LOCKED, owner_id)?;
+        db.pastes.update(paste_id, update)
+    }
+}
+
 #[derive(Default)]
 struct LockState {
     holders_by_paste: HashMap<String, HashSet<LockOwnerId>>,

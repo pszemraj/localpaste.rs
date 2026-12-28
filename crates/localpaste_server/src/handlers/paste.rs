@@ -1,7 +1,6 @@
 //! Paste HTTP handlers.
 
 use super::deprecation::maybe_with_folder_deprecation_headers;
-use super::normalize::normalize_optional_for_update;
 use crate::{error::HttpError, models::paste::*, naming, AppError, AppState};
 use axum::{
     body::Bytes,
@@ -12,7 +11,7 @@ use axum::{
 };
 use localpaste_core::detection::auto_detect_language;
 use localpaste_core::diff::{DiffRequest, DiffResponse, EqualResponse};
-use localpaste_core::folder_ops::map_missing_folder_for_optional_request;
+use localpaste_core::folder_ops::map_missing_folder_for_request;
 use localpaste_core::text::normalize_optional_nonempty;
 use localpaste_core::validation::ensure_paste_content_size;
 
@@ -158,16 +157,12 @@ pub async fn create_paste(
         tags,
         name,
     } = req;
-    let normalized_folder_id = normalize_optional_nonempty(folder_id);
-
     ensure_paste_content_size(&content, state.config.max_paste_size)?;
 
     let name = name.unwrap_or_else(naming::generate_name);
     let mut paste = build_paste_for_create(content, name, language, language_is_manual);
 
-    if let Some(ref folder_id) = normalized_folder_id {
-        paste.folder_id = Some(folder_id.clone());
-    }
+    paste.folder_id = normalize_optional_nonempty(folder_id);
 
     if let Some(tags) = tags {
         paste.tags = tags;
@@ -175,9 +170,8 @@ pub async fn create_paste(
 
     // Use transaction-like operation for atomic folder count update
     if let Some(ref folder_id) = paste.folder_id {
-        crate::db::TransactionOps::create_paste_with_folder(&state.db, &paste, folder_id).map_err(
-            |err| map_missing_folder_for_optional_request(err, Some(folder_id.as_str()), "Folder"),
-        )?;
+        crate::db::TransactionOps::create_paste_with_folder(&state.db, &paste, folder_id)
+            .map_err(|err| map_missing_folder_for_request(err, folder_id, "Folder"))?;
     } else {
         state.db.pastes.create(&paste)?;
     }
@@ -445,52 +439,16 @@ pub async fn equal_pastes(
 pub async fn update_paste(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(mut req): Json<UpdatePasteRequest>,
+    Json(req): Json<UpdatePasteRequest>,
 ) -> Result<Response, HttpError> {
     let folder_field_used = req.folder_id.is_some();
-    req.folder_id = normalize_optional_for_update(req.folder_id);
 
     if let Some(ref content) = req.content {
         ensure_paste_content_size(content, state.config.max_paste_size)?;
     }
 
-    let updated = if req.folder_id.is_some() {
-        let (folder_guard, _mutation_guard) = crate::locks::acquire_folder_scoped_mutation_guards(
-            state.db.as_ref(),
-            state.locks.as_ref(),
-            &id,
-            "Paste is currently open for editing.",
-            None,
-        )?;
-        let new_folder_id =
-            req.folder_id
-                .clone()
-                .and_then(|f| if f.is_empty() { None } else { Some(f) });
-
-        crate::db::TransactionOps::move_paste_between_folders_locked(
-            &state.db,
-            &folder_guard,
-            &id,
-            new_folder_id.as_deref(),
-            req,
-        )
-        .map_err(|err| {
-            map_missing_folder_for_optional_request(err, new_folder_id.as_deref(), "Folder")
-        })?
-        .ok_or(AppError::NotFound)?
-    } else {
-        let _mutation_guard = crate::locks::acquire_paste_mutation_guard(
-            state.locks.as_ref(),
-            &id,
-            "Paste is currently open for editing.",
-            None,
-        )?;
-        state
-            .db
-            .pastes
-            .update(&id, req)?
-            .ok_or(AppError::NotFound)?
-    };
+    let updated = crate::locks::update_paste_guarded(&state.db, &state.locks, &id, req, None)?
+        .ok_or(AppError::NotFound)?;
 
     state.notify_api_mutation();
     Ok(maybe_with_folder_deprecation_headers(

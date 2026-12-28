@@ -7,12 +7,10 @@ use localpaste_core::{
     db::TransactionOps,
     diff::DiffResponse,
     error::AppError,
-    folder_ops::map_missing_folder_for_optional_request,
     models::paste::{self, UpdatePasteRequest},
     naming,
     validation::paste_content_size_error,
 };
-use ropey::Rope;
 use tracing::{error, warn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,186 +142,39 @@ pub(super) fn handle_create_paste(state: &mut WorkerState, request_id: u64, cont
     }
 }
 
-/// Saves updated paste content from the virtual-editor rope buffer.
+/// Apply a content or metadata command and acknowledge its save channel.
 ///
 /// # Arguments
-/// - `state`: Worker state containing db, locks, and event channel handles.
-/// - `id`: Target paste id.
-/// - `content`: Replacement content stored as a rope buffer.
-pub(super) fn handle_update_paste_virtual(state: &mut WorkerState, id: String, content: Rope) {
-    if let Some(message) = paste_content_size_error(content.len_bytes(), state.max_paste_size) {
-        send_error(&state.evt_tx, CoreErrorSource::SaveContent, message);
-        return;
-    }
-    let update = UpdatePasteRequest {
-        content: Some(content.to_string()),
-        name: None,
-        language: None,
-        language_is_manual: None,
-        folder_id: None,
-        tags: None,
-    };
-    let _mutation_guard = match localpaste_server::locks::acquire_paste_mutation_guard(
-        state.locks.as_ref(),
-        id.as_str(),
-        "Paste is currently open for editing.",
+/// - `state`: Worker handling the save.
+/// - `id`: Paste to update.
+/// - `update`: Content from the virtual editor or a metadata-only patch.
+pub(super) fn handle_update_paste(state: &mut WorkerState, id: String, update: UpdatePasteRequest) {
+    let saves_content = update.content.is_some();
+    let result = localpaste_server::locks::update_paste_guarded(
+        &state.db,
+        &state.locks,
+        &id,
+        update,
         Some(&state.lock_owner_id),
-    ) {
-        Ok(guard) => guard,
-        Err(err) => {
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveContent,
-                format!("Update failed: {}", err),
-            );
-            return;
-        }
-    };
-    let update_result = state.db.pastes.update(&id, update);
-    match update_result {
-        Ok(Some(paste)) => {
-            state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteSaved { paste });
-        }
-        Ok(None) => {
-            state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
-        }
-        Err(err) => {
-            error!("backend virtual update failed: {}", err);
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveContent,
-                format!("Update failed: {}", err),
-            );
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-/// Updates mutable paste metadata fields and emits meta save/missing/error events.
-///
-/// # Arguments
-/// - `state`: Worker state containing db, locks, and event channel handles.
-/// - `id`: Target paste id.
-/// - `name`: Optional replacement name.
-/// - `language`: Optional replacement language.
-/// - `language_is_manual`: Optional manual-language intent override.
-/// - `folder_id`: Optional replacement folder id (`Some("")` clears folder).
-/// - `tags`: Optional replacement tag set.
-pub(super) fn handle_update_paste_meta(
-    state: &mut WorkerState,
-    id: String,
-    name: Option<String>,
-    language: Option<String>,
-    language_is_manual: Option<bool>,
-    folder_id: Option<String>,
-    tags: Option<Vec<String>>,
-) {
-    let _existing = match state.db.pastes.get(&id) {
-        Ok(Some(paste)) => paste,
-        Ok(None) => {
-            let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
-            return;
-        }
-        Err(err) => {
-            error!("backend metadata load failed: {}", err);
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveMetadata,
-                format!("Metadata update failed: {}", err),
-            );
-            return;
-        }
-    };
-
-    let normalized_folder_id = folder_id.map(|fid| {
-        let trimmed = fid.trim().to_string();
-        if trimmed.is_empty() {
-            String::new()
-        } else {
-            trimmed
-        }
-    });
-
-    let update = UpdatePasteRequest {
-        content: None,
-        name,
-        language,
-        language_is_manual,
-        folder_id: normalized_folder_id.clone(),
-        tags,
-    };
-
-    let result = if normalized_folder_id.is_some() {
-        let (folder_guard, _mutation_guard) =
-            match localpaste_server::locks::acquire_folder_scoped_mutation_guards(
-                &state.db,
-                state.locks.as_ref(),
-                id.as_str(),
-                "Paste is currently open for editing.",
-                Some(&state.lock_owner_id),
-            ) {
-                Ok(guards) => guards,
-                Err(err) => {
-                    send_error(
-                        &state.evt_tx,
-                        CoreErrorSource::SaveMetadata,
-                        format!("Metadata update failed: {}", err),
-                    );
-                    return;
-                }
-            };
-        let new_folder_id =
-            normalized_folder_id
-                .clone()
-                .and_then(|f| if f.is_empty() { None } else { Some(f) });
-        TransactionOps::move_paste_between_folders_locked(
-            &state.db,
-            &folder_guard,
-            &id,
-            new_folder_id.as_deref(),
-            update,
-        )
-        .map_err(|err| {
-            map_missing_folder_for_optional_request(err, new_folder_id.as_deref(), "Folder")
-        })
-    } else {
-        let _mutation_guard = match localpaste_server::locks::acquire_paste_mutation_guard(
-            state.locks.as_ref(),
-            id.as_str(),
-            "Paste is currently open for editing.",
-            Some(&state.lock_owner_id),
-        ) {
-            Ok(guard) => guard,
-            Err(err) => {
-                send_error(
-                    &state.evt_tx,
-                    CoreErrorSource::SaveMetadata,
-                    format!("Metadata update failed: {}", err),
-                );
-                return;
-            }
-        };
-        state.db.pastes.update(&id, update)
-    };
-
+    );
     match result {
-        Ok(Some(paste)) => {
+        Ok(saved) => {
             state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteMetaSaved { paste });
-        }
-        Ok(None) => {
-            state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
+            let event = match saved {
+                Some(paste) if saves_content => CoreEvent::PasteSaved { paste },
+                Some(paste) => CoreEvent::PasteMetaSaved { paste },
+                None => CoreEvent::PasteMissing { id },
+            };
+            let _ = state.evt_tx.send(event);
         }
         Err(err) => {
-            error!("backend metadata update failed: {}", err);
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveMetadata,
-                format!("Metadata update failed: {}", err),
-            );
+            let (source, label) = if saves_content {
+                (CoreErrorSource::SaveContent, "Update")
+            } else {
+                (CoreErrorSource::SaveMetadata, "Metadata update")
+            };
+            error!("backend {label} failed: {err}");
+            send_error(&state.evt_tx, source, format!("{label} failed: {err}"));
         }
     }
 }
