@@ -386,6 +386,56 @@ fn new_and_explicit_clipboard_create_keep_the_following_edits_in_order() {
 }
 
 #[test]
+fn new_editor_replays_edits_before_a_click_or_search_shortcut() {
+    for search in [true, false] {
+        let (mut harness, _events) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        let mut events = vec![
+            command_key_event(egui::Key::N),
+            egui::Event::Text("hello".into()),
+        ];
+        if search {
+            events.extend([
+                command_key_event(egui::Key::S),
+                command_key_event(egui::Key::F),
+                egui::Event::Text("query".into()),
+            ]);
+        } else {
+            for pressed in [true, false] {
+                events.push(egui::Event::PointerButton {
+                    pos: egui::pos2(850.0, 400.0),
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            events.push(command_key_event(egui::Key::S));
+        }
+        run_discovery_frame_once(app, &ctx, events);
+        let CoreCmd::CreatePaste {
+            request_id,
+            content,
+        } = recv_cmd(&harness.cmd_rx)
+        else {
+            panic!("expected a new paste");
+        };
+        run_frames(2, || run_discovery_frame_once(app, &ctx, vec![]));
+        let paste = Paste::new(content, "new".into());
+        let created_id = paste.id.clone();
+        finish_creation(app, &harness.cmd_rx, paste, Some(request_id));
+        run_frames(3, || run_discovery_frame_once(app, &ctx, vec![]));
+        assert_eq!(app.active_snapshot(), "hello");
+        assert!(
+            matches!(recv_cmd(&harness.cmd_rx), CoreCmd::UpdatePasteVirtual { id, .. } if id == created_id)
+        );
+        if search {
+            assert_eq!(app.search_query, "query");
+        }
+    }
+}
+
+#[test]
 fn canceled_failed_and_superseded_creates_never_redirect_input() {
     for outcome in ["escape", "failed", "superseded"] {
         let (mut harness, _tx) = make_app_with_event_tx();

@@ -888,7 +888,7 @@ impl eframe::App for LocalPasteApp {
             repaint_after = repaint_after.min(until);
         }
         ctx.request_repaint_after(repaint_after);
-        if !self.deferred_discovery_events.is_empty() {
+        if !self.deferred_discovery_events.is_empty() && self.pending_editor_open.is_none() {
             ctx.request_repaint();
         }
         self.finish_deferred_close(ctx);

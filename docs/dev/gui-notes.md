@@ -26,7 +26,7 @@ In the focused editor, `Ctrl/Cmd+A/C/X/Z/Y` select all, copy, cut, undo, and red
 
 - `Ctrl/Cmd+V` pastes into the focused editor or text field. Without a focused text input, it creates a paste and puts the caret after the text. Whitespace-only text raises a toast and creates nothing.
 - `Ctrl/Cmd+Shift+V` pastes at the caret in the focused editor. Outside the editor, including the title and sidebar search, it appends on a new last line of the open paste or the paste whose load is pending. The top sidebar paste is the fallback when no paste is open. An empty store creates one. The palette, picker, and help route the text to their own queries.
-- New, **Paste as new paste**, and unfocused paste replay follow-up input in order after the previous draft saves and the new body loads. Find refreshes before the caret moves to the end. Canceling or replacing the selection drops its queued input.
+- When New or a clipboard action creates a paste, edits and Save wait for the previous draft to save and the new body to load. They run before a later click or focus shortcut. Find refreshes before the caret moves to the end. `Escape` discards input still queued for the new editor.
 
 egui-winit sends a Paste event without a V press. LocalPaste reads the ordered `ModifiersChanged` events and records each paste chord before deferring any input. Releasing Ctrl/Cmd or Shift in the same batch preserves the routing above. Native deactivation clears the modifier state. egui-winit normalizes clipboard CRLF to LF. Text submitted through the API or CLI keeps its original line endings.
 
@@ -156,7 +156,7 @@ Sidebar scope changes keep the prior rows and reading position until results arr
 
 Click a picker result or press `Enter` to open it. A pending query displays `Searching...`. After a failure, Retry or a query or scope change resumes search. Editing the query or scope discards old results. Reopening selects the retained query and reruns it. The first fresh hit is selected at the top.
 
-Editor input typed while the previous draft saves or the selected body loads is replayed when it opens. This includes the delete chord, which edits the text. A pointer press, `Escape`, another app shortcut, or a failed load drops the queued input. A picker result, new paste, or restored startup paste outside the sidebar results stays selected through background refreshes until selection, query, collection, or language filter changes.
+While a picker result opens, LocalPaste queues editor input until the previous draft saves and the selected body loads. This includes the delete chord, which edits the text. A pointer press, `Escape`, another app shortcut, or a failed load drops the queued input. A picker result, new paste, or restored startup paste outside the sidebar results stays selected through background refreshes until selection, query, collection, or language filter changes.
 
 Picker copies leave the active draft and selection intact. The latest copy wins, including a successful copy from another UI surface. A copy with no selected text leaves the pending picker copy alone.
 

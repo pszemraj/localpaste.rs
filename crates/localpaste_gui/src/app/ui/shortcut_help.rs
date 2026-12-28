@@ -110,14 +110,14 @@ impl LocalPasteApp {
 
     /// Holds editor events with their accepted creation or picker selection until its load completes.
     fn retain_pending_editor_input(&mut self, events: &mut Vec<egui::Event>) {
-        if self.keyboard_overlay_open() || self.pending_editor_open.is_none() {
+        if self.keyboard_overlay_open() {
             return;
         }
+        let Some(opening) = self.pending_editor_open.as_mut() else {
+            return;
+        };
         if self.pending_selection_id.is_some()
-            && self
-                .pending_editor_open
-                .as_ref()
-                .is_some_and(|open| matches!(open.target, EditorOpenTarget::AwaitingSaveRetry(_)))
+            && matches!(opening.target, EditorOpenTarget::AwaitingSaveRetry(_))
         {
             // The current editor needs its keyboard and pointer to repair the failed save.
             if events.iter().any(discovery_escape) {
@@ -125,11 +125,9 @@ impl LocalPasteApp {
             }
             return;
         }
-        events.retain(|event| {
-            let Some(opening) = self.pending_editor_open.as_mut() else {
-                return true;
-            };
-            let action = shortcuts::runtime_shortcut_action(event);
+        let mut incoming = std::mem::take(events).into_iter();
+        while let Some(event) = incoming.next() {
+            let action = shortcuts::runtime_shortcut_action(&event);
             // Delete-selected also edits text (Cmd+Backspace deletes to line start).
             // Save belongs to the same editor as the edits preceding it.
             let editor_action = matches!(
@@ -141,21 +139,38 @@ impl LocalPasteApp {
                         | RuntimeShortcutAction::Save
                 )
             );
-            if discovery_escape(event)
+            let cancel = discovery_escape(&event);
+            if cancel
                 || matches!(event, egui::Event::PointerButton { pressed: true, .. })
                 || (action.is_some() && !editor_action)
             {
-                self.pending_editor_open = None;
-                return true;
+                // A new editor owns its accepted edits and Save. Deliver a later
+                // focus change only after those events have reached that editor.
+                let destination = if !cancel
+                    && !opening.input_events.is_empty()
+                    && !matches!(opening.target, EditorOpenTarget::Picker { .. })
+                {
+                    &mut self.deferred_discovery_events
+                } else {
+                    self.pending_editor_open = None;
+                    events
+                };
+                destination.push(event);
+                destination.extend(incoming);
+                break;
             }
             let editor_event = editor_action
-                || !commands_from_events(std::slice::from_ref(event), true).is_empty();
-            // Apply native focus immediately and also preserve its position in the replay.
-            if editor_event || matches!(event, egui::Event::WindowFocused(_)) {
-                opening.input_events.push(event.clone());
+                || !commands_from_events(std::slice::from_ref(&event), true).is_empty();
+            if editor_event {
+                opening.input_events.push(event);
+            } else {
+                // Apply native focus immediately and preserve its position in the replay.
+                if matches!(event, egui::Event::WindowFocused(_)) {
+                    opening.input_events.push(event.clone());
+                }
+                events.push(event);
             }
-            !editor_event
-        });
+        }
     }
 
     /// Replays the new editor's input only after all backend outcomes are reconciled.
@@ -469,12 +484,13 @@ impl LocalPasteApp {
     }
 }
 
-/// Whether a shortcut starts a new editor or toggles a discovery surface.
+/// Whether a shortcut starts a new editor or transfers focus to a query.
 fn opens_input_owner(event: &egui::Event) -> bool {
     matches!(
         shortcuts::runtime_shortcut_action(event),
         Some(
             RuntimeShortcutAction::NewPaste
+                | RuntimeShortcutAction::FocusSearch
                 | RuntimeShortcutAction::ToggleCommandPalette
                 | RuntimeShortcutAction::ToggleCommandPaletteLegacy
                 | RuntimeShortcutAction::TogglePastePicker
