@@ -156,7 +156,9 @@ Register-ScheduledTask -TaskName "LocalPaste" -Action $Action -Trigger $Trigger
 
 ### Backups
 
-Run `localpaste --backup` to write a snapshot of the database beside `data.redb`, named `data.redb.backup.<unix-timestamp>.redb`. The command needs the database to itself, so stop any GUI or server using that `DB_PATH` first. Setting `AUTO_BACKUP=true` makes the server take the same snapshot on every start against an existing database. LocalPaste neither schedules nor prunes snapshots; copy them to another disk or machine to survive the loss of the database directory, and remove old ones yourself.
+Run `localpaste --backup` to write a snapshot of the database beside `data.redb`, named `data.redb.backup.<unix-timestamp>.redb`. The command needs the database to itself, so stop any GUI or server using that `DB_PATH` first. Setting `AUTO_BACKUP=true` makes the server take the same snapshot on every start against an existing database. LocalPaste neither schedules nor prunes snapshots. Copy them to another disk or machine to survive the loss of the database directory, and remove old ones yourself.
+
+LocalPaste stages the snapshot under `DB_PATH` and publishes the backup filename after the snapshot commits and closes. Backups taken in the same second use a numeric suffix. If a process stops during backup, it can leave a `.localpaste-backup-*` staging directory. You can remove that directory once no backup is running.
 
 To restore, work on a copy so the original database and the snapshot stay untouched:
 

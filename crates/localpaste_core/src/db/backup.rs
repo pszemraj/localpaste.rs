@@ -8,8 +8,10 @@ use super::tables::{
 use super::time_util::unix_timestamp_seconds;
 use crate::error::AppError;
 use redb::{ReadableDatabase, ReadableTable};
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::time::SystemTime;
+use tempfile::TempPath;
 
 /// Backup manager for a database path.
 pub struct BackupManager {
@@ -36,23 +38,33 @@ impl BackupManager {
     /// This avoids direct file-copy behavior on open databases, which can fail
     /// on platforms with strict file locking (notably Windows).
     /// Snapshot consistency comes from a source read transaction; copied rows are
-    /// committed into the destination backup file via a destination write transaction.
+    /// committed into a staged file. The final filename becomes visible once the
+    /// staged database has committed and closed.
     ///
     /// # Returns
     /// The created backup file path, or an empty string when no database file exists.
     ///
     /// # Errors
-    /// Returns an error when transaction start or filesystem copy operations fail.
+    /// Returns an error when a storage operation or backup publication fails.
     pub fn create_backup(&self, db: &redb::Database) -> Result<String, AppError> {
         if !self.db_file_path.exists() {
             return Ok(String::new());
         }
 
         let timestamp = unix_timestamp_seconds(SystemTime::now())?;
-        let backup_path = self.next_backup_path(timestamp);
+        let staging_dir = tempfile::Builder::new()
+            .prefix(".localpaste-backup-")
+            .tempdir_in(&self.db_path)
+            .map_err(|err| {
+                AppError::StorageMessage(format!(
+                    "Failed to prepare backup staging directory in {}: {err}",
+                    self.db_path.display()
+                ))
+            })?;
+        let staged = TempPath::from_path(staging_dir.path().join(REDB_FILE_NAME));
 
         let source_read = db.begin_read()?;
-        let backup_db = redb::Database::create(&backup_path)?;
+        let backup_db = redb::Database::create(&staged)?;
         let backup_write = backup_db.begin_write()?;
         Self::copy_bytes_table(&source_read, &backup_write, PASTES)?;
         Self::copy_bytes_table(&source_read, &backup_write, PASTES_META)?;
@@ -70,23 +82,38 @@ impl BackupManager {
         Self::copy_unit_table(&source_read, &backup_write, FOLDERS_DELETING)?;
         Self::copy_updated_index_table(&source_read, &backup_write)?;
         backup_write.commit()?;
+        drop(backup_db);
+        drop(source_read);
 
+        let backup_path = self.publish_backup(staged, timestamp)?;
         tracing::info!("Created database backup at: {:?}", backup_path);
         Ok(backup_path.to_string_lossy().to_string())
     }
 
-    fn next_backup_path(&self, timestamp: u64) -> PathBuf {
-        let mut candidate = self
-            .db_path
-            .join(format!("{REDB_FILE_NAME}.backup.{timestamp}.redb"));
-        let mut suffix = 1usize;
-        while candidate.exists() {
-            candidate = self
-                .db_path
-                .join(format!("{REDB_FILE_NAME}.backup.{timestamp}.{suffix}.redb"));
-            suffix += 1;
+    fn publish_backup(&self, mut staged: TempPath, timestamp: u64) -> Result<PathBuf, AppError> {
+        let stem = format!("{REDB_FILE_NAME}.backup.{timestamp}");
+        let mut suffix = 0;
+        loop {
+            let backup_path = self.db_path.join(if suffix == 0 {
+                format!("{stem}.redb")
+            } else {
+                format!("{stem}.{suffix}.redb")
+            });
+            match staged.persist_noclobber(&backup_path) {
+                Ok(()) => return Ok(backup_path),
+                Err(err) if err.error.kind() == ErrorKind::AlreadyExists => {
+                    staged = err.path;
+                    suffix += 1;
+                }
+                Err(err) => {
+                    return Err(AppError::StorageMessage(format!(
+                        "Failed to publish backup at {}: {}",
+                        backup_path.display(),
+                        err.error
+                    )));
+                }
+            }
         }
-        candidate
     }
 
     fn copy_bytes_table(
@@ -189,19 +216,22 @@ impl BackupManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{unix_timestamp_seconds, BackupManager};
+    use super::{unix_timestamp_seconds, BackupManager, REDB_FILE_NAME};
     use crate::db::paste::{CURRENT_PASTES_META_SCHEMA_VERSION, META_SCHEMA_VERSION_KEY};
     use crate::db::tables::{
         DELETED_PASTES, DELETED_PASTE_VERSIONS_CONTENT, DELETED_PASTE_VERSIONS_META, PASTES,
-        PASTES_META, PASTES_META_STATE, PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META,
+        PASTES_META, PASTES_META_STATE,
     };
     use crate::db::TransactionOps;
     use crate::error::AppError;
+    use crate::models::folder::Folder;
     use crate::models::paste::{Paste, UpdatePasteRequest};
     use crate::test_support::open_test_database;
-    use redb::ReadableDatabase;
+    use redb::{ReadableDatabase, TableDefinition};
+    use std::sync::Barrier;
     use std::time::{Duration, UNIX_EPOCH};
-    use tempfile::TempDir;
+    use std::{fs, thread};
+    use tempfile::{TempDir, TempPath};
 
     #[test]
     fn backup_timestamp_reports_error_for_pre_epoch_clock() {
@@ -220,22 +250,78 @@ mod tests {
     }
 
     #[test]
-    fn next_backup_path_stays_inside_db_dir_and_adds_collision_suffix() {
-        let temp_dir = TempDir::new().expect("temp dir");
-        let db_path = temp_dir.path().join("db");
-        std::fs::create_dir_all(&db_path).expect("create db dir");
-        let manager = BackupManager::new(db_path.to_str().expect("db path"));
+    fn publishing_concurrent_backups_preserves_existing_files() {
+        let dir = TempDir::new().expect("temp dir");
+        let manager = BackupManager::new(dir.path().to_str().expect("db path"));
+        let existing = dir.path().join("data.redb.backup.123.redb");
+        fs::write(&existing, "existing backup").expect("seed existing backup");
+        let staged = ["first", "second"].map(|body| {
+            let path = dir.path().join(body);
+            fs::write(&path, body).expect("stage backup");
+            (TempPath::from_path(path), body)
+        });
 
-        let first = manager.next_backup_path(123);
-        assert_eq!(first, db_path.join("data.redb.backup.123.redb"));
-        std::fs::write(&first, b"existing backup").expect("seed existing backup");
+        let barrier = Barrier::new(2);
+        let mut paths = thread::scope(|scope| {
+            staged
+                .map(|(staged, body)| {
+                    let manager = &manager;
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        let path = manager.publish_backup(staged, 123).expect("publish backup");
+                        assert_eq!(fs::read_to_string(&path).expect("read backup"), body);
+                        path
+                    })
+                })
+                .map(|worker| worker.join().expect("backup worker"))
+        });
 
-        let second = manager.next_backup_path(123);
-        assert_eq!(second, db_path.join("data.redb.backup.123.1.redb"));
-        assert!(
-            second.starts_with(&db_path),
-            "backup suffixes must stay under the DB directory"
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                dir.path().join("data.redb.backup.123.1.redb"),
+                dir.path().join("data.redb.backup.123.2.redb"),
+            ]
         );
+        assert_eq!(
+            fs::read_to_string(existing).expect("existing backup"),
+            "existing backup"
+        );
+    }
+
+    #[test]
+    fn copy_failure_leaves_no_backup_or_staging_directory() {
+        let dir = TempDir::new().expect("temp dir");
+        let source_path = dir.path().join(REDB_FILE_NAME);
+        let source = redb::Database::create(&source_path).expect("create source database");
+        let write = source.begin_write().expect("source write");
+        write
+            .open_table(PASTES)
+            .expect("open compatible table")
+            .insert("first", b"copied".as_slice())
+            .expect("seed a row to copy before the error");
+        write
+            .open_table(TableDefinition::<&str, u64>::new("pastes_meta"))
+            .expect("create incompatible table");
+        write.commit().expect("commit source");
+
+        let manager = BackupManager::new(dir.path().to_str().expect("db path"));
+        let error = manager
+            .create_backup(&source)
+            .expect_err("copy should fail");
+        assert!(matches!(
+            error,
+            AppError::Database(redb::Error::TableTypeMismatch { .. })
+        ));
+        let remaining: Vec<_> = dir
+            .path()
+            .read_dir()
+            .expect("read DB directory")
+            .map(|entry| entry.expect("DB directory entry").path())
+            .collect();
+        assert_eq!(remaining, [source_path]);
     }
 
     #[test]
@@ -245,8 +331,11 @@ mod tests {
         let db_path_str = db_path.to_str().expect("db path");
 
         let db = open_test_database(db_path_str);
+        let folder = Folder::new("backup-folder".to_string());
+        db.folders.create(&folder).expect("create folder");
         let paste = Paste::new("backup-body".to_string(), "backup-name".to_string());
-        db.pastes.create(&paste).expect("create paste");
+        TransactionOps::create_paste_with_folder(&db, &paste, &folder.id)
+            .expect("create paste in folder");
         db.pastes
             .update(
                 paste.id.as_str(),
@@ -307,25 +396,41 @@ mod tests {
         let backup_path = manager
             .create_backup(db.db.as_ref())
             .expect("create backup path");
-        assert!(!backup_path.is_empty(), "backup path should be returned");
-        assert!(
-            std::path::Path::new(&backup_path).exists(),
-            "backup file should exist"
+        let restore_path = temp_dir.path().join("restored");
+        fs::create_dir(&restore_path).expect("create restore directory");
+        fs::copy(&backup_path, restore_path.join(REDB_FILE_NAME)).expect("copy backup");
+        let restored = open_test_database(restore_path.to_str().expect("restore path"));
+        let restored_paste = restored
+            .pastes
+            .get(&paste.id)
+            .expect("read restored paste")
+            .expect("restored paste");
+        assert_eq!(restored_paste.name, paste.name);
+        assert_eq!(restored_paste.content, "backup-body-updated");
+        assert_eq!(
+            restored_paste.folder_id.as_deref(),
+            Some(folder.id.as_str())
         );
+        let snapshot = restored
+            .pastes
+            .get_version(&paste.id, version_id)
+            .expect("read restored history")
+            .expect("restored version");
+        assert_eq!(snapshot.content, "backup-body");
+        let restored_folder = restored
+            .folders
+            .get(&folder.id)
+            .expect("read restored folder")
+            .expect("restored folder");
+        assert_eq!(restored_folder.name, folder.name);
+        assert_eq!(restored_folder.paste_count, 1);
 
-        let backup_db = redb::Database::create(&backup_path).expect("open backup");
-        let read_txn = backup_db.begin_read().expect("begin read");
-        let pastes = read_txn.open_table(PASTES).expect("open pastes");
+        let backup = redb::Database::open(&backup_path).expect("open published backup");
+        let read_txn = backup.begin_read().expect("begin read");
         let metas = read_txn.open_table(PASTES_META).expect("open metas");
         let meta_state = read_txn
             .open_table(PASTES_META_STATE)
             .expect("open meta state");
-        let versions_meta = read_txn
-            .open_table(PASTE_VERSIONS_META)
-            .expect("open versions meta");
-        let versions_content = read_txn
-            .open_table(PASTE_VERSIONS_CONTENT)
-            .expect("open versions content");
         let deleted_pastes = read_txn
             .open_table(DELETED_PASTES)
             .expect("open deleted pastes");
@@ -335,13 +440,6 @@ mod tests {
         let deleted_versions_content = read_txn
             .open_table(DELETED_PASTE_VERSIONS_CONTENT)
             .expect("open deleted versions content");
-        assert!(
-            pastes
-                .get(paste.id.as_str())
-                .expect("paste lookup")
-                .is_some(),
-            "backup must include canonical paste rows"
-        );
         assert!(
             metas.get(paste.id.as_str()).expect("meta lookup").is_some(),
             "backup must include metadata rows"
@@ -353,20 +451,6 @@ mod tests {
         let schema_version: u64 =
             bincode::deserialize(schema_version.value()).expect("decode schema version");
         assert_eq!(schema_version, CURRENT_PASTES_META_SCHEMA_VERSION);
-        assert!(
-            versions_meta
-                .get(paste.id.as_str())
-                .expect("version meta lookup")
-                .is_some(),
-            "backup must include historical version metadata"
-        );
-        assert!(
-            versions_content
-                .get((paste.id.as_str(), version_id))
-                .expect("version content lookup")
-                .is_some(),
-            "backup must include historical version content"
-        );
         assert!(
             deleted_pastes
                 .get(deleted_token)
