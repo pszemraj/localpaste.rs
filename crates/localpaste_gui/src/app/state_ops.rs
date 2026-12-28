@@ -489,11 +489,13 @@ impl LocalPasteApp {
                     && !self.metadata_save_in_flight
                     && self.save_status == SaveStatus::Saved
                     && !self.metadata_dirty;
-                if can_select_restored {
-                    self.select_loaded_paste(paste);
-                    self.pending_selection_id = None;
-                } else {
-                    self.queue_pending_selection(paste_id);
+                if !self.creating_editor() {
+                    if can_select_restored {
+                        self.select_loaded_paste(paste);
+                        self.pending_selection_id = None;
+                    } else {
+                        self.queue_pending_selection(paste_id);
+                    }
                 }
                 self.set_status("Restored deleted paste.");
                 self.request_refresh();

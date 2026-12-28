@@ -123,7 +123,7 @@ impl LocalPasteApp {
     /// the first remaining visible paste or clears a fully saved selection if
     /// none remain. Drafts and outstanding saves retain their editor and lock.
     pub(in crate::app) fn ensure_selection_after_list_update(&mut self) {
-        if self.selection_transition_block_reason().is_some() {
+        if self.creating_editor() || self.selection_transition_block_reason().is_some() {
             return;
         }
         if let Some(pending) = self.pending_selection_id.clone() {

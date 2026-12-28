@@ -2,6 +2,30 @@
 
 use super::*;
 
+fn finish_creation(
+    app: &mut LocalPasteApp,
+    commands: &Receiver<CoreCmd>,
+    paste: Paste,
+    request_id: Option<u64>,
+) {
+    app.apply_event(CoreEvent::PasteCreated {
+        paste: paste.clone(),
+        request_id,
+    });
+    let CoreCmd::GetPaste {
+        id,
+        selection_epoch,
+    } = recv_cmd(commands)
+    else {
+        panic!("expected the created paste to load under its lock");
+    };
+    assert_eq!(id, paste.id);
+    app.apply_event(CoreEvent::PasteLoaded {
+        paste,
+        selection_epoch,
+    });
+}
+
 #[test]
 fn paste_created_clean_visible_focuses_editor_after_content_on_next_render() {
     let mut harness = make_app();
@@ -10,10 +34,7 @@ fn paste_created_clean_visible_focuses_editor_after_content_on_next_render() {
     let mut created = Paste::new(content.to_string(), "new-note".to_string());
     created.id = "new-id".to_string();
 
-    harness.app.apply_event(CoreEvent::PasteCreated {
-        request_id: None,
-        paste: created,
-    });
+    finish_creation(&mut harness.app, &harness.cmd_rx, created, None);
 
     assert_eq!(harness.app.selected_id.as_deref(), Some("new-id"));
     assert!(
@@ -81,10 +102,7 @@ fn status_text(app: &LocalPasteApp) -> Option<&str> {
 fn paste_created_hidden_by_active_filter_opens_and_survives_refreshes() {
     let (mut harness, created) = rust_filtered_harness();
 
-    harness.app.apply_event(CoreEvent::PasteCreated {
-        request_id: None,
-        paste: created,
-    });
+    finish_creation(&mut harness.app, &harness.cmd_rx, created, None);
 
     assert!(
         harness
@@ -137,10 +155,7 @@ fn paste_created_during_active_search_opens_and_survives_the_search_reply() {
     let mut created = Paste::new("new-content".to_string(), "Gamma".to_string());
     created.id = "new-id".to_string();
 
-    harness.app.apply_event(CoreEvent::PasteCreated {
-        request_id: None,
-        paste: created,
-    });
+    finish_creation(&mut harness.app, &harness.cmd_rx, created, None);
 
     assert!(
         harness
@@ -379,10 +394,12 @@ fn new_and_explicit_clipboard_create_keep_the_following_edits_in_order() {
         assert_eq!(content, initial);
         run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("?".into())]);
         assert_eq!(app.active_snapshot(), "content");
-        app.apply_event(CoreEvent::PasteCreated {
-            paste: Paste::new(content, "new".into()),
-            request_id: Some(request_id),
-        });
+        finish_creation(
+            app,
+            &harness.cmd_rx,
+            Paste::new(content, "new".into()),
+            Some(request_id),
+        );
         for _ in 0..2 {
             run_discovery_frame_once(app, &ctx, vec![]);
             assert_eq!(app.active_snapshot(), format!("{initial}!abc?"));
@@ -438,13 +455,79 @@ fn canceled_failed_and_superseded_creates_never_redirect_input() {
                 source: crate::backend::CoreErrorSource::CreatePaste(request_id),
                 message: "stale".into(),
             });
-            app.apply_event(CoreEvent::PasteCreated {
-                paste: Paste::new(String::new(), "new".into()),
-                request_id: Some(second),
-            });
+            finish_creation(
+                app,
+                &harness.cmd_rx,
+                Paste::new(String::new(), "new".into()),
+                Some(second),
+            );
             run_discovery_frame_once(app, &ctx, vec![]);
             assert_eq!(app.active_snapshot(), "latest");
         }
         assert!(app.pending_editor_open.is_none());
     }
+}
+
+#[test]
+fn earlier_list_or_delete_reply_does_not_cancel_new_editor_input() {
+    for delete in [false, true] {
+        let (mut h, _events) = make_app_with_event_tx();
+        let app = &mut h.app;
+        let ctx = egui::Context::default();
+        assert!(app.acquire_paste_lock("alpha"));
+        if delete {
+            app.all_pastes.push(test_summary("beta", "Beta", None, 4));
+            app.recompute_visible_pastes();
+        } else {
+            app.clear_selection();
+        }
+        app.create_new_paste();
+        let CoreCmd::CreatePaste {
+            request_id,
+            content,
+        } = recv_cmd(&h.cmd_rx)
+        else {
+            unreachable!()
+        };
+        run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("first note".into())]);
+        if delete {
+            app.apply_event(CoreEvent::PasteDeleted {
+                id: "alpha".into(),
+                undo_token: None,
+            });
+            assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::ListPastes { .. }));
+        } else {
+            app.apply_event(CoreEvent::PasteList { items: vec![] });
+        }
+        finish_creation(
+            app,
+            &h.cmd_rx,
+            Paste::new(content, "New".into()),
+            Some(request_id),
+        );
+        run_discovery_frame_once(app, &ctx, vec![]);
+        assert_eq!(app.active_snapshot(), "first note");
+    }
+}
+
+#[test]
+fn closing_history_saves_metadata_before_opening_duplicate() {
+    let (mut h, created) = rust_filtered_harness();
+    let app = &mut h.app;
+    app.edit_name = "renamed".into();
+    app.refresh_metadata_dirty();
+    app.version_ui.history_modal_open = true;
+    app.apply_event(CoreEvent::PasteCreated {
+        request_id: None,
+        paste: created,
+    });
+    app.close_history_modal();
+    assert!(matches!(
+        recv_cmd(&h.cmd_rx),
+        CoreCmd::UpdatePasteMeta { .. }
+    ));
+    let mut paste = app.selected_paste.clone().unwrap();
+    paste.name = app.edit_name.clone();
+    app.apply_event(CoreEvent::PasteMetaSaved { paste });
+    assert!(matches!(recv_cmd(&h.cmd_rx),CoreCmd::GetPaste{id,..} if id=="new-id"));
 }

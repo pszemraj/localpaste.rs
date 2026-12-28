@@ -609,30 +609,30 @@ fn in_flight_selection_uses_latest_pending_target() {
 }
 
 #[test]
-fn paste_created_without_unsaved_state_selects_inline_without_get_roundtrip() {
+fn paste_created_reads_latest_body_under_the_edit_lock() {
     let mut harness = make_app();
-
-    let mut created = Paste::new("new-content".to_string(), "new-note".to_string());
-    created.id = "new-id".to_string();
-    harness.app.apply_event(CoreEvent::PasteCreated {
+    let app = &mut harness.app;
+    let mut paste = Paste::new(String::new(), "new-note".into());
+    let id = paste.id.clone();
+    app.apply_event(CoreEvent::PasteCreated {
         request_id: None,
-        paste: created,
+        paste: paste.clone(),
     });
-
-    assert_eq!(harness.app.selected_id.as_deref(), Some("new-id"));
-    assert_eq!(harness.app.active_snapshot(), "new-content");
-    assert_eq!(
-        harness
-            .app
-            .selected_paste
-            .as_ref()
-            .map(|paste| paste.id.as_str()),
-        Some("new-id")
-    );
-    assert!(matches!(
-        harness.cmd_rx.try_recv(),
-        Err(TryRecvError::Empty)
-    ));
+    assert!(app.locks.begin_mutation(&id).is_err());
+    let CoreCmd::GetPaste {
+        id: requested,
+        selection_epoch,
+    } = recv_cmd(&harness.cmd_rx)
+    else {
+        panic!("expected a fresh read after taking the lock");
+    };
+    assert_eq!(requested, id);
+    paste.content = "edited through API".into();
+    app.apply_event(CoreEvent::PasteLoaded {
+        paste,
+        selection_epoch,
+    });
+    assert_eq!(app.active_snapshot(), "edited through API");
 }
 
 #[test]

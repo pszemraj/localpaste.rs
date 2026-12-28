@@ -4,6 +4,16 @@ use super::super::deferred_saves::rollback_deferred_save_dispatches;
 use super::*;
 
 impl LocalPasteApp {
+    /// Checks whether a new editor is awaiting its id.
+    ///
+    /// # Returns
+    /// True while a creation request owns the next editor.
+    pub(in crate::app) fn creating_editor(&self) -> bool {
+        self.pending_editor_open
+            .as_ref()
+            .is_some_and(|open| open.id().is_none())
+    }
+
     /// Publish every created row, but only open the one that owns editor input.
     ///
     /// # Arguments
@@ -42,10 +52,6 @@ impl LocalPasteApp {
             });
         }
         let paste_listed = !search_active && self.pastes.iter().any(|item| item.id == paste_id);
-        let has_unsaved_edits = self.save_status == SaveStatus::Dirty || self.metadata_dirty;
-        let save_in_progress = self.save_in_flight
-            || self.metadata_save_in_flight
-            || self.save_status == SaveStatus::Saving;
         if self.selection_transition_block_reason().is_some() {
             self.queue_pending_selection(paste_id.clone());
             if !paste_listed {
@@ -54,20 +60,18 @@ impl LocalPasteApp {
             self.notify("Created new paste; it opens once you close History or Diff.");
             return;
         }
-        if has_unsaved_edits || save_in_progress {
-            // Keep current editor/save state untouched when switching is deferred.
-            if !self.select_paste(paste_id.clone()) {
-                self.pending_editor_open = None;
-            } else if !paste_listed {
+        // The API can edit the new row between its commit and this reply.
+        // As for any other switch, read the body only after taking the edit lock.
+        if !self.select_paste(paste_id.clone()) {
+            self.pending_editor_open = None;
+            return;
+        }
+        if self.pending_selection_id.is_some() {
+            if !paste_listed {
                 self.pin_queued_selection(paste_id);
             }
             return;
         }
-        self.select_loaded_paste(paste);
-        if self.selected_id.as_deref() != Some(paste_id.as_str()) {
-            return;
-        }
-        self.pending_selection_id = None;
         self.picker_selection_pin = (!paste_listed).then_some(paste_id);
         self.set_status(if paste_listed {
             "Created new paste."
@@ -291,7 +295,10 @@ impl LocalPasteApp {
     /// Clears active/pending selection and releases any held paste lock.
     pub(in crate::app) fn clear_selection(&mut self) {
         self.picker_selection_pin = None;
-        self.clear_pending_selection_request();
+        // Clearing a deleted or missing row is not a user cancellation of New.
+        if !self.creating_editor() {
+            self.clear_pending_selection_request();
+        }
         self.cancel_pending_delete();
         if let Some(prev) = self.selected_id.take() {
             self.release_paste_lock(prev.as_str());

@@ -46,7 +46,7 @@ impl LocalPasteApp {
                 })
             });
             self.clear_selection();
-            if let Some(replacement_id) = replacement_id {
+            if let Some(replacement_id) = replacement_id.filter(|_| !self.creating_editor()) {
                 if let Some(transition) = picker_delete_transition {
                     self.select_picker_delete_replacement(transition, replacement_id);
                 } else {

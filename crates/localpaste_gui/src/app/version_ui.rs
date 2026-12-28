@@ -175,7 +175,11 @@ impl LocalPasteApp {
         if self.version_overlay_open() || self.restore_transition_active() {
             return;
         }
-        self.try_apply_pending_selection();
+        // A History duplicate queued while the overlay was open has not yet
+        // dispatched the outgoing draft's content and metadata saves.
+        if let Some(id) = self.pending_selection_id.clone() {
+            self.select_paste(id);
+        }
         self.ensure_selection_after_list_update();
     }
 
