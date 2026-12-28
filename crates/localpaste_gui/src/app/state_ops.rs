@@ -462,7 +462,6 @@ impl LocalPasteApp {
                 self.palette_search_last_sent = query;
                 self.paste_picker_sent_scope = scope;
                 self.palette_search_results = items;
-                self.clamp_paste_picker_selection(self.palette_search_results.len());
             }
             CoreEvent::PaletteSearchFailed {
                 scope,

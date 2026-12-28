@@ -38,15 +38,8 @@ impl LocalPasteApp {
 
     /// Reset selection and defer the viewport reset until results can render.
     pub(in crate::app) fn reset_paste_picker_selection(&mut self) {
-        self.paste_picker_selected = 0;
+        self.paste_picker_selected_id = None;
         self.paste_picker_scroll_reset_pending = true;
-    }
-
-    /// Keep the selected result within the current paste-only result list.
-    pub(in crate::app) fn clamp_paste_picker_selection(&mut self, results_len: usize) {
-        self.paste_picker_selected = self
-            .paste_picker_selected
-            .min(results_len.saturating_sub(1));
     }
 
     /// Render the paste picker independently of the commands-only palette.
@@ -133,17 +126,29 @@ impl LocalPasteApp {
                 let down =
                     ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
                 let up = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+                let previous = self
+                    .paste_picker_selected_id
+                    .as_ref()
+                    .and_then(|id| results.iter().position(|item| &item.id == id));
+                let selection_removed =
+                    self.paste_picker_selected_id.is_some() && previous.is_none();
+                let mut selected_index = previous.unwrap_or(0);
                 if down {
-                    self.paste_picker_selected += 1;
+                    selected_index = (selected_index + 1).min(results.len() - 1);
                 }
                 if up {
-                    self.paste_picker_selected = self.paste_picker_selected.saturating_sub(1);
+                    selected_index = selected_index.saturating_sub(1);
                 }
-                self.clamp_paste_picker_selection(results.len());
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
-                    pending = Some(CommandPaletteAction::OpenPaste(
-                        results[self.paste_picker_selected].id.clone(),
-                    ));
+                let selected_id = &results[selected_index].id;
+                if self.paste_picker_selected_id.as_ref() != Some(selected_id) {
+                    self.paste_picker_selected_id = Some(selected_id.clone());
+                }
+                // A refresh can remove the row just as Enter arrives. In that
+                // frame, require a navigation action before opening a different row.
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                    && (!selection_removed || down || up)
+                {
+                    pending = Some(CommandPaletteAction::OpenPaste(selected_id.clone()));
                 }
                 // Loading frames return above without consuming this one-shot reset.
                 if std::mem::take(&mut self.paste_picker_scroll_reset_pending) {
@@ -156,12 +161,12 @@ impl LocalPasteApp {
                     .max_height(360.0)
                     .show(ui, |ui| {
                         for (index, item) in results.iter().enumerate() {
-                            let selected = self.paste_picker_selected == index;
+                            let selected = selected_index == index;
                             let (row_response, action) = render_picker_row(ui, item, selected);
                             if action.is_some() {
                                 pending = action;
                             }
-                            if selected && (down || up) {
+                            if selected && (down || up || selection_removed) {
                                 row_response.scroll_to_me(None);
                             }
                         }
@@ -183,6 +188,16 @@ fn render_picker_row(
     item: &PasteSummary,
     selected: bool,
 ) -> (egui::Response, Option<CommandPaletteAction>) {
+    // Keep action IDs stable when a refresh moves this row.
+    let row_id = ui.make_persistent_id(&item.id);
+    // egui hit tests against the previous frame. Use the current rect too
+    // when the refresh and pointer release arrive in the same frame.
+    let clicked_here = |response: egui::Response| {
+        response.clicked()
+            && response
+                .interact_pointer_pos()
+                .is_none_or(|pos| response.interact_rect.contains(pos))
+    };
     let inner = ui.vertical(|ui| {
         // The row takes exactly the list width. Actions are laid out first from
         // its right edge so every row's buttons share one column, and the name
@@ -193,6 +208,7 @@ fn render_picker_row(
         );
         let mut actions_ui = ui.new_child(
             egui::UiBuilder::new()
+                .id(row_id.with("actions"))
                 .max_rect(row_rect)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
@@ -206,18 +222,24 @@ fn render_picker_row(
             ),
             ("Copy", CommandPaletteAction::CopyPasteRaw(item.id.clone())),
         ] {
-            if actions_ui.small_button(label).clicked() {
+            if clicked_here(actions_ui.small_button(label)) {
                 action = Some(row_action);
             }
         }
         let open_right = actions_ui.min_rect().left() - ui.spacing().item_spacing.x;
         let mut open_ui = ui.new_child(
             egui::UiBuilder::new()
+                .id(row_id.with("open"))
                 .max_rect(row_rect.with_max_x(open_right.max(row_rect.left())))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         let language = paste_list_language_label(item);
-        let open = super::list_row(&mut open_ui, selected, &item.name, &language).clicked();
+        let open = clicked_here(super::list_row(
+            &mut open_ui,
+            selected,
+            &item.name,
+            &language,
+        ));
         if let Some(excerpt) = item.match_excerpt.as_deref() {
             ui.add(egui::Label::new(RichText::new(excerpt).small().color(COLOR_TEXT_MUTED)).wrap());
         }

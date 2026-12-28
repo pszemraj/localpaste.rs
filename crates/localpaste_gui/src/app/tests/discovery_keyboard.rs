@@ -386,7 +386,8 @@ fn open_picker_scope_menu_owns_arrows_enter_and_escape() {
         );
         assert_eq!(harness.app.paste_picker_scope, SearchScope::Title);
         assert_eq!(
-            harness.app.paste_picker_selected, 0,
+            harness.app.paste_picker_selected_id.as_deref(),
+            Some("alpha"),
             "Down moves within the menu, not the results"
         );
 
@@ -412,7 +413,10 @@ fn open_picker_scope_menu_owns_arrows_enter_and_escape() {
             &ctx,
             vec![key_event(egui::Key::ArrowDown, egui::Modifiers::NONE)],
         );
-        assert_eq!(harness.app.paste_picker_selected, 1);
+        assert_eq!(
+            harness.app.paste_picker_selected_id.as_deref(),
+            Some("beta")
+        );
     }
 }
 
@@ -470,7 +474,8 @@ fn opening_discovery_closes_a_menu_left_open_behind_it() {
                 vec![key_event(egui::Key::ArrowDown, egui::Modifiers::NONE)],
             );
             assert_eq!(
-                harness.app.paste_picker_selected, 1,
+                harness.app.paste_picker_selected_id.as_deref(),
+                Some("beta"),
                 "Down reaches the picker"
             );
             assert_eq!(

@@ -117,7 +117,11 @@ fn picker_selection_resets_reveal_first_result_after_loading() {
         }
         render(&mut harness.app, vec![]);
         let reopened = render(&mut harness.app, vec![]);
-        assert_eq!(harness.app.paste_picker_selected, 0, "{reset}");
+        assert_eq!(
+            harness.app.paste_picker_selected_id.as_deref(),
+            Some("paste-0"),
+            "{reset}"
+        );
         assert!(row_is_visible(&reopened, "Picker row 0"), "{reset}");
 
         render(
@@ -134,10 +138,132 @@ fn picker_selection_resets_reveal_first_result_after_loading() {
         );
         render(&mut harness.app, vec![]);
         let manually_scrolled = render(&mut harness.app, vec![]);
-        assert_eq!(harness.app.paste_picker_selected, 0, "{reset}");
+        assert_eq!(
+            harness.app.paste_picker_selected_id.as_deref(),
+            Some("paste-0"),
+            "{reset}"
+        );
         assert!(
             !row_is_visible(&manually_scrolled, "Picker row 0"),
             "{reset}: idle frames must preserve manual scrolling"
         );
+    }
+}
+
+fn picker_refresh_rows() -> [PasteSummary; 3] {
+    // The list sorts by recency. Inserting Gamma must move Beta off the second row.
+    let now = Utc::now();
+    let second = chrono::Duration::seconds(1);
+    [
+        test_summary_at("alpha", "Alpha", None, 7, now - second),
+        test_summary_at("beta", "Beta", None, 1, now - second * 2),
+        test_summary_at("gamma", "Gamma", None, 1, now),
+    ]
+}
+
+#[test]
+fn picker_delete_click_stays_with_the_pressed_row_during_refresh() {
+    for refresh in [None, Some(false), Some(true)] {
+        let (mut harness, _events) = make_app_with_event_tx();
+        let ctx = egui::Context::default();
+        let app = &mut harness.app;
+        let [alpha, beta, gamma] = picker_refresh_rows();
+        app.all_pastes = vec![alpha.clone(), beta.clone()];
+        app.open_paste_picker();
+
+        for _ in 0..3 {
+            run_discovery_frame_once(app, &ctx, vec![]);
+        }
+        let rendered = run_discovery_frame_once(app, &ctx, vec![]);
+        let beta_row = label_rects(&rendered, "Beta", |_| true).pop().unwrap();
+        let buttons = label_rects(&rendered, "Delete", |pos| {
+            pos.x > beta_row.right() && beta_row.y_range().contains(pos.y)
+        });
+        assert_eq!(buttons.len(), 1);
+        let pos = buttons[0].center();
+        run_discovery_frame_once(app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        run_discovery_frame_once(app, &ctx, primary_pointer_events(pos, true));
+
+        if let Some(render_before_release) = refresh {
+            app.apply_event(CoreEvent::PasteList {
+                items: vec![gamma, alpha, beta],
+            });
+            assert_eq!(app.all_pastes[2].id, "beta");
+            if render_before_release {
+                run_discovery_frame_once(app, &ctx, vec![]);
+            }
+        }
+        run_discovery_frame_once(app, &ctx, primary_pointer_events(pos, false));
+
+        let deletes: Vec<_> = harness
+            .cmd_rx
+            .try_iter()
+            .filter_map(|cmd| match cmd {
+                CoreCmd::DeletePaste { id } => Some(id),
+                _ => None,
+            })
+            .collect();
+        if refresh.is_some() {
+            assert!(deletes.is_empty(), "{refresh:?}: {deletes:?}");
+        } else {
+            assert_eq!(deletes, ["beta"]);
+        }
+    }
+}
+
+#[test]
+fn picker_enter_preserves_highlight_on_reorder_and_skips_a_removed_target() {
+    for searched in [false, true] {
+        for target_removed in [false, true] {
+            let (mut harness, _events) = make_app_with_event_tx();
+            let ctx = egui::Context::default();
+            let app = &mut harness.app;
+            app.open_paste_picker();
+            let [alpha, beta, gamma] = picker_refresh_rows();
+            if searched {
+                app.set_paste_picker_query("needle".into());
+                deliver_results(app, vec![alpha.clone(), beta.clone()]);
+            } else {
+                app.all_pastes = vec![alpha.clone(), beta.clone()];
+            }
+            for _ in 0..3 {
+                run_discovery_frame_once(app, &ctx, vec![]);
+            }
+            run_discovery_frame_once(
+                app,
+                &ctx,
+                vec![key_event(egui::Key::ArrowDown, egui::Modifiers::NONE)],
+            );
+            assert_eq!(app.paste_picker_selected_id.as_deref(), Some("beta"));
+
+            let refreshed = if target_removed {
+                vec![gamma, alpha]
+            } else {
+                vec![gamma, alpha, beta]
+            };
+            if searched {
+                deliver_results(app, refreshed);
+            } else {
+                app.apply_event(CoreEvent::PasteList { items: refreshed });
+            }
+            run_discovery_frame_once(
+                app,
+                &ctx,
+                vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)],
+            );
+
+            if target_removed {
+                assert!(app.paste_picker_open);
+                assert_eq!(app.selected_id.as_deref(), Some("alpha"));
+                assert_eq!(app.paste_picker_selected_id.as_deref(), Some("gamma"));
+            } else {
+                assert!(!app.paste_picker_open);
+                assert_eq!(app.selected_id.as_deref(), Some("beta"));
+                assert!(harness
+                    .cmd_rx
+                    .try_iter()
+                    .any(|cmd| matches!(cmd, CoreCmd::GetPaste { id, .. } if id == "beta")));
+            }
+        }
     }
 }

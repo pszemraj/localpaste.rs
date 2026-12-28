@@ -443,7 +443,7 @@ fn paste_picker_reports_pending_searches_and_discards_closed_results() {
     harness.app.selected_id = Some("picked".into());
     harness.app.all_pastes = vec![test_summary("picked", "Fresh", Some("rust"), 10)];
     harness.app.palette_search_results = vec![test_summary("picked", "Stale", Some("python"), 10)];
-    harness.app.paste_picker_selected = 1;
+    harness.app.paste_picker_selected_id = Some("picked".into());
     run_full_update_with_input(
         &mut harness.app,
         &ctx,
@@ -453,7 +453,7 @@ fn paste_picker_reports_pending_searches_and_discards_closed_results() {
         },
     );
     assert!(!harness.app.paste_picker_open);
-    assert_eq!(harness.app.paste_picker_selected, 0);
+    assert!(harness.app.paste_picker_selected_id.is_none());
     assert!(harness.app.palette_search_results.is_empty());
     assert_eq!(
         harness
@@ -516,7 +516,10 @@ fn paste_picker_uses_sidebar_language_guardrail_and_reveals_keyboard_selection()
     }
     render(&mut harness.app, vec![]);
     let output = render(&mut harness.app, vec![]);
-    assert_eq!(harness.app.paste_picker_selected, 39);
+    assert_eq!(
+        harness.app.paste_picker_selected_id.as_deref(),
+        Some("paste-39")
+    );
     assert!(
         output.shapes.iter().any(|clipped| {
             if let egui::Shape::Text(text) = &clipped.shape {

@@ -106,7 +106,7 @@ pub(crate) struct LocalPasteApp {
     command_palette_selected: usize,
     paste_picker_open: bool,
     paste_picker_query: String,
-    paste_picker_selected: usize,
+    paste_picker_selected_id: Option<String>,
     /// Reset the picker viewport when rows are available after a selection reset.
     paste_picker_scroll_reset_pending: bool,
     /// Select the retained query once when a new picker session renders.

@@ -248,30 +248,6 @@ fn palette_search_results_are_query_scoped_and_can_exceed_list_window() {
 }
 
 #[test]
-fn picker_result_updates_clamp_only_within_paste_results() {
-    let mut harness = make_app();
-    harness.app.paste_picker_open = true;
-    harness.app.set_paste_picker_query("new".to_string());
-    harness.app.paste_picker_selected = 1;
-    harness.app.apply_event(CoreEvent::PaletteSearchResults {
-        scope: localpaste_core::models::paste::SearchScope::All,
-        query: "new".to_string(),
-        items: vec![
-            test_summary("p1", "one", None, 4),
-            test_summary("p2", "two", None, 4),
-        ],
-    });
-    assert_eq!(harness.app.paste_picker_selected, 1);
-
-    harness.app.apply_event(CoreEvent::PaletteSearchResults {
-        scope: localpaste_core::models::paste::SearchScope::All,
-        query: "new".to_string(),
-        items: vec![test_summary("p1", "one", None, 4)],
-    });
-    assert_eq!(harness.app.paste_picker_selected, 0);
-}
-
-#[test]
 fn palette_query_change_clears_stale_results_immediately() {
     let mut harness = make_app();
     harness.app.paste_picker_open = true;
@@ -281,7 +257,7 @@ fn palette_query_change_clears_stale_results_immediately() {
 
     harness.app.set_paste_picker_query("new".to_string());
 
-    assert_eq!(harness.app.paste_picker_selected, 0);
+    assert!(harness.app.paste_picker_selected_id.is_none());
     assert!(harness.app.palette_search_last_sent.is_empty());
     assert!(
         harness.app.palette_search_results.is_empty(),
