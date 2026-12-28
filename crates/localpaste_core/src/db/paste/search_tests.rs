@@ -156,7 +156,7 @@ fn caller_filter_runs_before_body_load_and_top_k() {
     let included_language = |meta: &PasteMeta| meta.language.as_deref() == Some("rust");
     for scope in [SearchScope::All, SearchScope::Body] {
         let hits = db
-            .search_scoped_filtered_with_options(
+            .search_scoped_with_options(
                 "needle",
                 1,
                 None,
@@ -166,11 +166,13 @@ fn caller_filter_runs_before_body_load_and_top_k() {
                     scope,
                     predicate: &included_language,
                     canceled: &|| false,
+                    project: &|meta, body| (meta, body.map(str::to_owned)),
                 },
             )
             .unwrap();
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].id, target.id);
+        assert_eq!(hits[0].0.id, target.id);
+        assert_eq!(hits[0].1.as_deref(), Some(target.content.as_str()));
     }
 }
 
@@ -186,7 +188,7 @@ fn canceled_search_stops_visiting_metadata_and_discards_partial_matches() {
     let visited = std::cell::Cell::new(0);
     let hits = db
         .pastes
-        .search_scoped_filtered_with_options(
+        .search_scoped_with_options(
             "needle",
             10,
             None,
@@ -199,9 +201,133 @@ fn canceled_search_stops_visiting_metadata_and_discards_partial_matches() {
                     true
                 },
                 canceled: &|| visited.get() >= 1,
+                project: &|meta, _| meta,
             },
         )
         .unwrap();
     assert!(hits.is_empty());
     assert_eq!(visited.get(), 1);
+}
+
+#[test]
+fn paste_search_respects_exact_match_and_top_k_ranking() {
+    enum SearchCase {
+        ExactMatch,
+        TopKRanking,
+    }
+
+    let cases = [SearchCase::ExactMatch, SearchCase::TopKRanking];
+    for case in cases {
+        let (db, _temp) = crate::test_support::setup_temp_db();
+        match case {
+            SearchCase::ExactMatch => {
+                let paste1 = Paste::new("Rust is awesome".to_string(), "p1".to_string());
+                let paste2 = Paste::new("Python is great".to_string(), "p2".to_string());
+                let paste3 = Paste::new("JavaScript rocks".to_string(), "p3".to_string());
+
+                db.pastes.create(&paste1).expect("create");
+                db.pastes.create(&paste2).expect("create");
+                db.pastes.create(&paste3).expect("create");
+
+                let results = db
+                    .pastes
+                    .search_scoped_with_options(
+                        "rust",
+                        10,
+                        None,
+                        None,
+                        SearchOptions::default(),
+                        SearchScope::All,
+                    )
+                    .expect("search");
+                assert_eq!(results.len(), 1);
+                assert_eq!(results[0].id, paste1.id);
+            }
+            SearchCase::TopKRanking => {
+                let strongest = Paste::new(
+                    "no query term in body".to_string(),
+                    "needle-name".to_string(),
+                );
+                let medium = Paste::new(
+                    "contains needle in content".to_string(),
+                    "plain-a".to_string(),
+                );
+                let weak = Paste::new("also needle in content".to_string(), "plain-b".to_string());
+
+                db.pastes.create(&strongest).expect("create");
+                db.pastes.create(&medium).expect("create");
+                db.pastes.create(&weak).expect("create");
+
+                let results = db
+                    .pastes
+                    .search_scoped_with_options(
+                        "needle",
+                        1,
+                        None,
+                        None,
+                        SearchOptions::default(),
+                        SearchScope::All,
+                    )
+                    .expect("search");
+                assert_eq!(results.len(), 1);
+                assert_eq!(results[0].id, strongest.id);
+            }
+        }
+    }
+}
+
+#[test]
+fn paste_search_matches_content_case_insensitively_by_default_and_case_sensitively_when_requested()
+{
+    let (db, _temp) = crate::test_support::setup_temp_db();
+    let paste = Paste::new(
+        "The Basic Substring Needle lives only in content.".to_string(),
+        "plain-title".to_string(),
+    );
+    db.pastes.create(&paste).expect("create");
+
+    let default_results = db
+        .pastes
+        .search_scoped_with_options(
+            "basic substring needle",
+            10,
+            None,
+            None,
+            SearchOptions::default(),
+            SearchScope::All,
+        )
+        .expect("default search");
+    assert_eq!(default_results.len(), 1);
+    assert_eq!(default_results[0].id, paste.id);
+
+    let mismatched_case_results = db
+        .pastes
+        .search_scoped_with_options(
+            "basic substring needle",
+            10,
+            None,
+            None,
+            SearchOptions {
+                case_sensitive: true,
+            },
+            SearchScope::All,
+        )
+        .expect("case-sensitive search");
+    assert!(mismatched_case_results.is_empty());
+
+    let exact_case_results = db
+        .pastes
+        .search_scoped_with_options(
+            "Basic Substring Needle",
+            10,
+            None,
+            None,
+            SearchOptions {
+                case_sensitive: true,
+            },
+            SearchScope::All,
+        )
+        .expect("case-sensitive search");
+    assert_eq!(exact_case_results.len(), 1);
+    assert_eq!(exact_case_results[0].id, paste.id);
 }

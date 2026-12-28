@@ -5,6 +5,7 @@ use crate::db::{
     paste::{CURRENT_PASTES_META_SCHEMA_VERSION, META_SCHEMA_VERSION_KEY},
     tables::{PASTES, PASTES_BY_UPDATED, PASTES_META, PASTES_META_STATE},
 };
+use crate::models::paste::SearchScope;
 use crate::semantic::DerivedMeta;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -156,7 +157,14 @@ fn list_and_search_meta_decode_legacy_projection_rows_without_derived_fields() {
 
     let searched = db
         .pastes
-        .search_meta("compat", 10, None, None)
+        .search_scoped_with_options(
+            "compat",
+            10,
+            None,
+            None,
+            SearchOptions::default(),
+            SearchScope::Metadata,
+        )
         .expect("search metadata");
     assert_eq!(
         searched.first().map(|meta| meta.id.as_str()),

@@ -110,13 +110,26 @@ pub struct SearchOptions {
 ///
 /// The predicate runs before canonical bodies are loaded, scored, or included
 /// in the result limit.
-pub struct ScopedSearchFilter<'a> {
+pub struct ScopedSearchFilter<'a, T> {
     /// Fields eligible to match the query.
     pub scope: SearchScope,
     /// Additional metadata constraint applied before body reads and ranking.
     pub predicate: &'a dyn Fn(&PasteMeta) -> bool,
     /// Stop scanning at the next row and discard partial matches when true.
     pub canceled: &'a dyn Fn() -> bool,
+    /// Build a result from metadata and the body, when the scope already loaded it.
+    pub project: &'a dyn Fn(PasteMeta, Option<&str>) -> T,
+}
+
+impl From<SearchScope> for ScopedSearchFilter<'_, PasteMeta> {
+    fn from(scope: SearchScope) -> Self {
+        Self {
+            scope,
+            predicate: &|_| true,
+            canceled: &|| false,
+            project: &|meta, _| meta,
+        }
+    }
 }
 
 /// Query parameters for listing pastes.

@@ -24,10 +24,7 @@ use crate::{
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use std::sync::Arc;
 
-use self::helpers::{
-    deserialize_meta, finalize_meta_search_results, meta_matches_filters, push_ranked_meta_top_k,
-    score_meta_match, score_paste_match, PasteVersionHistory,
-};
+use self::helpers::{deserialize_meta, PasteVersionHistory};
 
 pub(crate) use self::helpers::{
     apply_update_request, deserialize_paste, reverse_timestamp_key, write_paste_rows,

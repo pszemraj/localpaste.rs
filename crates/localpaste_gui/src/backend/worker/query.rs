@@ -274,7 +274,7 @@ fn fetch_search_items(
             )
     };
 
-    let metas = state.db.pastes.search_scoped_filtered_with_options(
+    state.db.pastes.search_scoped_with_options(
         &key.query,
         key.limit,
         key.folder_id.clone(),
@@ -286,21 +286,17 @@ fn fetch_search_items(
             scope: key.scope,
             predicate: &collection_filter,
             canceled,
+            project: &|meta, body| {
+                let mut item = PasteSummary::from_meta(&meta);
+                if key.include_match_excerpt {
+                    item.match_excerpt = body.and_then(|content| {
+                        body_match_excerpt(content, &key.query, key.case_sensitive)
+                    });
+                }
+                item
+            },
         },
-    )?;
-    metas
-        .into_iter()
-        .take_while(|_| !canceled())
-        .map(|meta| {
-            let mut item = PasteSummary::from_meta(&meta);
-            if key.include_match_excerpt {
-                item.match_excerpt = state.db.pastes.get(meta.id.as_str())?.and_then(|paste| {
-                    body_match_excerpt(&paste.content, &key.query, key.case_sensitive)
-                });
-            }
-            Ok(item)
-        })
-        .collect()
+    )
 }
 
 /// Logical search pathways supported by backend query handlers.

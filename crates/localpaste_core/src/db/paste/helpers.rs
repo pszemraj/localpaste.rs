@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 use redb::ReadableTable;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// Converts a timestamp into a reverse-sorted key for newest-first indexes.
 ///
@@ -280,44 +281,60 @@ pub(super) fn meta_matches_filters(
     language_matches_filter(meta.language.as_deref(), language_filter)
 }
 
-/// Scores a metadata row for search ranking.
-///
-/// Higher values indicate a stronger match against name, tags, and language.
+/// Normalized input shared by matching and scoring all rows in a search.
+pub(super) struct PreparedQuery<'a> {
+    pub(super) literal: Cow<'a, str>,
+    pub(super) case_sensitive: bool,
+    canonical: String,
+    terms: Vec<String>,
+}
+
+impl<'a> PreparedQuery<'a> {
+    /// Prepare a trimmed query for the chosen case policy.
+    ///
+    /// # Arguments
+    /// - `query`: Trimmed search text.
+    /// - `case_sensitive`: Whether literal matches must preserve case.
+    ///
+    /// # Returns
+    /// The literal text, canonical language form, and terms.
+    pub(super) fn new(query: &'a str, case_sensitive: bool) -> Self {
+        let literal = if case_sensitive {
+            Cow::Borrowed(query)
+        } else {
+            Cow::Owned(query.to_lowercase())
+        };
+        let canonical = if case_sensitive {
+            String::new()
+        } else {
+            crate::detection::canonical::canonicalize(&literal)
+        };
+        Self {
+            literal,
+            case_sensitive,
+            canonical,
+            terms: split_meta_query_terms(query, case_sensitive),
+        }
+    }
+}
+
+/// Score fields and optionally derived data for one row.
 ///
 /// # Arguments
-/// - `meta`: Metadata row to score.
-/// - `query`: Search query.
-/// - `case_sensitive`: Whether string matching must preserve case.
+/// - `meta`: Indexed fields for this paste.
+/// - `query`: Search text and terms prepared for this scan.
+/// - `include_derived`: Whether body-derived hints can contribute to the score.
 ///
 /// # Returns
-/// A non-negative score used for top-k ordering.
-pub(super) fn score_meta_match(meta: &PasteMeta, query: &str, case_sensitive: bool) -> i32 {
-    score_meta_match_with_options(meta, query, case_sensitive, true)
-}
-
-fn score_literal_meta_match(meta: &PasteMeta, query: &str, case_sensitive: bool) -> i32 {
-    score_meta_match_with_options(meta, query, case_sensitive, false)
-}
-
-fn score_meta_match_with_options(
+/// A nonnegative ranking score.
+pub(super) fn score_meta_match(
     meta: &PasteMeta,
-    query: &str,
-    case_sensitive: bool,
+    query: &PreparedQuery<'_>,
     include_derived: bool,
 ) -> i32 {
-    let query = query.trim();
-    if query.is_empty() {
-        return 0;
-    }
-
+    let query_for_match = query.literal.as_ref();
+    let case_sensitive = query.case_sensitive;
     let mut score = 0;
-    let query_lower = query.to_lowercase();
-    let query_for_match = if case_sensitive {
-        query
-    } else {
-        query_lower.as_str()
-    };
-    let canonical_query = crate::detection::canonical::canonicalize(query_lower.as_str());
     let name_for_match = if case_sensitive {
         meta.name.as_str().to_string()
     } else {
@@ -363,7 +380,6 @@ fn score_meta_match_with_options(
             }
         })
         .collect();
-    let query_terms = split_meta_query_terms(query, case_sensitive);
     let mut matched_query_terms = 0;
 
     if name_for_match.contains(query_for_match) {
@@ -389,7 +405,7 @@ fn score_meta_match_with_options(
     if language_matches_query(
         meta.language.as_deref(),
         query_for_match,
-        canonical_query.as_str(),
+        query.canonical.as_str(),
         case_sensitive,
     ) {
         score += 2;
@@ -400,7 +416,7 @@ fn score_meta_match_with_options(
 
     // Metadata search still uses derived semantic hints so multi-term retrieval
     // stays useful without scanning full content in hot paths.
-    for term in &query_terms {
+    for term in &query.terms {
         let term = term.as_str();
         let mut term_matched = false;
 
@@ -507,114 +523,29 @@ fn kind_matches_query(kind: PasteKind, query: &str, case_sensitive: bool) -> boo
     }
 }
 
-/// Scores a full paste row for search ranking.
-///
-/// Metadata-derived matches are weighted above full-content matches so canonical
-/// search keeps the same retrieval surface as metadata search while adding body
-/// substring hits.
+/// Admit a candidate to the bounded ranking before projecting its payload.
 ///
 /// # Arguments
-/// - `paste`: Paste row to score.
-/// - `meta`: Metadata projection for the same paste.
-/// - `query`: Search query.
-/// - `case_sensitive`: Whether string matching must preserve case.
-///
-/// # Returns
-/// A non-negative score used for top-k ordering.
-pub(super) fn score_paste_match(
-    paste: &Paste,
-    meta: &PasteMeta,
-    query: &str,
-    case_sensitive: bool,
-) -> i32 {
-    let query = query.trim();
-    if query.is_empty() {
-        return 0;
-    }
-    let query_lower;
-    let query_for_match = if case_sensitive {
-        query
-    } else {
-        query_lower = query.to_lowercase();
-        query_lower.as_str()
-    };
-    let content_matches = contains_search(&paste.content, query_for_match, case_sensitive);
-    let meta_score = if content_matches || case_sensitive {
-        // Avoid counting the same body hit as both raw content and derived
-        // content terms. Case-sensitive full-content search also avoids
-        // normalized body-derived terms when the raw body did not match.
-        score_literal_meta_match(meta, query, case_sensitive)
-    } else {
-        score_meta_match(meta, query, case_sensitive)
-    };
-    let mut score = meta_score.saturating_mul(10);
-    if content_matches {
-        score += 1;
-    }
-    score
-}
-
-/// Adds a metadata candidate into a bounded top-k ranking set.
-///
-/// # Arguments
-/// - `results`: Mutable top-k working set.
-/// - `candidate`: Candidate row with `(score, updated_at, meta)`.
-/// - `limit`: Maximum number of rows retained.
-pub(super) fn push_ranked_meta_top_k(
-    results: &mut Vec<(i32, DateTime<Utc>, PasteMeta)>,
-    candidate: (i32, DateTime<Utc>, PasteMeta),
-    limit: usize,
-) {
-    push_ranked_top_k(results, candidate, limit);
-}
-
-fn push_ranked_top_k<T>(
+/// - `results`: Current best matches.
+/// - `key`: Score and update time of this match.
+/// - `limit`: Maximum results retained.
+/// - `project`: Construct the payload if the candidate enters the ranking.
+pub(super) fn push_ranked_top_k<T>(
     results: &mut Vec<(i32, DateTime<Utc>, T)>,
-    candidate: (i32, DateTime<Utc>, T),
+    key: (i32, DateTime<Utc>),
     limit: usize,
+    project: impl FnOnce() -> T,
 ) {
-    if limit == 0 {
-        return;
-    }
     if results.len() < limit {
-        results.push(candidate);
+        results.push((key.0, key.1, project()));
         return;
     }
 
-    let Some((worst_idx, worst_entry)) = results
-        .iter()
-        .enumerate()
-        .min_by(|(_, left), (_, right)| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)))
-    else {
-        results.push(candidate);
-        return;
-    };
-
-    let candidate_better = candidate.0 > worst_entry.0
-        || (candidate.0 == worst_entry.0 && candidate.1 > worst_entry.1);
-    if candidate_better {
-        results[worst_idx] = candidate;
+    if let Some(worst) = results.iter_mut().min_by_key(|entry| (entry.0, entry.1)) {
+        if key > (worst.0, worst.1) {
+            *worst = (key.0, key.1, project());
+        }
     }
-}
-
-/// Sorts ranked metadata candidates and returns the highest scoring rows.
-///
-/// # Arguments
-/// - `ranked_results`: Unordered ranking tuples.
-/// - `limit`: Maximum number of metadata rows to return.
-///
-/// # Returns
-/// Metadata rows sorted by score then recency.
-pub(super) fn finalize_meta_search_results(
-    mut ranked_results: Vec<(i32, DateTime<Utc>, PasteMeta)>,
-    limit: usize,
-) -> Vec<PasteMeta> {
-    ranked_results.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    ranked_results
-        .into_iter()
-        .take(limit)
-        .map(|(_, _, meta)| meta)
-        .collect()
 }
 
 fn contains_case_insensitive(haystack: &str, query_lower: &str) -> bool {
@@ -763,7 +694,7 @@ impl From<LegacyPasteMeta> for PasteMeta {
 
 #[cfg(test)]
 mod tests {
-    use super::{reverse_timestamp_key, score_meta_match, split_meta_query_terms};
+    use super::{reverse_timestamp_key, score_meta_match, split_meta_query_terms, PreparedQuery};
     use crate::models::paste::PasteMeta;
     use crate::semantic::{DerivedMeta, PasteKind};
     use chrono::{TimeZone, Utc};
@@ -826,9 +757,18 @@ mod tests {
             ..base
         };
 
-        assert_eq!(score_meta_match(&cs_meta, "csharp", false), 2);
-        assert_eq!(score_meta_match(&csharp_meta, "cs", false), 3);
-        assert_eq!(score_meta_match(&css_meta, "csharp", false), 0);
+        assert_eq!(
+            score_meta_match(&cs_meta, &PreparedQuery::new("csharp", false), true),
+            2
+        );
+        assert_eq!(
+            score_meta_match(&csharp_meta, &PreparedQuery::new("cs", false), true),
+            3
+        );
+        assert_eq!(
+            score_meta_match(&css_meta, &PreparedQuery::new("csharp", false), true),
+            0
+        );
     }
 
     #[test]
@@ -870,10 +810,13 @@ mod tests {
             ..base
         };
 
-        let handle_score = score_meta_match(&by_handle, "cargo test", false);
-        let term_score = score_meta_match(&by_terms, "cargo test", false);
-        let tag_score = score_meta_match(&by_tag, "cargo test", false);
-        let language_score = score_meta_match(&by_language, "test", false);
+        let handle_score =
+            score_meta_match(&by_handle, &PreparedQuery::new("cargo test", false), true);
+        let term_score =
+            score_meta_match(&by_terms, &PreparedQuery::new("cargo test", false), true);
+        let tag_score = score_meta_match(&by_tag, &PreparedQuery::new("cargo test", false), true);
+        let language_score =
+            score_meta_match(&by_language, &PreparedQuery::new("test", false), true);
 
         assert!(handle_score > term_score);
         assert!(term_score > tag_score);
