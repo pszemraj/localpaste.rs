@@ -401,21 +401,10 @@ pub fn parse_env_flag(value: &str) -> Option<bool> {
 /// # Returns
 /// Parsed boolean when recognized, otherwise `default`.
 pub fn parse_bool_env(name: &str, default: bool) -> bool {
-    let Ok(value) = env::var(name) else {
-        return default;
-    };
-    match parse_env_flag(&value) {
-        Some(enabled) => enabled,
-        None => {
-            warn!(
-                "Invalid value for {}='{}'; expected 1/0/true/false/yes/no/on/off. Using default {}.",
-                name,
-                value,
-                default
-            );
-            default
-        }
-    }
+    parse_bool_env_strict(name, default).unwrap_or_else(|error| {
+        warn!("{error}. Using default {default}.");
+        default
+    })
 }
 
 /// Parse a boolean-like environment value strictly.
