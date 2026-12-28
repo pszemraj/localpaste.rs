@@ -1,7 +1,7 @@
 //! Shutdown save-flush logic for `LocalPasteApp`.
 
 use super::{
-    commands_from_events, egui, LocalPasteApp, SaveStatus, VirtualInputCommand, NAV_PROBE_PASTE_ID,
+    commands_from_events, egui, LocalPasteApp, SaveStatus, VirtualInputCommand,
     SHUTDOWN_SAVE_FLUSH_TIMEOUT,
 };
 use std::time::{Duration, Instant};
@@ -209,12 +209,7 @@ impl LocalPasteApp {
 impl Drop for LocalPasteApp {
     fn drop(&mut self) {
         if let Some(id) = self.selected_id.take() {
-            if id == NAV_PROBE_PASTE_ID && self.nav_probe.is_some() {
-                return;
-            }
-            if let Err(err) = self.locks.release(&id, &self.lock_owner_id) {
-                warn!("failed to release paste lock '{}' on drop: {}", id, err);
-            }
+            self.release_paste_lock(&id, false);
         }
     }
 }

@@ -1,6 +1,5 @@
 //! Selection switching, deferral behind pending saves, and edit-lock handoff.
 
-use super::super::deferred_saves::rollback_deferred_save_dispatches;
 use super::*;
 
 impl PendingEditorOpen {
@@ -145,42 +144,30 @@ impl LocalPasteApp {
             self.clear_pending_selection_request();
             return true;
         }
-        if self.save_status == SaveStatus::Dirty || self.metadata_dirty {
+        let needs_save = self.save_status == SaveStatus::Dirty || self.metadata_dirty;
+        let save_in_progress = self.save_in_flight
+            || self.metadata_save_in_flight
+            || self.save_status == SaveStatus::Saving;
+        if !needs_save && !save_in_progress {
+            return self.apply_selection_now(id);
+        }
+        if needs_save {
             let previous_pending_selection = self.pending_selection_id.clone();
             let previous_editor_open = self.pending_editor_open.clone();
             let previous_picker_pin = self.pending_picker_selection_pin.clone();
             self.queue_pending_selection(id);
-            let content_save_needed = self.save_status == SaveStatus::Dirty;
-            let metadata_save_needed = self.metadata_dirty;
-            if content_save_needed {
-                self.save_now();
-            }
-            if metadata_save_needed {
-                self.save_metadata_now();
-            }
-            let content_save_dispatched = !content_save_needed || self.save_in_flight;
-            let metadata_save_dispatched = !metadata_save_needed || self.metadata_save_in_flight;
-            if !content_save_dispatched || !metadata_save_dispatched {
-                rollback_deferred_save_dispatches(self, content_save_needed, metadata_save_needed);
+            if !self.dispatch_deferred_saves() {
                 self.pending_selection_id = previous_pending_selection;
                 self.pending_editor_open = previous_editor_open;
                 self.pending_picker_selection_pin = previous_picker_pin;
                 return false;
             }
-            self.cancel_pending_delete();
-            self.set_status("Saving current paste before switching...");
-            return true;
-        }
-        let save_in_progress = self.save_in_flight
-            || self.metadata_save_in_flight
-            || self.save_status == SaveStatus::Saving;
-        if save_in_progress {
+        } else {
             self.queue_pending_selection(id);
-            self.cancel_pending_delete();
-            self.set_status("Saving current paste before switching...");
-            return true;
         }
-        self.apply_selection_now(id)
+        self.cancel_pending_delete();
+        self.set_status("Saving current paste before switching...");
+        true
     }
 
     /// Queues `id` as the selection to apply once saves and workflow fences clear,
@@ -227,7 +214,7 @@ impl LocalPasteApp {
                 return;
             }
             if let Some(prev) = self.selected_id.replace(id.clone()) {
-                self.release_paste_lock(prev.as_str());
+                self.release_paste_lock(prev.as_str(), true);
             }
         }
         self.sync_editor_metadata(&paste);
@@ -302,7 +289,7 @@ impl LocalPasteApp {
             self.pending_editor_open = None;
         }
         if let Some(prev) = self.selected_id.replace(id.clone()) {
-            self.release_paste_lock(prev.as_str());
+            self.release_paste_lock(prev.as_str(), true);
         }
         self.reset_selection_editor_state();
         if !self.dispatch_backend_cmd(CoreCmd::GetPaste {
@@ -345,7 +332,7 @@ impl LocalPasteApp {
         }
         self.cancel_pending_delete();
         if let Some(prev) = self.selected_id.take() {
-            self.release_paste_lock(prev.as_str());
+            self.release_paste_lock(prev.as_str(), true);
         }
         self.reset_selection_editor_state();
     }

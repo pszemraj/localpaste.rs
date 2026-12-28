@@ -3,6 +3,30 @@
 use super::{LocalPasteApp, SaveStatus};
 use std::time::Instant;
 
+impl LocalPasteApp {
+    /// Dispatches outstanding saves before a selection or delete transition.
+    ///
+    /// # Returns
+    /// Whether every required save is queued or already awaits acknowledgment.
+    pub(super) fn dispatch_deferred_saves(&mut self) -> bool {
+        let save_content = self.save_status == SaveStatus::Dirty;
+        let save_metadata = self.metadata_dirty;
+        if save_content {
+            self.save_now();
+        }
+        if save_metadata {
+            self.save_metadata_now();
+        }
+        if (save_content && !self.save_in_flight)
+            || (save_metadata && !self.metadata_save_in_flight)
+        {
+            rollback_deferred_save_dispatches(self, save_content, save_metadata);
+            return false;
+        }
+        true
+    }
+}
+
 /// Rolls back local in-flight flags after a multi-save deferred workflow fails.
 ///
 /// # Arguments

@@ -7,11 +7,12 @@ mod search;
 mod selection;
 mod selection_load;
 
+use super::delete_flow::PickerDeleteOutcome;
 use super::util::parse_tags_csv;
 use super::{
     EditorOpenTarget, ExportCompletion, LocalPasteApp, MetadataDraftSnapshot, PendingEditorOpen,
-    SaveStatus, SidebarCollection, BACKEND_EVENT_POLL_INTERVAL, BACKEND_EVENT_POLL_WINDOW,
-    PALETTE_SEARCH_LIMIT, SEARCH_DEBOUNCE,
+    SaveStatus, SidebarCollection, ToastAction, BACKEND_EVENT_POLL_INTERVAL,
+    BACKEND_EVENT_POLL_WINDOW, PALETTE_SEARCH_LIMIT, SEARCH_DEBOUNCE,
 };
 use crate::backend::{CoreCmd, CoreErrorSource, CoreEvent, PasteSummary};
 use eframe::egui;
@@ -213,7 +214,7 @@ impl LocalPasteApp {
         self.pending_editor_open = None;
         self.pending_picker_selection_pin = None;
         let picker_delete_pending = self.picker_delete_transition_active();
-        self.clear_picker_delete_transition();
+        self.picker_delete_transition = None;
         self.cancel_pending_delete();
         let picker_search_pending = std::mem::take(&mut self.palette_search_pending);
         if picker_search_pending {
@@ -312,7 +313,8 @@ impl LocalPasteApp {
                 let paste_id = paste.id.clone();
                 self.restored_selection_id = None;
                 self.select_loaded_paste(paste);
-                self.clear_picker_delete_transition_for_replacement(paste_id.as_str());
+                let _ =
+                    self.take_picker_delete_transition(&paste_id, PickerDeleteOutcome::Replacement);
             }
             CoreEvent::PasteCopyLoaded { paste, request_id } => {
                 self.apply_palette_copy_loaded(paste, request_id)
@@ -477,10 +479,22 @@ impl LocalPasteApp {
                 self.fail_palette_search(message);
             }
             CoreEvent::PasteDeleted { id, undo_token } => {
-                self.apply_paste_deleted(id, undo_token);
+                let was_selected = self.apply_paste_deleted(&id);
+                let message = match (was_selected, undo_token.is_some()) {
+                    (true, true) => "Paste deleted.",
+                    (true, false) => "Paste deleted. Undo unavailable.",
+                    (false, true) => "Paste deleted; list refreshed.",
+                    (false, false) => "Paste deleted; list refreshed. Undo unavailable.",
+                };
+                if let Some(undo_token) = undo_token {
+                    self.notify_with_action(message, ToastAction::UndoDelete { undo_token });
+                } else {
+                    self.notify(message);
+                }
+                self.request_refresh();
             }
             CoreEvent::PasteDeleteFailed { id, message } => {
-                self.clear_picker_delete_transition_for_deleted(id.as_str());
+                let _ = self.take_picker_delete_transition(&id, PickerDeleteOutcome::Delete);
                 if self.pending_delete_id.as_deref() == Some(id.as_str()) {
                     self.cancel_pending_delete();
                 }
@@ -529,14 +543,7 @@ impl LocalPasteApp {
                 self.remove_undo_toast(&undo_token);
             }
             CoreEvent::PasteMissing { id } | CoreEvent::PasteSelectionMissing { id, .. } => {
-                self.clear_picker_delete_transition_for_replacement(id.as_str());
-                if self
-                    .picker_delete_transition
-                    .as_ref()
-                    .is_some_and(|transition| transition.replacement_id.is_none())
-                {
-                    self.clear_picker_delete_transition_for_deleted(id.as_str());
-                }
+                let _ = self.take_picker_delete_transition(&id, PickerDeleteOutcome::Missing);
                 self.all_pastes.retain(|paste| paste.id != id);
                 self.pastes.retain(|paste| paste.id != id);
                 self.clear_picker_selection_context_for(id.as_str());
@@ -567,7 +574,7 @@ impl LocalPasteApp {
                 self.request_refresh();
             }
             CoreEvent::PasteLoadFailed { id, message, .. } => {
-                self.clear_picker_delete_transition_for_replacement(id.as_str());
+                let _ = self.take_picker_delete_transition(&id, PickerDeleteOutcome::Replacement);
                 self.clear_picker_selection_context_for(id.as_str());
                 self.clear_selection();
                 self.notify(message);
@@ -605,7 +612,8 @@ impl LocalPasteApp {
                     }
                     CoreErrorSource::SaveMetadata if self.metadata_save_in_flight => {
                         if let Some(id) = self.pending_delete_id.clone() {
-                            self.clear_picker_delete_transition_for_deleted(id.as_str());
+                            let _ = self
+                                .take_picker_delete_transition(&id, PickerDeleteOutcome::Delete);
                         }
                         self.cancel_pending_delete();
                         self.metadata_dirty = true;
@@ -622,7 +630,8 @@ impl LocalPasteApp {
                     }
                     CoreErrorSource::SaveContent if self.save_in_flight => {
                         if let Some(id) = self.pending_delete_id.clone() {
-                            self.clear_picker_delete_transition_for_deleted(id.as_str());
+                            let _ = self
+                                .take_picker_delete_transition(&id, PickerDeleteOutcome::Delete);
                         }
                         self.cancel_pending_delete();
                         if self.save_status == SaveStatus::Saving {

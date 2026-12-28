@@ -455,7 +455,7 @@ impl LocalPasteApp {
         }
     }
 
-    fn release_paste_lock(&mut self, id: &str) {
+    fn release_paste_lock(&mut self, id: &str, notify_on_failure: bool) {
         if id == NAV_PROBE_PASTE_ID && self.nav_probe.is_some() {
             return;
         }
@@ -464,7 +464,9 @@ impl LocalPasteApp {
                 "failed to release paste lock '{}' for GUI owner: {}",
                 id, err
             );
-            self.notify("Lock release failed; restart app if edits remain blocked.");
+            if notify_on_failure {
+                self.notify("Lock release failed; restart app if edits remain blocked.");
+            }
         }
     }
 
