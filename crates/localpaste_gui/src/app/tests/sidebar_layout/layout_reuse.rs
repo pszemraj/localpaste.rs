@@ -6,7 +6,7 @@ use std::rc::Rc;
 #[test]
 fn sidebar_frames_reuse_the_list_layout_until_a_row_changes() {
     let mut harness = make_app();
-    let rows = long_sidebar_list(200);
+    let rows = sidebar_rows(200, None);
     harness.app.all_pastes = rows.clone();
     harness.app.pastes = rows.into();
     harness.app.select_paste("paste-0".to_string());

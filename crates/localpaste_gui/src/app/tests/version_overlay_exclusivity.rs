@@ -510,13 +510,9 @@ fn diff_focuses_its_query_on_every_toolbar_open() {
     for open in 1..=3 {
         let output = run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
         let diff_button = rendered_label_center(&output, "Diff");
-        for pressed in [true, false] {
-            assert_accessible_focus(&run_discovery_frame_once(
-                &mut harness.app,
-                &ctx,
-                primary_pointer_events(diff_button, pressed),
-            ));
-        }
+        click_primary(diff_button, None, |events| {
+            assert_accessible_focus(&run_discovery_frame_once(&mut harness.app, &ctx, events));
+        });
         for _ in 0..3 {
             assert_accessible_focus(&run_discovery_frame_once(
                 &mut harness.app,

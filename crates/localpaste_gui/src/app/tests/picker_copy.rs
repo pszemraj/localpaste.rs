@@ -278,16 +278,16 @@ fn review_regression_editor_and_toolbar_copies_supersede_picker_requests() {
             let label = if action == "toolbar link" {
                 // Copy Link lives in the toolbar's More menu.
                 let more = rendered_label_center(&output, MORE_MENU_LABEL);
-                for pressed in [true, false] {
+                click_primary(more, None, |events| {
                     run_full_update_with_input(
                         &mut harness.app,
                         &ctx,
                         egui::RawInput {
-                            events: primary_pointer_events(more, pressed),
+                            events,
                             ..Default::default()
                         },
-                    );
-                }
+                    )
+                });
                 // The menu's first frame is an invisible sizing pass.
                 output =
                     run_full_update_with_input(&mut harness.app, &ctx, egui::RawInput::default());
@@ -296,16 +296,16 @@ fn review_regression_editor_and_toolbar_copies_supersede_picker_requests() {
                 "Copy"
             };
             let pos = rendered_label_center(&output, label);
-            for pressed in [true, false] {
+            click_primary(pos, None, |events| {
                 outputs.push(run_full_update_with_input(
                     &mut harness.app,
                     &ctx,
                     egui::RawInput {
-                        events: primary_pointer_events(pos, pressed),
+                        events,
                         ..Default::default()
                     },
                 ));
-            }
+            });
             outputs.push(run_full_update_with_input(
                 &mut harness.app,
                 &ctx,

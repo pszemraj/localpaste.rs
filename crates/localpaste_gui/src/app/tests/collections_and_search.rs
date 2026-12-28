@@ -737,8 +737,9 @@ fn sidebar_search_failure_retains_rows_and_retries_only_when_requested() {
     let ctx = egui::Context::default();
     let output = run_full_update_with_input(&mut harness.app, &ctx, egui::RawInput::default());
     let retry = rendered_label_center(&output, "Retry search");
-    run_full_update(&mut harness.app, &ctx, primary_pointer_events(retry, true));
-    run_full_update(&mut harness.app, &ctx, primary_pointer_events(retry, false));
+    click_primary(retry, None, |events| {
+        run_full_update(&mut harness.app, &ctx, events)
+    });
     harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(matches!(recv_cmd(&harness.cmd_rx), CoreCmd::SearchPastes {
         scope: SearchScope::Body, query, language, ..

@@ -185,9 +185,7 @@ fn help_dismissal_skips_a_properties_field_closed_behind_it() {
     assert!(harness.app.shortcut_help_open);
     // Help leaves the drawer's Close button uncovered and clickable.
     let close = label_rects(&output, "Close", |pos| pos.x > 600.0)[0].center();
-    for pressed in [true, false] {
-        frame(&mut harness.app, primary_pointer_events(close, pressed));
-    }
+    click_primary(close, None, |events| frame(&mut harness.app, events));
     assert!(!harness.app.properties_drawer_open);
     assert!(harness.app.shortcut_help_open);
     frame(&mut harness.app, vec![]);
@@ -369,13 +367,9 @@ fn open_picker_scope_menu_owns_arrows_enter_and_escape() {
             .last()
             .expect("picker scope menu button")
             .center();
-        for pressed in [true, false] {
-            frame(
-                &mut harness.app,
-                &ctx,
-                primary_pointer_events(scope_button, pressed),
-            );
-        }
+        click_primary(scope_button, None, |events| {
+            frame(&mut harness.app, &ctx, events)
+        });
         assert!(egui::Popup::is_any_open(&ctx), "the scope menu is open");
 
         frame(
@@ -438,13 +432,9 @@ fn opening_discovery_closes_a_menu_left_open_behind_it() {
             .first()
             .expect("sidebar scope menu button")
             .center();
-        for pressed in [true, false] {
-            frame(
-                &mut harness.app,
-                &ctx,
-                primary_pointer_events(sidebar_scope, pressed),
-            );
-        }
+        click_primary(sidebar_scope, None, |events| {
+            frame(&mut harness.app, &ctx, events)
+        });
         assert!(
             egui::Popup::is_any_open(&ctx),
             "the sidebar scope menu is open"
@@ -524,13 +514,7 @@ fn failed_picker_search_stays_visible_until_explicit_retry() {
     );
     assert!(harness.app.palette_search_last_input_at.is_none());
     let retry = rendered_label_center(&output, "Retry");
-    for pressed in [true, false] {
-        frame(
-            &mut harness.app,
-            &ctx,
-            primary_pointer_events(retry, pressed),
-        );
-    }
+    click_primary(retry, None, |events| frame(&mut harness.app, &ctx, events));
     harness.app.maybe_dispatch_search(SearchSurface::Picker);
     assert!(
         matches!(recv_cmd(&harness.cmd_rx), CoreCmd::SearchPalette { query, .. } if query == "needle")

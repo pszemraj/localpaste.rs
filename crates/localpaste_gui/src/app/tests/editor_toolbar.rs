@@ -19,8 +19,7 @@ fn input_at(width: f32) -> egui::RawInput {
 }
 
 fn render_at(app: &mut LocalPasteApp, ctx: &egui::Context, width: f32) -> egui::FullOutput {
-    let _ = run_full_update_with_input(app, ctx, input_at(width));
-    run_full_update_with_input(app, ctx, input_at(width))
+    run_frames(2, || run_full_update_with_input(app, ctx, input_at(width)))
 }
 
 /// Rendered rect of an exact text label right of the 300-point sidebar.
@@ -30,22 +29,23 @@ fn editor_text_rect(output: &egui::FullOutput, label: &str) -> Option<egui::Rect
         .next()
 }
 
-fn click(
+fn click_toolbar(
     app: &mut LocalPasteApp,
     ctx: &egui::Context,
     width: f32,
     pos: egui::Pos2,
+    first_input: Option<egui::Event>,
 ) -> egui::FullOutput {
-    for pressed in [true, false] {
-        let _ = run_full_update_with_input(
+    click_primary(pos, first_input, |events| {
+        run_full_update_with_input(
             app,
             ctx,
             egui::RawInput {
-                events: primary_pointer_events(pos, pressed),
+                events,
                 ..input_at(width)
             },
-        );
-    }
+        )
+    });
     render_at(app, ctx, width)
 }
 
@@ -197,7 +197,7 @@ fn narrow_toolbar_moves_actions_to_a_second_row_without_overlap() {
         pane_rect(label);
     }
     let apply = pane_rect("Apply").center();
-    let _ = click(&mut harness.app, &ctx, MIN_WINDOW_SIZE[0], apply);
+    let _ = click_toolbar(&mut harness.app, &ctx, MIN_WINDOW_SIZE[0], apply, None);
     assert!(metadata_save_dispatched(&harness.cmd_rx));
 }
 
@@ -217,7 +217,7 @@ fn tag_chips_cap_at_three_with_an_overflow_count() {
 
     // The overflow chip opens Properties, where every tag is editable.
     let more_tags = editor_text_rect(&output, "+2").unwrap().center();
-    click(&mut harness.app, &ctx, 1372.0, more_tags);
+    click_toolbar(&mut harness.app, &ctx, 1372.0, more_tags, None);
     assert!(harness.app.properties_drawer_open);
 }
 
@@ -291,7 +291,7 @@ fn more_menu_holds_the_secondary_actions() {
     );
 
     let more = editor_text_rect(&output, MORE_MENU_LABEL).unwrap().center();
-    let output = click(&mut harness.app, &ctx, 1372.0, more);
+    let output = click_toolbar(&mut harness.app, &ctx, 1372.0, more, None);
     for label in MENU_ACTIONS {
         assert!(
             editor_text_rect(&output, label).is_some(),
@@ -299,7 +299,7 @@ fn more_menu_holds_the_secondary_actions() {
         );
     }
     let properties = editor_text_rect(&output, "Properties").unwrap().center();
-    let output = click(&mut harness.app, &ctx, 1372.0, properties);
+    let output = click_toolbar(&mut harness.app, &ctx, 1372.0, properties, None);
     assert!(harness.app.properties_drawer_open);
     assert!(
         editor_text_rect(&output, "Copy Link").is_none(),
@@ -357,15 +357,6 @@ enum LanguageCombo {
     Drawer,
 }
 
-/// Renders the app and returns the center of `combo`'s `Auto` selected text.
-fn auto_combo_center(
-    app: &mut LocalPasteApp,
-    ctx: &egui::Context,
-    combo: LanguageCombo,
-) -> egui::Pos2 {
-    combo_center(app, ctx, combo, "Auto")
-}
-
 /// Renders the app and returns the center of `combo`'s selected text `label`.
 fn combo_center(
     app: &mut LocalPasteApp,
@@ -394,30 +385,21 @@ fn popup_option_rects(
         .collect()
 }
 
-/// Renders enough frames for egui's animated popup scroll to finish.
-fn settle_popup_scroll(app: &mut LocalPasteApp, ctx: &egui::Context) -> egui::FullOutput {
-    let mut output = render_at(app, ctx, LANGUAGE_COMBO_FRAME_WIDTH);
-    for _ in 0..10 {
-        output = render_at(app, ctx, LANGUAGE_COMBO_FRAME_WIDTH);
-    }
-    output
-}
-
-/// Shows `combo` with auto-detect active, opens its popup, and returns the combo center.
+/// Opens the requested language combo and returns its center.
 fn open_language_combo(
     app: &mut LocalPasteApp,
     ctx: &egui::Context,
     combo: LanguageCombo,
+    label: &str,
 ) -> egui::Pos2 {
     app.properties_drawer_open = matches!(combo, LanguageCombo::Drawer);
-    let combo_center = auto_combo_center(app, ctx, combo);
-    assert!(!app.edit_language_is_manual && !app.metadata_dirty);
-    let opened = click(app, ctx, LANGUAGE_COMBO_FRAME_WIDTH, combo_center);
-    assert!(
-        !popup_option_rects(&opened, "Auto", combo_center).is_empty(),
-        "the language popup is open"
-    );
-    combo_center
+    let center = combo_center(app, ctx, combo, label);
+    let opened = click_toolbar(app, ctx, LANGUAGE_COMBO_FRAME_WIDTH, center, None);
+    assert!(egui::Popup::is_any_open(ctx), "the language popup is open");
+    if label == "Auto" {
+        assert!(!popup_option_rects(&opened, "Auto", center).is_empty());
+    }
+    center
 }
 
 /// Types prefixes into `combo`'s open popup and asserts each lands on its language.
@@ -425,7 +407,8 @@ fn assert_prefix_typing_selects_languages(combo: LanguageCombo) {
     let mut harness = make_app();
     let app = &mut harness.app;
     let ctx = egui::Context::default();
-    let combo_center = open_language_combo(app, &ctx, combo);
+    assert!(!app.edit_language_is_manual && !app.metadata_dirty);
+    let combo_center = open_language_combo(app, &ctx, combo, "Auto");
     assert!(
         popup_option_rects(
             &render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH),
@@ -443,7 +426,7 @@ fn assert_prefix_typing_selects_languages(combo: LanguageCombo) {
         app.metadata_dirty,
         "a type-ahead jump dirties metadata like a click"
     );
-    let settled = settle_popup_scroll(app, &ctx);
+    let settled = run_frames(11, || render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH));
     assert!(
         !popup_option_rects(&settled, "Python", combo_center).is_empty(),
         "the popup scrolled the Python option into view"
@@ -491,7 +474,8 @@ fn repeating_a_letter_cycles_through_the_languages_starting_with_it() {
         let mut harness = make_app();
         let app = &mut harness.app;
         let ctx = egui::Context::default();
-        let _ = open_language_combo(app, &ctx, combo);
+        assert!(!app.edit_language_is_manual && !app.metadata_dirty);
+        let _ = open_language_combo(app, &ctx, combo, "Auto");
 
         let _ = type_keys(app, &ctx, "p", TYPEAHEAD_PAUSE);
         assert_eq!(app.edit_language.as_deref(), Some("perl"));
@@ -507,7 +491,8 @@ fn language_type_ahead_buffer_resets_after_a_pause() {
     let mut harness = make_app();
     let app = &mut harness.app;
     let ctx = egui::Context::default();
-    let _ = open_language_combo(app, &ctx, LanguageCombo::Toolbar);
+    assert!(!app.edit_language_is_manual && !app.metadata_dirty);
+    let _ = open_language_combo(app, &ctx, LanguageCombo::Toolbar, "Auto");
 
     let _ = type_keys(app, &ctx, "p", TYPEAHEAD_PAUSE);
     let _ = type_keys(app, &ctx, "y", 0.9);
@@ -544,8 +529,8 @@ fn typing_with_language_combos_closed_keeps_the_choice() {
     assert_eq!(app.edit_language, None);
     assert!(!app.metadata_dirty);
 
-    let toolbar_combo = auto_combo_center(app, &ctx, LanguageCombo::Toolbar);
-    let _ = click(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH, toolbar_combo);
+    let toolbar_combo = combo_center(app, &ctx, LanguageCombo::Toolbar, "Auto");
+    let _ = click_toolbar(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH, toolbar_combo, None);
     let _ = type_keys(app, &ctx, "p", TYPEAHEAD_PAUSE);
     assert_eq!(app.edit_language.as_deref(), Some("perl"));
     let _ = press_key(app, &ctx, egui::Key::Enter);
@@ -561,7 +546,7 @@ fn typing_with_language_combos_closed_keeps_the_choice() {
         .first()
         .expect("toolbar combo shows Perl")
         .center();
-    let _ = click(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH, perl_combo);
+    let _ = click_toolbar(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH, perl_combo, None);
     let _ = type_keys(app, &ctx, "y", KEYSTROKE_GAP);
     assert_eq!(app.edit_language.as_deref(), Some("yaml"));
 
@@ -577,12 +562,12 @@ fn language_letter_jump_does_not_type_into_previously_focused_fields() {
         let mut harness = make_app();
         let app = &mut harness.app;
         let ctx = egui::Context::default();
-        let combo_center = auto_combo_center(app, &ctx, LanguageCombo::Toolbar);
+        let combo_center = combo_center(app, &ctx, LanguageCombo::Toolbar, "Auto");
         ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(focused)));
         let _ = render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH);
         assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new(focused))));
 
-        let _ = click(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH, combo_center);
+        let _ = click_toolbar(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH, combo_center, None);
         let _ = type_keys(app, &ctx, "m", TYPEAHEAD_PAUSE);
         assert_eq!(app.edit_language.as_deref(), Some("markdown"), "{focused}");
         assert_eq!(
@@ -619,20 +604,6 @@ fn load_language(app: &mut LocalPasteApp, language: Option<&str>, is_manual: boo
     app.selected_paste = Some(paste);
 }
 
-/// Shows `combo` with `label` as its selected text, opens its popup, and returns the combo center.
-fn open_combo_showing(
-    app: &mut LocalPasteApp,
-    ctx: &egui::Context,
-    combo: LanguageCombo,
-    label: &str,
-) -> egui::Pos2 {
-    app.properties_drawer_open = matches!(combo, LanguageCombo::Drawer);
-    let center = combo_center(app, ctx, combo, label);
-    let _ = click(app, ctx, LANGUAGE_COMBO_FRAME_WIDTH, center);
-    assert!(egui::Popup::is_any_open(ctx), "the language popup is open");
-    center
-}
-
 /// Whether any command sent since the last drain saves metadata.
 fn metadata_save_dispatched(cmd_rx: &Receiver<CoreCmd>) -> bool {
     cmd_rx
@@ -657,7 +628,7 @@ fn escape_cancels_toolbar_type_ahead_and_leaves_nothing_to_save() {
         let app = &mut harness.app;
         let ctx = egui::Context::default();
         load_language(app, language, is_manual);
-        let _ = open_combo_showing(app, &ctx, LanguageCombo::Toolbar, label);
+        let _ = open_language_combo(app, &ctx, LanguageCombo::Toolbar, label);
 
         let _ = type_keys(app, &ctx, "py", TYPEAHEAD_PAUSE);
         assert_eq!(app.edit_language.as_deref(), Some("python"), "{label}");
@@ -690,7 +661,8 @@ fn enter_accepts_toolbar_type_ahead_and_closes_the_popup() {
     let mut harness = make_app();
     let app = &mut harness.app;
     let ctx = egui::Context::default();
-    let _ = open_language_combo(app, &ctx, LanguageCombo::Toolbar);
+    assert!(!app.edit_language_is_manual && !app.metadata_dirty);
+    let _ = open_language_combo(app, &ctx, LanguageCombo::Toolbar, "Auto");
     let _ = type_keys(app, &ctx, "py", TYPEAHEAD_PAUSE);
 
     let output = press_key(app, &ctx, egui::Key::Enter);
@@ -703,7 +675,13 @@ fn enter_accepts_toolbar_type_ahead_and_closes_the_popup() {
     // Apply is enabled and saves the accepted language.
     let _ = metadata_save_dispatched(&harness.cmd_rx);
     let apply = editor_text_rect(&output, "Apply").expect("Apply").center();
-    let _ = click(&mut harness.app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH, apply);
+    let _ = click_toolbar(
+        &mut harness.app,
+        &ctx,
+        LANGUAGE_COMBO_FRAME_WIDTH,
+        apply,
+        None,
+    );
     let saved = harness.cmd_rx.try_iter().find_map(|cmd| match cmd {
         CoreCmd::UpdatePasteMeta {
             language,
@@ -721,7 +699,8 @@ fn escape_cancels_drawer_type_ahead_and_closes_only_the_popup() {
     let app = &mut harness.app;
     let ctx = egui::Context::default();
     app.open_editor_find();
-    let _ = open_language_combo(app, &ctx, LanguageCombo::Drawer);
+    assert!(!app.edit_language_is_manual && !app.metadata_dirty);
+    let _ = open_language_combo(app, &ctx, LanguageCombo::Drawer, "Auto");
     let _ = type_keys(app, &ctx, "py", TYPEAHEAD_PAUSE);
     assert_eq!(app.edit_language.as_deref(), Some("python"));
 
@@ -746,7 +725,7 @@ fn escape_keeps_metadata_dirty_for_a_name_edited_before_the_popup() {
     let ctx = egui::Context::default();
     app.edit_name = "Alpha renamed".to_string();
     app.metadata_dirty = true;
-    let _ = open_combo_showing(app, &ctx, LanguageCombo::Toolbar, "Auto");
+    let _ = open_language_combo(app, &ctx, LanguageCombo::Toolbar, "Auto");
     let _ = type_keys(app, &ctx, "py", TYPEAHEAD_PAUSE);
 
     let _ = press_key(app, &ctx, egui::Key::Escape);
@@ -761,7 +740,7 @@ fn escape_keeps_a_language_detected_while_the_popup_was_open() {
     let mut harness = make_app();
     let app = &mut harness.app;
     let ctx = egui::Context::default();
-    let _ = open_combo_showing(app, &ctx, LanguageCombo::Toolbar, "Auto");
+    let _ = open_language_combo(app, &ctx, LanguageCombo::Toolbar, "Auto");
 
     // A content save detects and locks a language while the popup is open.
     let mut saved = app.selected_paste.clone().expect("selected paste");
@@ -791,7 +770,8 @@ fn escape_after_switching_pastes_leaves_the_new_paste_alone() {
     let mut harness = make_app();
     let app = &mut harness.app;
     let ctx = egui::Context::default();
-    let _ = open_language_combo(app, &ctx, LanguageCombo::Toolbar);
+    assert!(!app.edit_language_is_manual && !app.metadata_dirty);
+    let _ = open_language_combo(app, &ctx, LanguageCombo::Toolbar, "Auto");
 
     // Another paste can finish loading while the popup is open, such as one
     // selected just before the popup opened.

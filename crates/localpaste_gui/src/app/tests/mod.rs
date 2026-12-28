@@ -364,6 +364,80 @@ fn primary_pointer_events(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
     ]
 }
 
+fn click_primary<T>(
+    pos: egui::Pos2,
+    first_input: Option<egui::Event>,
+    mut frame: impl FnMut(Vec<egui::Event>) -> T,
+) {
+    let mut press = primary_pointer_events(pos, true);
+    press.extend(first_input);
+    frame(press);
+    frame(primary_pointer_events(pos, false));
+}
+
+fn run_frames(count: usize, mut frame: impl FnMut() -> egui::FullOutput) -> egui::FullOutput {
+    assert!(count > 0);
+    let mut output = frame();
+    for _ in 1..count {
+        output = frame();
+    }
+    output
+}
+
+fn viewport_rect([width, height]: [f32; 2]) -> egui::Rect {
+    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))
+}
+
+fn frame_in_viewport(
+    app: &mut LocalPasteApp,
+    ctx: &egui::Context,
+    size: [f32; 2],
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    run_full_update_with_input(
+        app,
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(viewport_rect(size)),
+            events,
+            ..Default::default()
+        },
+    )
+}
+
+fn window_area(ctx: &egui::Context, id: egui::Id) -> egui::Rect {
+    ctx.memory(|memory| memory.area_rect(id))
+        .unwrap_or_else(|| panic!("window {id:?} should have an area"))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum VersionModal {
+    Diff,
+    History,
+}
+
+impl VersionModal {
+    fn id(self) -> egui::Id {
+        egui::Id::new(match self {
+            Self::Diff => "Diff",
+            Self::History => "History",
+        })
+    }
+
+    fn open(self, app: &mut LocalPasteApp) {
+        match self {
+            Self::Diff => app.open_diff_modal(),
+            Self::History => app.open_history_modal(),
+        }
+    }
+}
+
+fn settled_repaint_delay(app: &mut LocalPasteApp, ctx: &egui::Context, frames: usize) -> Duration {
+    run_frames(frames, || run_discovery_frame_once(app, ctx, vec![])).viewport_output
+        [&egui::ViewportId::ROOT]
+        .repaint_delay
+}
+
 /// Runs a full app update pass with the supplied raw egui events.
 ///
 /// # Arguments

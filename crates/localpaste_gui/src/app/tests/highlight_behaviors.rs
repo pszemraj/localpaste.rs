@@ -61,31 +61,12 @@ fn editor_line_index_tracks_lines_and_trailing_newlines() {
 
 fn assert_virtual_selection_text(
     content: &str,
-    start: (usize, usize),
-    end: (usize, usize),
     expected: &str,
+    select: impl FnOnce(&mut LocalPasteApp),
 ) {
     let mut harness = make_app();
     harness.app.reset_virtual_editor(content);
-    let len = harness.app.virtual_editor_buffer.len_chars();
-    let start = harness
-        .app
-        .virtual_editor_buffer
-        .line_col_to_char(start.0, start.1);
-    let end = harness
-        .app
-        .virtual_editor_buffer
-        .line_col_to_char(end.0, end.1);
-    harness.app.virtual_editor_state.set_cursor(start, len);
-    harness.app.virtual_editor_state.move_cursor(end, len, true);
-    let copied = harness.app.virtual_selected_text().expect("copied text");
-    assert_eq!(copied, expected);
-}
-
-fn assert_virtual_select_line_text(content: &str, line: usize, expected: &str) {
-    let mut harness = make_app();
-    harness.app.reset_virtual_editor(content);
-    harness.app.virtual_select_line(line);
+    select(&mut harness.app);
     let copied = harness.app.virtual_selected_text().expect("copied text");
     assert_eq!(copied, expected);
 }
@@ -98,7 +79,13 @@ fn virtual_selection_text_matrix_preserves_line_boundaries() {
     ];
 
     for (content, start, end, expected) in cases {
-        assert_virtual_selection_text(content, start, end, expected);
+        assert_virtual_selection_text(content, expected, |app| {
+            let len = app.virtual_editor_buffer.len_chars();
+            let start = app.virtual_editor_buffer.line_col_to_char(start.0, start.1);
+            let end = app.virtual_editor_buffer.line_col_to_char(end.0, end.1);
+            app.virtual_editor_state.set_cursor(start, len);
+            app.virtual_editor_state.move_cursor(end, len, true);
+        });
     }
 }
 
@@ -106,7 +93,7 @@ fn virtual_selection_text_matrix_preserves_line_boundaries() {
 fn virtual_select_line_matrix_handles_terminal_and_non_terminal_lines() {
     let cases = [("one\ntwo\nthree", 1, "two\n"), ("one\ntwo", 1, "two")];
     for (content, line, expected) in cases {
-        assert_virtual_select_line_text(content, line, expected);
+        assert_virtual_selection_text(content, expected, |app| app.virtual_select_line(line));
     }
 }
 

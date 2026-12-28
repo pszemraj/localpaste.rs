@@ -3,40 +3,21 @@
 use super::*;
 use crate::app::virtual_editor::PlatformFlavor;
 
-/// Clicks the rendered text field `id`, which gives it keyboard focus.
-fn click_field(app: &mut LocalPasteApp, ctx: &egui::Context, id: &str) {
+/// Focuses a field by pointer, optionally typing in the same batch as the press.
+fn click_field(app: &mut LocalPasteApp, ctx: &egui::Context, id: &str, typed: Option<&str>) {
     let _ = render_at(app, ctx, LANGUAGE_COMBO_FRAME_WIDTH);
     let center = ctx
         .read_response(egui::Id::new(id))
         .unwrap_or_else(|| panic!("{id} is rendered"))
         .rect
         .center();
-    let _ = click(app, ctx, LANGUAGE_COMBO_FRAME_WIDTH, center);
-    assert!(field_focused(ctx, id), "{id} has focus after a click");
-}
-
-/// Clicks the field `id` with `typed` in the same input batch, as a fast typist's
-/// first keystroke can arrive with the click that focuses the field.
-fn click_field_typing(app: &mut LocalPasteApp, ctx: &egui::Context, id: &str, typed: &str) {
-    let _ = render_at(app, ctx, LANGUAGE_COMBO_FRAME_WIDTH);
-    let center = ctx
-        .read_response(egui::Id::new(id))
-        .unwrap_or_else(|| panic!("{id} is rendered"))
-        .rect
-        .center();
-    let mut events = primary_pointer_events(center, true);
-    events.push(egui::Event::Text(typed.to_string()));
-    for events in [events, primary_pointer_events(center, false)] {
-        let _ = run_full_update_with_input(
-            app,
-            ctx,
-            egui::RawInput {
-                events,
-                ..input_at(LANGUAGE_COMBO_FRAME_WIDTH)
-            },
-        );
-    }
-    let _ = render_at(app, ctx, LANGUAGE_COMBO_FRAME_WIDTH);
+    click_toolbar(
+        app,
+        ctx,
+        LANGUAGE_COMBO_FRAME_WIDTH,
+        center,
+        typed.map(|text| egui::Event::Text(text.to_string())),
+    );
     assert!(field_focused(ctx, id), "{id} has focus after a click");
 }
 
@@ -59,7 +40,7 @@ fn saved_names(cmd_rx: &Receiver<CoreCmd>) -> Vec<Option<String>> {
 fn escape_in_the_title_restores_its_name_and_saves_nothing() {
     let mut harness = make_app();
     let ctx = egui::Context::default();
-    click_field(&mut harness.app, &ctx, TITLE_INPUT_ID);
+    click_field(&mut harness.app, &ctx, TITLE_INPUT_ID, None);
     let _ = type_keys(&mut harness.app, &ctx, "Z", KEYSTROKE_GAP);
     assert_eq!(harness.app.edit_name, "AlphaZ");
     assert!(harness.app.metadata_dirty);
@@ -79,7 +60,7 @@ fn escape_in_the_title_restores_its_name_and_saves_nothing() {
     );
 
     // Enter still commits a rename.
-    click_field(&mut harness.app, &ctx, TITLE_INPUT_ID);
+    click_field(&mut harness.app, &ctx, TITLE_INPUT_ID, None);
     let _ = type_keys(&mut harness.app, &ctx, "Z", KEYSTROKE_GAP);
     let _ = press_key(&mut harness.app, &ctx, egui::Key::Enter);
     assert_eq!(
@@ -93,7 +74,7 @@ fn escape_in_the_title_restores_its_name_and_saves_nothing() {
 fn clicking_away_from_the_title_still_commits_the_rename() {
     let mut harness = make_app();
     let ctx = egui::Context::default();
-    click_field(&mut harness.app, &ctx, TITLE_INPUT_ID);
+    click_field(&mut harness.app, &ctx, TITLE_INPUT_ID, None);
     let _ = type_keys(&mut harness.app, &ctx, "Z", KEYSTROKE_GAP);
     let _ = saved_names(&harness.cmd_rx);
 
@@ -102,7 +83,13 @@ fn clicking_away_from_the_title_still_commits_the_rename() {
     let apply = editor_text_rect(&output, "Apply").expect("Apply");
     let copy = editor_text_rect(&output, "Copy").expect("Copy");
     let away = egui::pos2((apply.right() + copy.left()) / 2.0, apply.center().y);
-    let _ = click(&mut harness.app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH, away);
+    let _ = click_toolbar(
+        &mut harness.app,
+        &ctx,
+        LANGUAGE_COMBO_FRAME_WIDTH,
+        away,
+        None,
+    );
     assert!(!field_focused(&ctx, TITLE_INPUT_ID));
     assert_eq!(saved_names(&harness.cmd_rx), [Some("AlphaZ".to_string())]);
 }
@@ -120,7 +107,7 @@ fn escape_in_the_title_keeps_earlier_metadata_edits_staged() {
             app.edit_language_is_manual = true;
         }
         app.metadata_dirty = true;
-        click_field(app, &ctx, TITLE_INPUT_ID);
+        click_field(app, &ctx, TITLE_INPUT_ID, None);
         let _ = type_keys(app, &ctx, "Z", KEYSTROKE_GAP);
         let _ = saved_names(&harness.cmd_rx);
 
@@ -155,9 +142,9 @@ fn escape_in_title_name_and_tags_restores_them() {
         let ctx = egui::Context::default();
         app.properties_drawer_open = true;
         if same_batch {
-            click_field_typing(app, &ctx, id, typed);
+            click_field(app, &ctx, id, Some(typed));
         } else {
-            click_field(app, &ctx, id);
+            click_field(app, &ctx, id, None);
             let _ = type_keys(app, &ctx, typed, KEYSTROKE_GAP);
         }
         assert!(app.metadata_dirty, "{id}");
@@ -184,7 +171,7 @@ fn escape_in_the_title_after_a_content_ack_leaves_nothing_to_save() {
     let mut harness = make_app();
     let ctx = egui::Context::default();
     load_language(&mut harness.app, None, false);
-    click_field(&mut harness.app, &ctx, TITLE_INPUT_ID);
+    click_field(&mut harness.app, &ctx, TITLE_INPUT_ID, None);
     let _ = type_keys(&mut harness.app, &ctx, "Z", KEYSTROKE_GAP);
     let _ = saved_names(&harness.cmd_rx);
 
@@ -219,17 +206,17 @@ enum OpenPopup {
 fn open_popup(app: &mut LocalPasteApp, ctx: &egui::Context, popup: OpenPopup) {
     match popup {
         OpenPopup::ToolbarLanguage => {
-            let _ = open_combo_showing(app, ctx, LanguageCombo::Toolbar, "Auto");
+            let _ = open_language_combo(app, ctx, LanguageCombo::Toolbar, "Auto");
         }
         OpenPopup::DrawerLanguage => {
-            let _ = open_combo_showing(app, ctx, LanguageCombo::Drawer, "Auto");
+            let _ = open_language_combo(app, ctx, LanguageCombo::Drawer, "Auto");
         }
         OpenPopup::MoreMenu => {
             let output = render_at(app, ctx, LANGUAGE_COMBO_FRAME_WIDTH);
             let more = editor_text_rect(&output, MORE_MENU_LABEL)
                 .expect("More button")
                 .center();
-            let _ = click(app, ctx, LANGUAGE_COMBO_FRAME_WIDTH, more);
+            let _ = click_toolbar(app, ctx, LANGUAGE_COMBO_FRAME_WIDTH, more, None);
         }
     }
     assert!(egui::Popup::is_any_open(ctx), "{popup:?} is open");
@@ -383,7 +370,7 @@ fn a_surface_opened_over_a_language_popup_takes_the_typing() {
             let mut harness = make_app();
             let app = &mut harness.app;
             let ctx = egui::Context::default();
-            let _ = open_combo_showing(app, &ctx, combo, "Auto");
+            let _ = open_language_combo(app, &ctx, combo, "Auto");
 
             let (key, modifiers) = surface.chord();
             let _ = run_full_update_with_input(
@@ -420,7 +407,7 @@ fn a_keyboard_opened_language_popup_keeps_its_type_ahead() {
     let mut harness = make_app();
     let app = &mut harness.app;
     let ctx = egui::Context::default();
-    click_field(app, &ctx, TITLE_INPUT_ID);
+    click_field(app, &ctx, TITLE_INPUT_ID, None);
     let _ = press_key(app, &ctx, egui::Key::Tab);
     let combo = ctx
         .memory(|memory| memory.focused())

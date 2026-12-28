@@ -2,33 +2,8 @@
 
 use super::*;
 
-/// Rows per cluster in the 60-row [`clustered_sidebar_list`] most tests use.
+/// Rows per cluster in the 60-row list most cluster tests use.
 const CLUSTER_SIZE: usize = 6;
-
-/// Sidebar list of `count` pastes named `Sidebar row N`, newest first, in clusters
-/// of `cluster_size` rows changed a minute apart.
-///
-/// The first cluster is ten days old and each later one twice the age of the one
-/// before, so a cluster gap separates every cluster from the next. Every row falls
-/// under the Earlier header whatever the local time of day, so date headers never
-/// stand in for a gap.
-fn clustered_sidebar_list(count: usize, cluster_size: usize) -> Vec<PasteSummary> {
-    let newest = Utc::now();
-    (0..count)
-        .map(|index| {
-            let cluster = (index / cluster_size) as u32;
-            let age = chrono::Duration::days(10 * 2_i64.pow(cluster))
-                + chrono::Duration::minutes((index % cluster_size) as i64);
-            test_summary_at(
-                &format!("paste-{index}"),
-                &format!("Sidebar row {index}"),
-                None,
-                1,
-                newest - age,
-            )
-        })
-        .collect()
-}
 
 /// Row number of a `Sidebar row N` label.
 fn row_number(label: &str) -> usize {
@@ -116,18 +91,18 @@ fn assert_selected_row_fully_in_view(output: &egui::FullOutput, frames: &Sidebar
 
 /// Presses and releases the primary button at `pos` on consecutive frames, then settles.
 fn click(frames: &mut SidebarFrames, app: &mut LocalPasteApp, pos: egui::Pos2) {
-    for pressed in [true, false] {
+    click_primary(pos, None, |events| {
         frames.time += 0.05;
         run_full_update_with_input(
             app,
             &frames.ctx,
             egui::RawInput {
                 time: Some(frames.time),
-                events: primary_pointer_events(pos, pressed),
+                events,
                 ..sidebar_input()
             },
-        );
-    }
+        )
+    });
     frames.render(app, vec![]);
 }
 
@@ -193,7 +168,7 @@ fn yesterday_editing_sessions_get_visible_space_instead_of_one_uniform_block() {
 #[test]
 fn rows_changed_far_apart_render_with_a_gap_between_them() {
     let (mut harness, _events, mut frames) =
-        sidebar_from_backend(clustered_sidebar_list(60, CLUSTER_SIZE));
+        sidebar_from_backend(sidebar_rows(60, Some(CLUSTER_SIZE)));
     let output = frames.render(&mut harness.app, vec![]);
     let (gaps, gapless) = assert_row_spacing(&output, &frames, starts_cluster);
     assert!(gaps >= 1 && gapless >= 4, "gaps {gaps}, gapless {gapless}");
@@ -206,7 +181,7 @@ fn rows_changed_far_apart_render_with_a_gap_between_them() {
 
 #[test]
 fn a_search_lists_its_results_without_cluster_gaps() {
-    let rows = clustered_sidebar_list(60, CLUSTER_SIZE);
+    let rows = sidebar_rows(60, Some(CLUSTER_SIZE));
     let (mut harness, events, mut frames) = sidebar_from_backend(rows.clone());
     search_sidebar(&mut harness.app, "Sidebar row");
     frames.render(&mut harness.app, vec![]);
@@ -227,7 +202,7 @@ fn a_search_lists_its_results_without_cluster_gaps() {
 #[test]
 fn smart_filters_keep_cluster_gaps_between_the_rows_they_show() {
     // Every other row is code, so the Code filter shows rows 0, 2, 4, ...
-    let mut rows = clustered_sidebar_list(60, CLUSTER_SIZE);
+    let mut rows = sidebar_rows(60, Some(CLUSTER_SIZE));
     for row in rows.iter_mut().step_by(2) {
         row.derived.kind = localpaste_core::semantic::PasteKind::Code;
     }
@@ -243,7 +218,7 @@ fn smart_filters_keep_cluster_gaps_between_the_rows_they_show() {
 #[test]
 fn a_selection_below_cluster_gaps_is_revealed_in_full() {
     let (mut harness, _events, mut frames) =
-        sidebar_from_backend(clustered_sidebar_list(60, CLUSTER_SIZE));
+        sidebar_from_backend(sidebar_rows(60, Some(CLUSTER_SIZE)));
 
     // Nine gaps above the last row push it further down than uniform rows would.
     assert!(harness.app.select_paste("paste-59".to_string()));
@@ -262,7 +237,7 @@ fn a_selection_below_cluster_gaps_is_revealed_in_full() {
 
 #[test]
 fn returning_to_all_reveals_the_selection_in_full_below_cluster_gaps() {
-    let mut rows = clustered_sidebar_list(60, CLUSTER_SIZE);
+    let mut rows = sidebar_rows(60, Some(CLUSTER_SIZE));
     for row in &mut rows[50..] {
         row.derived.kind = localpaste_core::semantic::PasteKind::Code;
     }
@@ -284,7 +259,7 @@ fn returning_to_all_reveals_the_selection_in_full_below_cluster_gaps() {
 #[test]
 fn a_cluster_gap_takes_no_click_hover_or_selection_fill() {
     let (mut harness, _events, mut frames) =
-        sidebar_from_backend(clustered_sidebar_list(60, CLUSTER_SIZE));
+        sidebar_from_backend(sidebar_rows(60, Some(CLUSTER_SIZE)));
     let output = frames.render(&mut harness.app, vec![]);
     let above = rendered_label_center(&output, "Sidebar row 5");
     let below = rendered_label_center(&output, "Sidebar row 6");
@@ -319,7 +294,7 @@ fn a_cluster_gap_takes_no_click_hover_or_selection_fill() {
 #[test]
 fn arrow_keys_move_the_selection_across_a_cluster_gap() {
     let (mut harness, _events, mut frames) =
-        sidebar_from_backend(clustered_sidebar_list(60, CLUSTER_SIZE));
+        sidebar_from_backend(sidebar_rows(60, Some(CLUSTER_SIZE)));
     assert!(harness.app.select_paste("paste-5".to_string()));
     frames.render(&mut harness.app, vec![]);
 
@@ -338,8 +313,7 @@ fn arrow_keys_move_the_selection_across_a_cluster_gap() {
 #[test]
 fn a_long_gapped_list_lays_out_only_the_rows_in_view() {
     // 5,000 rows in ten clusters of 500.
-    let (mut harness, _events, mut frames) =
-        sidebar_from_backend(clustered_sidebar_list(5000, 500));
+    let (mut harness, _events, mut frames) = sidebar_from_backend(sidebar_rows(5000, Some(500)));
     let painted = |output: &egui::FullOutput| {
         output
             .shapes

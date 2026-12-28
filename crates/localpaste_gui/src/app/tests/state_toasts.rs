@@ -608,13 +608,6 @@ fn text_indices(output: &egui::FullOutput, label: &str) -> Vec<(usize, egui::Rec
         .collect()
 }
 
-/// Presses and releases the primary button at `pos` over two frames.
-fn toast_click(harness: &mut TestHarness, ctx: &egui::Context, pos: egui::Pos2) {
-    for pressed in [true, false] {
-        toast_frames(harness, ctx, primary_pointer_events(pos, pressed), 1);
-    }
-}
-
 #[test]
 fn toasts_stay_above_diff_and_history_and_keep_undo_clickable() {
     for title in ["Diff", "History"] {
@@ -633,10 +626,7 @@ fn toasts_stay_above_diff_and_history_and_keep_undo_clickable() {
             }),
         );
         toast_frames(&mut harness, &ctx, vec![], 2);
-        let window_rect = || {
-            ctx.memory(|memory| memory.area_rect(egui::Id::new(title)))
-                .expect(title)
-        };
+        let window_rect = || window_area(&ctx, egui::Id::new(title));
 
         // Dragging the title bar raises the window and moves it over the toasts.
         let grab = egui::pos2(window_rect().center().x, window_rect().top() + 12.0);
@@ -665,7 +655,9 @@ fn toasts_stay_above_diff_and_history_and_keep_undo_clickable() {
             "{title}"
         );
         let _ = harness.cmd_rx.try_iter().count();
-        toast_click(&mut harness, &ctx, undo.center());
+        click_primary(undo.center(), None, |events| {
+            toast_frames(&mut harness, &ctx, events, 1)
+        });
         assert!(
             harness.cmd_rx.try_iter().any(|cmd| matches!(
                 cmd,
@@ -686,7 +678,9 @@ fn open_popups_stay_above_a_toast_raised_after_them() {
     let ctx = egui::Context::default();
     let output = toast_frames(&mut harness, &ctx, vec![], 2);
     let (_, combo) = text_indices(&output, "All languages")[0];
-    toast_click(&mut harness, &ctx, combo.center());
+    click_primary(combo.center(), None, |events| {
+        toast_frames(&mut harness, &ctx, events, 1)
+    });
     let output = toast_frames(&mut harness, &ctx, vec![], 2);
     assert_eq!(
         text_indices(&output, "All languages").len(),

@@ -59,13 +59,9 @@ fn check_shortcut_help_toolbar_focus(query: &str, editor: bool) {
     let output =
         run_full_update_with_input(&mut harness.app, &ctx, shortcut_help_input(Vec::new()));
     let button = rendered_label_center(&output, "Shortcuts (F1)");
-    for pressed in [true, false] {
-        run_full_update_with_input(
-            &mut harness.app,
-            &ctx,
-            shortcut_help_input(primary_pointer_events(button, pressed)),
-        );
-    }
+    click_primary(button, None, |events| {
+        run_full_update_with_input(&mut harness.app, &ctx, shortcut_help_input(events))
+    });
     for _ in 0..3 {
         run_full_update_with_input(&mut harness.app, &ctx, shortcut_help_input(Vec::new()));
     }

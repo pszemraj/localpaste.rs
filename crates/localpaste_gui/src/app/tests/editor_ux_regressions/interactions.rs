@@ -37,12 +37,6 @@ fn review_frame(
     )
 }
 
-fn review_click(app: &mut LocalPasteApp, ctx: &egui::Context, pos: egui::Pos2) {
-    for pressed in [true, false] {
-        review_frame(app, ctx, primary_pointer_events(pos, pressed));
-    }
-}
-
 #[test]
 fn clipped_editor_row_does_not_accept_a_press_above_the_viewport() {
     let (mut harness, _event_tx) = make_app_with_event_tx();
@@ -64,7 +58,9 @@ fn clipped_editor_row_does_not_accept_a_press_above_the_viewport() {
     let viewport = harness.app.virtual_viewport.rect.unwrap();
     let pos = egui::pos2(viewport.left() + 100.0, viewport.top() - height / 3.0);
 
-    review_click(&mut harness.app, &ctx, pos);
+    click_primary(pos, None, |events| {
+        review_frame(&mut harness.app, &ctx, events)
+    });
 
     assert_eq!(
         (
@@ -355,7 +351,9 @@ fn pointer_release_applies_the_final_owned_drag_position() {
     let start = origin + egui::vec2(40.0, 0.0);
     let middle = origin + egui::vec2(85.0, 0.0);
     let end = origin + egui::vec2(155.0, 0.0);
-    review_click(&mut harness.app, &ctx, end);
+    click_primary(end, None, |events| {
+        review_frame(&mut harness.app, &ctx, events)
+    });
     let expected_end = harness.app.virtual_editor_state.cursor();
     harness.app.reset_virtual_click_streak();
     review_frame(
@@ -567,11 +565,9 @@ fn find_mouse_navigation_retains_query_focus_for_enter_paste_and_escape() {
     review_frame(&mut harness.app, &ctx, vec![]);
     for (label, active) in [("Next", 1), ("Prev", 0)] {
         let output = review_frame(&mut harness.app, &ctx, vec![]);
-        review_click(
-            &mut harness.app,
-            &ctx,
-            rendered_label_center(&output, label),
-        );
+        click_primary(rendered_label_center(&output, label), None, |events| {
+            review_frame(&mut harness.app, &ctx, events)
+        });
         assert_eq!(harness.app.editor_find.active_match, Some(active));
         assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new(EDITOR_FIND_INPUT_ID))));
     }
@@ -631,7 +627,9 @@ fn floating_help_buttons_preserve_the_underlying_caret_and_selection() {
         } else {
             rendered_label_center(&output, button)
         };
-        review_click(&mut harness.app, &ctx, pos);
+        click_primary(pos, None, |events| {
+            review_frame(&mut harness.app, &ctx, events)
+        });
         assert_eq!(
             (
                 harness.app.virtual_editor_state.cursor(),

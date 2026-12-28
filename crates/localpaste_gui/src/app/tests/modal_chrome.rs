@@ -42,35 +42,16 @@ impl Surface {
     }
 }
 
-/// Renders enough frames in the standard test viewport for windows to size, fade in, and settle.
-fn settle(app: &mut LocalPasteApp, ctx: &egui::Context) -> egui::FullOutput {
-    let mut output = run_discovery_frame_once(app, ctx, Vec::new());
-    for _ in 0..20 {
-        output = run_discovery_frame_once(app, ctx, Vec::new());
-    }
-    output
-}
-
-fn window_rect(ctx: &egui::Context, surface: Surface) -> egui::Rect {
-    ctx.memory(|memory| memory.area_rect(surface.window_id()))
-        .unwrap_or_else(|| panic!("{surface:?} window should be shown"))
-}
-
-/// Presses and releases the primary button at `pos` over two frames.
-fn click(app: &mut LocalPasteApp, ctx: &egui::Context, pos: egui::Pos2) {
-    for pressed in [true, false] {
-        run_discovery_frame_once(app, ctx, primary_pointer_events(pos, pressed));
-    }
-}
-
 #[test]
 fn floating_windows_share_one_title_bar_without_a_collapse_toggle() {
     for surface in Surface::ALL {
         let mut harness = make_app();
         let ctx = egui::Context::default();
         surface.open(&mut harness.app, &ctx);
-        let output = settle(&mut harness.app, &ctx);
-        let open = window_rect(&ctx, surface);
+        let output = run_frames(21, || {
+            run_discovery_frame_once(&mut harness.app, &ctx, vec![])
+        });
+        let open = window_area(&ctx, surface.window_id());
         let title_y = open.top() + 20.0;
         let fills = fills_behind(&output, egui::pos2(open.center().x, title_y));
         assert!(
@@ -80,16 +61,19 @@ fn floating_windows_share_one_title_bar_without_a_collapse_toggle() {
 
         // Neither the left edge, where egui puts a collapse arrow, nor a
         // double-click on the title may fold the window to its title bar.
-        click(
-            &mut harness.app,
-            &ctx,
-            egui::pos2(open.left() + 24.0, title_y),
-        );
+        let mut click = |pos| {
+            click_primary(pos, None, |events| {
+                run_discovery_frame_once(&mut harness.app, &ctx, events)
+            })
+        };
+        click(egui::pos2(open.left() + 24.0, title_y));
         let title = egui::pos2(open.center().x, title_y);
-        click(&mut harness.app, &ctx, title);
-        click(&mut harness.app, &ctx, title);
-        settle(&mut harness.app, &ctx);
-        let after = window_rect(&ctx, surface);
+        click(title);
+        click(title);
+        run_frames(21, || {
+            run_discovery_frame_once(&mut harness.app, &ctx, vec![])
+        });
+        let after = window_area(&ctx, surface.window_id());
         assert!(
             (after.height() - open.height()).abs() <= 0.5,
             "{surface:?} must not collapse: {open:?} became {after:?}"
@@ -133,11 +117,15 @@ fn the_page_behind_history_and_diff_stays_put() {
     for surface in [Surface::History, Surface::Diff] {
         let mut harness = make_app();
         let ctx = egui::Context::default();
-        let before = page_anchors(&settle(&mut harness.app, &ctx));
+        let before = page_anchors(&run_frames(21, || {
+            run_discovery_frame_once(&mut harness.app, &ctx, vec![])
+        }));
 
         surface.open(&mut harness.app, &ctx);
         assert!(harness.app.version_overlay_open(), "{surface:?}");
-        let output = settle(&mut harness.app, &ctx);
+        let output = run_frames(21, || {
+            run_discovery_frame_once(&mut harness.app, &ctx, vec![])
+        });
         assert_eq!(
             page_anchors(&output),
             before,
@@ -161,7 +149,9 @@ fn the_page_behind_history_and_diff_stays_put() {
             vec![key_event(egui::Key::Escape, egui::Modifiers::NONE)],
         );
         assert!(!harness.app.version_overlay_open(), "{surface:?}");
-        let closed = page_anchors(&settle(&mut harness.app, &ctx));
+        let closed = page_anchors(&run_frames(21, || {
+            run_discovery_frame_once(&mut harness.app, &ctx, vec![])
+        }));
         assert_eq!(closed, before, "closing {surface:?} moved the page");
     }
 }
