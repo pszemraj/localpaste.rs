@@ -316,11 +316,10 @@ fn command_palette_arrows_keep_first_and_last_commands_visible() {
     for _ in 0..3 {
         render(&mut harness.app, vec![]);
     }
-    let count = harness.app.command_palette_actions().len();
-    for (key, selected, label) in [
-        (egui::Key::ArrowDown, count - 1, "Refresh list"),
-        (egui::Key::ArrowUp, 0, "New paste"),
-    ] {
+    let actions = harness.app.command_palette_actions();
+    let count = actions.len();
+    for (key, selected) in [(egui::Key::ArrowDown, count - 1), (egui::Key::ArrowUp, 0)] {
+        let label = actions[selected].label.as_str();
         for _ in 0..count {
             render(
                 &mut harness.app,
