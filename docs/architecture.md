@@ -5,8 +5,8 @@
 | Crate | Binaries | Role |
 | --- | --- | --- |
 | [`localpaste_core`](../crates/localpaste_core) | library only | Config, models, storage, transaction helpers, invariants, detection and classification |
-| [`localpaste_gui`](../crates/localpaste_gui) | `localpaste-gui` | Desktop app and primary interface: app shell, backend worker, editor flows, embedded API |
-| [`localpaste_server`](../crates/localpaste_server) | `localpaste` | Headless HTTP API for automation; Axum routing, middleware, handlers, and the embedded server helper |
+| [`localpaste_gui`](../crates/localpaste_gui) | `localpaste-gui` | Desktop interface, background workers, editor and embedded API |
+| [`localpaste_server`](../crates/localpaste_server) | `localpaste` | Headless HTTP API, shared Axum routes and middleware, embedded server helper |
 | [`localpaste_cli`](../crates/localpaste_cli) | `lpaste` | HTTP client that can discover the GUI's embedded API |
 | [`localpaste_tools`](../crates/localpaste_tools) | `generate-test-data`, `check-loc`, `check-ast-dupes` | Test fixtures, line-count policy, duplicate and dead-symbol audit |
 
@@ -46,10 +46,10 @@ API handlers, the GUI backend and data generation tools share the [core database
 
 Folder routes emit deprecation headers. The GUI uses smart filters and search, while the [shared folder operations](../crates/localpaste_core/src/folder_ops.rs) enforce folder assignment and deletion rules.
 
-- List and search responses contain [metadata](storage.md#tables-and-projections). Fetch `/api/paste/:id` for the full paste.
-- `/api/search` searches all fields and `/api/search/meta` searches metadata. The GUI also offers Title and Body scopes. See [filters, matching and ranking](language-detection.md#filter-and-search-semantics).
+- `GET /api/pastes/meta` and `GET /api/pastes` both return [metadata](storage.md#tables-and-projections). Fetch `/api/paste/:id` for the full paste.
+- `GET /api/search` searches metadata and body text. `GET /api/search/meta` skips the body. Both return matching metadata rows. The GUI also offers Title and Body scopes. See [filters, matching and ranking](language-detection.md#filter-and-search-semantics).
 - `/api/paste/:id/versions` and its subpaths support [listing, fetching, restoring, resetting and duplicating snapshots](cli-gui-workflows.md#compare-and-recover-versions). [Version history](storage.md#version-history-storage) describes when snapshots are created and pruned.
-- `/api/diff` and `/api/equal` compare current or historical references. Distinct references above 1 MiB combined return `413 Payload Too Large`. Identical references require an existence check but bypass the size limit. Diff generation has a one-second budget. A large unmatched region may appear as one block of removed lines followed by one block of added lines. The GUI uses the same algorithm.
+- `POST /api/diff` and `POST /api/equal` compare current or historical references. Distinct references above 1 MiB combined return `413 Payload Too Large`. Identical references require an existence check but bypass the size limit. Diff generation has a one-second budget. A large unmatched region may appear as one block of removed lines followed by one block of added lines. The GUI uses the same algorithm.
 
 ## GUI save pipeline
 
@@ -77,7 +77,7 @@ sequenceDiagram
 
 ## Discovery and trust
 
-The [CLI resolver](../crates/localpaste_cli/src/discovery.rs) checks for an explicit endpoint before probing. See [connection examples](cli-gui-workflows.md#connect-to-the-running-gui).
+The [CLI resolver](../crates/localpaste_cli/src/discovery.rs) checks for an explicit endpoint before probing. If [store selection](storage.md#choosing-a-database) fails, discovery stops before any HTTP request. See [connection examples](cli-gui-workflows.md#connect-to-the-running-gui).
 
 ```mermaid
 sequenceDiagram
@@ -88,18 +88,27 @@ sequenceDiagram
     CLI->>CLI: check --server / LP_SERVER
     alt explicit endpoint provided
         CLI->>API: send request to explicit endpoint
-    else no explicit endpoint
-        CLI->>FS: read .api-addr
-        CLI->>API: probe /api/pastes/meta?limit=1
-        CLI->>CLI: validate LocalPaste identity headers
-        alt probe valid
-            CLI->>API: use discovered endpoint
-        else probe invalid/stale
-            CLI->>CLI: fall back to default local endpoint
+    else --no-discovery
+        CLI->>API: use default loopback endpoint
+    else discovery enabled
+        CLI->>FS: resolve database directory
+        alt store selection fails
+            CLI->>CLI: report error and stop
+        else directory selected
+            CLI->>FS: read .api-addr
+            opt loopback HTTP candidate
+                CLI->>API: probe /api/pastes/meta?limit=1
+                API-->>CLI: status and identity headers
+            end
+            alt probe valid
+                CLI->>API: use discovered endpoint
+            else missing, invalid or stale
+                CLI->>API: use default loopback endpoint
+            end
         end
     end
 ```
 
 Discovered endpoints must use HTTP with a loopback host and return `200` from `/api/pastes/meta?limit=1` with JSON content type, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `x-localpaste-server: 1` headers.
 
-The probe uses 250 ms connection/read/write timeouts. These checks reject stale or unrelated endpoints; the headers identify a compatible API but do not authenticate a local process.
+The probe uses 250 ms timeouts for connection, read and write operations. The headers identify a compatible API but do not authenticate the local process.

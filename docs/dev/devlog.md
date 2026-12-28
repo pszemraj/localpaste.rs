@@ -8,39 +8,40 @@ Most current workflows use English. Preserve text integrity and existing Unicode
 
 Treat additional normalization, matching, collation, segmentation, input-method behavior and interface translation as feature requests. Include a concrete workflow, sample text and expected result so the maintainer can assess the need. Programming languages and file formats have [separate detection rules](../language-detection.md).
 
-## Build And Run
+## Build and run
+
+Running the GUI or server without `DB_PATH` opens the same [default store](../storage.md#choosing-a-database) as an installed copy. Startup can migrate the store or [repair data](../storage.md#startup-repair). For experiments, start one of the two processes with a disposable directory and let the OS choose a free port.
 
 ```bash
-# Build all workspace binaries.
 cargo build --workspace --release
+./target/release/lpaste --help
 
-# GUI
+DB_PATH=$(mktemp -d) || exit 1
+export DB_PATH
+export BIND=127.0.0.1:0
 cargo run -p localpaste_gui --bin localpaste-gui
 
-# Server
-cargo run -p localpaste_server --bin localpaste --release
-
-# CLI (built binary)
-./target/release/lpaste --help
+# Alternatively, run the headless server.
+# cargo run -p localpaste_server --bin localpaste --release
 ```
 
-A build started without `DB_PATH` opens the default store, the same one an installed LocalPaste uses, and a pre-stable build may run [startup repair](../storage.md#startup-repair) on it. For experiments, export a temporary `DB_PATH`, an unused `PORT`, and a matching `LP_SERVER` as the [smoke test](#runtime-smoke-test-server-cli) does.
+In a second terminal, [connect the CLI](../cli-gui-workflows.md#connect-to-the-running-gui) with the GUI's `DB_PATH` or set `LP_SERVER` to the URL printed by the server.
 
 See [server and CLI installation](../../README.md#server-and-cli), [GUI runtime flags](gui-notes.md#runtime-flags), and [performance checks](gui-perf-protocol.md).
 
-## Validation Loop
+## Validation loop
 
 Run this loop when touching Rust/runtime behavior.
 
 ```bash
-# 1) format
+# 1) compile all targets
+cargo check --workspace --all-targets --all-features
+
+# 2) format
 cargo fmt --all
 
-# 2) lint
+# 3) lint
 cargo clippy --workspace --all-targets --all-features
-
-# 3) full compile check
-cargo check --workspace --all-targets --all-features
 
 # 4) LoC policy check
 cargo run -p localpaste_tools --bin check-loc -- --max-lines 1000 --warn-lines 900
@@ -61,11 +62,11 @@ cargo build --workspace --all-targets --all-features
 rustdoc-checker crates --strict
 ```
 
-After these checks, run the [server/CLI smoke test](#runtime-smoke-test-server-cli) and the [GUI checklist](gui-notes.md#manual-gui-human-step-checklist-comprehensive) as applicable, then commit the validated change. Resolve warnings or record a reason in the [backlog](backlog.md) or [LOC exceptions](loc-exceptions.toml).
+After these checks, run the [server/CLI smoke test](#server-and-cli-smoke-test) and the [GUI checklist](gui-notes.md#manual-gui-checklist) as applicable, then commit the validated change. Resolve warnings or record a reason in the [backlog](backlog.md) or [LOC exceptions](loc-exceptions.toml).
 
-Documentation-only changes need checks for the content changed, not the full Rust loop.
+For documentation-only changes, verify the affected commands, links and examples.
 
-For changes to `.github/workflows/*` or `.github/scripts/*`, run these checks locally; [Workflows](release-pipeline.md#workflows) lists when CI runs them. They do not exercise `packaging/`, so rehearse packaging changes with a manual `release-gui` run, which packages and checks all three platforms without publishing.
+For changes to `.github/workflows/*` or `.github/scripts/*`, run the following checks locally. See [workflow triggers and packaging checks](release-pipeline.md#workflows) for CI coverage.
 
 ```bash
 # release helper regression tests
@@ -77,80 +78,111 @@ python .github/scripts/validate_workflow.py .github/workflows
 
 The workflow validator needs PyYAML, `yamllint` on `PATH`, and a working Bash for shell syntax checks.
 
-## Runtime Smoke Test (Server CLI)
+## Server and CLI smoke test
 
-Use either shell to check the API and confirm that a saved paste survives a server restart.
+From the repository root, build the two debug binaries. Run one of the examples below in a fresh shell. Each uses a separate database, reads the assigned port from the server log and checks the saved content after a restart. The final list should be empty.
+
+```bash
+cargo build -p localpaste_server --bin localpaste
+cargo build -p localpaste_cli --bin lpaste
+```
 
 ### Bash
 
 ```bash
-export PORT=3055
-mkdir -p target
-export DB_PATH="$(mktemp -d "$PWD/target/lpaste-smoke-XXXXXX")"
-export LP_SERVER="http://127.0.0.1:$PORT"
+(
+set -eu
+DB_PATH=$(mktemp -d "$PWD/target/lpaste-smoke-XXXXXX")
+export DB_PATH BIND=127.0.0.1:0 RUST_LOG=info
+cli=./target/debug/lpaste
 
-cargo build -p localpaste_server --bin localpaste
-cargo build -p localpaste_cli --bin lpaste
+start_server() {
+  : > "$DB_PATH/server.log"
+  ./target/debug/localpaste >> "$DB_PATH/server.log" 2>&1 &
+  pid=$!
+  for attempt in {1..100}; do
+    kill -0 "$pid" 2>/dev/null || break
+    LP_SERVER=$(awk '/LocalPaste running at/ {print $NF; exit}' "$DB_PATH/server.log")
+    if [[ -n "$LP_SERVER" ]]; then
+      export LP_SERVER
+      "$cli" list --limit 1
+      return
+    fi
+    sleep 0.1
+  done
+  cat "$DB_PATH/server.log" >&2
+  return 1
+}
+stop_server() {
+  kill "$pid"
+  wait "$pid"
+  unset pid
+}
+trap 'if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; fi' EXIT
 
-# Wait until the server answers; fail if it exits first.
-wait_ready() { until ./target/debug/lpaste list --limit 1 >/dev/null 2>&1; do kill -0 "$SERVER_PID" || return 1; sleep 0.2; done; }
+start_server
+printf 'smoke hello' | "$cli" new --name smoke-test
+id=$("$cli" list --limit 1 | awk '{print $1}')
+"$cli" search smoke
+[[ $("$cli" get "$id") == "smoke hello" ]]
+stop_server
 
-./target/debug/localpaste &
-SERVER_PID=$!
-wait_ready
-
-echo "smoke hello" | ./target/debug/lpaste new --name "smoke-test"
-ID="$(./target/debug/lpaste list --limit 1 | awk '{print $1}')"
-./target/debug/lpaste get "$ID"
-./target/debug/lpaste search smoke
-
-# Restart persistence check
-kill "$SERVER_PID"
-wait "$SERVER_PID" || true
-./target/debug/localpaste &
-SERVER_PID=$!
-wait_ready
-./target/debug/lpaste get "$ID"
-./target/debug/lpaste delete "$ID"
-if ./target/debug/lpaste get "$ID" >/dev/null 2>&1; then echo "deleted paste still exists" >&2; fi
-./target/debug/lpaste list --limit 10
-
-kill "$SERVER_PID"
+start_server
+[[ $("$cli" get "$id") == "smoke hello" ]]
+"$cli" delete "$id"
+[[ $("$cli" --json list) == '[]' ]]
+stop_server
+)
 ```
 
 ### PowerShell
 
 ```powershell
-$env:PORT = "3055"
-$env:DB_PATH = Join-Path (Get-Location) "target/lpaste-smoke-$([guid]::NewGuid().ToString('N'))"
-$env:LP_SERVER = "http://127.0.0.1:$env:PORT"
+$env:DB_PATH = Join-Path (Get-Location) "target/lpaste-smoke-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $env:DB_PATH | Out-Null
+$env:BIND = "127.0.0.1:0"
+$env:RUST_LOG = "info"
 
-cargo build -p localpaste_server --bin localpaste
-cargo build -p localpaste_cli --bin lpaste
+function Invoke-Paste {
+    .\target\debug\lpaste.exe @args
+    if ($LASTEXITCODE -ne 0) { throw "lpaste failed" }
+}
 
-$proc = Start-Process -FilePath .\target\debug\localpaste.exe -WindowStyle Hidden -PassThru
-do { Start-Sleep -Milliseconds 200; .\target\debug\lpaste.exe list --limit 1 *> $null } until ($LASTEXITCODE -eq 0 -or $proc.HasExited)
-
-"smoke hello" | .\target\debug\lpaste.exe new --name "smoke-test"
-$id = (.\target\debug\lpaste.exe list --limit 1) -split ' ' | Select-Object -First 1
-.\target\debug\lpaste.exe get $id
-.\target\debug\lpaste.exe search smoke
-
-# Restart persistence check
-Stop-Process -Id $proc.Id
-$proc = Start-Process -FilePath .\target\debug\localpaste.exe -WindowStyle Hidden -PassThru
-do { Start-Sleep -Milliseconds 200; .\target\debug\lpaste.exe list --limit 1 *> $null } until ($LASTEXITCODE -eq 0 -or $proc.HasExited)
-.\target\debug\lpaste.exe get $id
-.\target\debug\lpaste.exe delete $id
-.\target\debug\lpaste.exe get $id; if ($LASTEXITCODE -eq 0) { throw "deleted paste still exists" }
-.\target\debug\lpaste.exe list --limit 10
-
-Stop-Process -Id $proc.Id
+foreach ($pass in 1, 2) {
+    $log = Join-Path $env:DB_PATH "server-$pass.log"
+    $proc = Start-Process .\target\debug\localpaste.exe -PassThru -NoNewWindow -RedirectStandardOutput $log
+    try {
+        $url = $null
+        for ($i = 0; $i -lt 100 -and !$proc.HasExited; $i++) {
+            Start-Sleep -Milliseconds 100
+            if ((Get-Content -Raw $log) -match 'LocalPaste running at (http://127\.0\.0\.1:\d+)') {
+                $url = $Matches[1]
+                break
+            }
+        }
+        if (!$url -or $proc.HasExited) { throw "Server failed to start. Check $log" }
+        $env:LP_SERVER = $url
+        if ($pass -eq 1) {
+            "smoke hello" | .\target\debug\lpaste.exe new --name smoke-test
+            if ($LASTEXITCODE -ne 0) { throw "Create failed" }
+            $id = (Invoke-Paste --json list --limit 1 | ConvertFrom-Json)[0].id
+            Invoke-Paste search smoke
+        }
+        if ((Invoke-Paste get $id | Out-String).Trim() -ne "smoke hello") { throw "Content mismatch" }
+        if ($pass -eq 2) {
+            Invoke-Paste delete $id
+            if ((Invoke-Paste --json list | Out-String).Trim() -ne "[]") { throw "Expected empty list" }
+        }
+    } finally {
+        if (!$proc.HasExited) { $proc.Kill() }
+        $proc.WaitForExit()
+    }
+}
 ```
 
-The isolated test database remains under `target/` for inspection. The final list must exclude the deleted paste. Use an unused `PORT` if 3055 is occupied. The binary paths assume Cargo's default `target/` directory; if a Cargo config redirects it, use `target_directory` from `cargo metadata --no-deps --format-version 1`.
+The database and logs remain under `target/` for inspection. If Cargo uses a custom output directory, substitute the `target_directory` from `cargo metadata --no-deps --format-version 1` in the example.
 
-## Tooling CLI Contracts
+## Tooling CLI contracts
 
 ### `generate-test-data`
 
@@ -162,14 +194,14 @@ Both thresholds must be positive and `--warn-lines` cannot exceed `--max-lines`.
 
 ### `check-ast-dupes`
 
-- Audit scope:
-  - default scans production bodies; `--include-tests` also compares test bodies
+- Audit scope
+  - the default scan covers production bodies. `--include-tests` also compares test bodies
   - test context follows enclosing `cfg(test)` modules, including out-of-line modules and `#[path]` declarations
-  - module links are discovered before standalone roots, independent of source-file ordering; declared `mod.rs` files inherit context, and `src/bin/*.rs` entrypoints resolve child modules beside the entrypoint
-  - files shared by test and production declarations remain in the production audit; disconnected or unresolved files are audited conservatively without Cargo target metadata
+  - module links are discovered before standalone roots, independent of source-file ordering. Declared `mod.rs` files inherit context, and `src/bin/*.rs` entrypoints resolve child modules beside the entrypoint
+  - files shared by test and production declarations remain in the production audit. Disconnected or unresolved files are audited conservatively without Cargo target metadata
   - test-only helpers are excluded from dead-symbol and visibility findings
-  - `tests/` path segments are relative to `--root`; an ancestor directory named `tests` does not hide production files
-  - recognized callback paths in attribute arguments (for example, Clap `value_parser` and Serde callback values) count as usage; the audit does not expand procedural macros
+  - `tests/` path segments are relative to `--root`. An ancestor directory named `tests` does not hide production files
+  - recognized callback paths in attribute arguments (for example, Clap `value_parser` and Serde callback values) count as usage. The audit does not expand procedural macros
 - Set both thresholds in `[0.0, 1.0]`, with `--near-miss-threshold` at most `--threshold`. Use positive values for `--k` and `--min-nodes` and an existing directory for `--root`.
 - Parse errors fail the run even in excluded test files. `--allow-parse-errors` permits partial results.
 - `--fail-on-findings` fails on duplicates, near misses, likely dead code or candidates for narrower visibility.

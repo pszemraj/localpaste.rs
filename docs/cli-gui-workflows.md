@@ -34,17 +34,18 @@ Replace quoted `<...>` placeholders with IDs from `lpaste list` or `lpaste versi
 
 Use `search-meta` for [tags, language, or derived terms](language-detection.md#filter-and-search-semantics). Use `search` to include the body.
 
-`search` and `search-meta` print metadata rows, at most 50. They inherit the server's default case behavior, set by [`LOCALPASTE_SEARCH_CASE_SENSITIVE`](security.md#environment-variables). Use an explicit flag when a script needs deterministic matching:
+`search` and `search-meta` print metadata rows, at most 50. They inherit the server's default case behavior, set by [`LOCALPASTE_SEARCH_CASE_SENSITIVE`](security.md#environment-variables). Use an explicit flag to override the default.
 
 ```bash
 lpaste search --case-sensitive Needle
 lpaste search-meta --case-insensitive needle
 ```
 
-Fetch the current content of a paste into a local file. `get` prints the content followed by a newline; for a byte-exact copy, take the `content` field from `lpaste --json get`.
+Both `get` and `get-version` print an extra newline after the content. For an exact copy in a Bash script, extract the JSON string and write its UTF-8 bytes.
 
 ```bash
-lpaste get "<paste-id>" > recovered.txt
+lpaste get "<paste-id>" > readable.txt
+lpaste --json get "<paste-id>" | python3 -c 'import json, sys; sys.stdout.buffer.write(json.load(sys.stdin)["content"].encode())' > exact.txt
 ```
 
 When a reader closes the pipe early, as in `lpaste get "<paste-id>" | head`, `lpaste` stops quietly with exit status 0.
@@ -58,12 +59,14 @@ lpaste versions "<paste-id>" --limit 20
 lpaste get-version "<paste-id>" "<version-id-ms>" > older-copy.txt
 ```
 
-Diff two pastes, or diff two historical refs of the same paste:
+Compare two pastes or two versions of the same paste. Use `equal` with the same arguments to [compare without a diff](architecture.md#read-and-write-paths). It exits with status 0 only when the contents match.
 
 ```bash
 lpaste diff "<left-id>" "<right-id>"
 lpaste diff "<paste-id>" "<paste-id>" --left-version "<older-version-id-ms>" --right-version "<newer-version-id-ms>"
 ```
+
+### Restore or duplicate
 
 To [restore a snapshot in place](storage.md#version-history-storage), first select a different paste in the GUI to release the [edit lock](dev/locking-model.md#paste-edit-lock-semantics).
 
@@ -71,22 +74,29 @@ To [restore a snapshot in place](storage.md#version-history-storage), first sele
 lpaste restore "<paste-id>" "<version-id-ms>"
 ```
 
-To keep the current paste untouched, duplicate the snapshot instead:
+To keep working on the current paste and open a separate copy, duplicate the snapshot.
 
 ```bash
 lpaste duplicate-version "<paste-id>" "<version-id-ms>" --name "recovered-snapshot"
 ```
 
-To deliberately discard history, preview the effect of a hard reset first.
+API clients can send `POST /api/paste/:id/versions/:version_id_ms/restore` with no body. For a copy, send `POST` to the same path ending in `/duplicate` instead of `/restore`. The duplicate accepts an optional JSON body such as `{"name":"recovered-snapshot"}`. Both return the resulting paste.
+
+### Preview a hard reset
+
+A [hard reset](storage.md#version-history-storage) discards history. Preview it before deciding whether to proceed. The preview leaves the paste unchanged and exits with status 2. With `--json`, read the count in `snapshots_to_remove`.
 
 ```bash
 lpaste reset-hard "<paste-id>" "<version-id-ms>"
+```
+
+Only run the next command if you intend to discard those versions. The count can change between preview and execution.
+
+```bash
 lpaste reset-hard "<paste-id>" "<version-id-ms>" --yes
 ```
 
-The preview exits with status 2 after reporting the count and leaves the paste unchanged. The count includes the chosen snapshot, all newer snapshots and any older snapshots that exceed the current [retention limit](storage.md#version-history-storage). The count may change if the history changes before you apply the reset.
-
-With `--yes`, hard reset replaces the body and language with the chosen snapshot and creates no recovery snapshot for the outgoing content. API clients can read the count as `snapshots_to_remove` with `GET /api/paste/:id/versions/:version_id_ms/reset-hard`. Use `POST` on the same path to apply the reset.
+For the API, use `GET /api/paste/:id/versions/:version_id_ms/reset-hard` to preview and `POST` on that path to apply the reset.
 
 ## Scripted export of recent pastes
 
@@ -103,6 +113,7 @@ $utf8Encoding = [Text.UTF8Encoding]::new($false)
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 $indexJson = lpaste --json list --limit $limit | Out-String
+if ($LASTEXITCODE -ne 0) { throw "Could not list pastes" }
 [IO.File]::WriteAllText((Join-Path $outDir "index.json"), $indexJson, $utf8Encoding)
 $items = $indexJson | ConvertFrom-Json
 
@@ -116,6 +127,7 @@ foreach ($item in $items) {
 
     $fileName = "{0}--{1}.json" -f $safeName.Substring(0, [Math]::Min($safeName.Length, 80)), $id
     $payload = lpaste --json get $id | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "Could not fetch $id" }
     [IO.File]::WriteAllText((Join-Path $outDir $fileName), $payload, $utf8Encoding)
 }
 ```

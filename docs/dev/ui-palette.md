@@ -20,10 +20,10 @@ The desktop uses a [dark palette](../../crates/localpaste_gui/src/app/style.rs).
 | `COLOR_DIFF_REMOVED_BG`     | `#301B1E`   | Removed diff rows (`#F85149` at 15% over `COLOR_BG_PRIMARY`) |
 | `COLOR_DIFF_ADDED_BG`       | `#12261E`   | Added diff rows (`#2EA043` at 15% over `COLOR_BG_PRIMARY`)   |
 
-The theme pins ordinary widget text to `COLOR_TEXT_PRIMARY` through egui's text-color override, which also captures plain-string placeholders. Text inputs therefore set placeholders with `MutedHintExt::muted_hint`, which renders them as weak text in `COLOR_TEXT_MUTED`; [`clippy.toml`](../../clippy.toml) rejects raw `TextEdit::hint_text` calls.
+The theme pins ordinary widget text to `COLOR_TEXT_PRIMARY` through egui's text-color override, which also captures plain-string placeholders. Text inputs therefore set placeholders with `MutedHintExt::muted_hint`, which renders them as weak text in `COLOR_TEXT_MUTED`. [`clippy.toml`](../../clippy.toml) rejects raw `TextEdit::hint_text` calls.
 
 Palette, picker, Diff, and History result rows use the tertiary hover fill. Sidebar rows rest on that fill and use the border color on hover. Selected rows keep the blue selection fill under the pointer. Toolbar controls keep the orange hover. Floating windows apply modal chrome to the topmost title bar only.
 
-## Editor Font
+## Editor font
 
 The native editor uses the bundled [0xProto Regular NL font](../../assets/fonts/0xProto/0xProto-Regular-NL.ttf). [Font license](../../assets/fonts/0xProto/LICENSE)
