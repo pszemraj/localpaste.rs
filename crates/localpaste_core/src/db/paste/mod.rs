@@ -31,8 +31,6 @@ use self::helpers::{
 
 pub(crate) use self::helpers::discard_paste_versions_for_delete;
 pub(crate) use self::helpers::prune_and_persist_version_meta;
-#[cfg(test)]
-pub(crate) use self::helpers::remove_paste_versions_for_delete_capped;
 pub(crate) use self::helpers::{apply_update_request, deserialize_paste, reverse_timestamp_key};
 
 /// Accessor for paste-related redb tables.

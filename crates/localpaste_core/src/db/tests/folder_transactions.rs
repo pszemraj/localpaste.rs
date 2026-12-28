@@ -629,70 +629,7 @@ fn delete_with_folder_does_not_require_version_content_payloads() {
 }
 
 #[test]
-fn delete_bundle_restore_preserves_folder_and_versions() {
-    let fixture = setup_folder_move_fixture();
-    let db = &fixture.db;
-
-    let update = UpdatePasteRequest {
-        content: Some("updated".to_string()),
-        name: None,
-        language: None,
-        language_is_manual: None,
-        folder_id: Some(fixture.old_folder_id.clone()),
-        tags: None,
-    };
-    TransactionOps::move_paste_between_folders(
-        db,
-        &fixture.paste_id,
-        Some(fixture.old_folder_id.as_str()),
-        update,
-    )
-    .expect("update")
-    .expect("paste exists");
-
-    let bundle = TransactionOps::delete_paste_with_folder_bundle(db, &fixture.paste_id)
-        .expect("delete bundle")
-        .expect("paste deleted");
-    assert_eq!(bundle.versions.len(), 1);
-    assert!(
-        db.pastes
-            .get(&fixture.paste_id)
-            .expect("lookup after delete")
-            .is_none(),
-        "delete should remove live row before undo"
-    );
-
-    let restored =
-        TransactionOps::restore_deleted_paste(db, bundle).expect("restore deleted paste");
-    assert_eq!(restored.id, fixture.paste_id);
-    assert_eq!(restored.content, "updated");
-    assert_eq!(
-        restored.folder_id.as_deref(),
-        Some(fixture.old_folder_id.as_str())
-    );
-    let folder_after = db
-        .folders
-        .get(&fixture.old_folder_id)
-        .expect("folder")
-        .expect("row");
-    assert_eq!(folder_after.paste_count, 1);
-
-    let versions = db
-        .pastes
-        .list_versions(&fixture.paste_id, None)
-        .expect("list versions")
-        .expect("versions exist");
-    assert_eq!(versions.len(), 1);
-    let snapshot = db
-        .pastes
-        .get_version(&fixture.paste_id, versions[0].version_id_ms)
-        .expect("get restored version")
-        .expect("version exists");
-    assert_eq!(snapshot.content, "content");
-}
-
-#[test]
-fn staged_delete_undo_preserves_versions_without_payload_cap() {
+fn staged_delete_undo_preserves_folder_and_versions() {
     let fixture = setup_folder_move_fixture();
     let db = &fixture.db;
 
@@ -741,11 +678,23 @@ fn staged_delete_undo_preserves_versions_without_payload_cap() {
     drop(versions_meta);
     drop(read_txn);
 
+    assert_staged_undo_token(db, token, true);
+
     let restored = TransactionOps::restore_deleted_paste_by_token(db, token)
         .expect("restore staged paste")
         .expect("staged token exists");
     assert_eq!(restored.id, fixture.paste_id);
     assert_eq!(restored.content, "updated");
+    assert_eq!(
+        restored.folder_id.as_deref(),
+        Some(fixture.old_folder_id.as_str())
+    );
+    let folder_after = db
+        .folders
+        .get(&fixture.old_folder_id)
+        .expect("folder")
+        .expect("row");
+    assert_eq!(folder_after.paste_count, 1);
     assert_staged_undo_token(db, token, false);
 
     let versions = db
@@ -832,48 +781,25 @@ fn staged_delete_undo_fails_atomically_when_version_content_is_missing() {
 }
 
 #[test]
-fn capped_delete_undo_errors_when_version_content_is_missing() {
-    let fixture = setup_folder_move_fixture();
-    let db = &fixture.db;
-    create_snapshot_then_remove_version_content(&fixture);
-
-    let guard = TransactionOps::acquire_folder_txn_guard(db).expect("guard");
-    let result = TransactionOps::delete_paste_with_folder_undo_limited_locked(
-        db,
-        &guard,
-        &fixture.paste_id,
-        Some(usize::MAX),
-    );
-    let err = match result {
-        Err(err) => err,
-        Ok(_) => panic!("missing historical content should abort capped undo delete"),
-    };
-    assert!(
-        err.to_string().contains("Missing version content"),
-        "unexpected capped undo delete error: {}",
-        err
-    );
-    assert!(db
-        .pastes
-        .get(&fixture.paste_id)
-        .expect("lookup after delete")
-        .is_some());
-}
-
-#[test]
 fn restore_deleted_paste_clears_missing_original_folder() {
     let fixture = setup_folder_move_fixture();
     let db = &fixture.db;
-    let bundle = TransactionOps::delete_paste_with_folder_bundle(db, &fixture.paste_id)
-        .expect("delete bundle")
-        .expect("paste deleted");
+    let token = "undo-token-alpha";
+    assert!(TransactionOps::delete_paste_with_folder_staged_undo(
+        db,
+        &fixture.paste_id,
+        token,
+        i64::MAX,
+    )
+    .expect("stage deleted paste"));
     assert!(db
         .folders
         .delete(&fixture.old_folder_id)
         .expect("delete source folder"));
 
-    let restored =
-        TransactionOps::restore_deleted_paste(db, bundle).expect("restore deleted paste");
+    let restored = TransactionOps::restore_deleted_paste_by_token(db, token)
+        .expect("restore deleted paste")
+        .expect("staged token exists");
     assert_eq!(restored.id, fixture.paste_id);
     assert_eq!(restored.folder_id, None);
     assert_eq!(
@@ -890,15 +816,21 @@ fn restore_deleted_paste_clears_missing_original_folder() {
 fn restore_deleted_paste_clears_original_folder_marked_for_delete() {
     let fixture = setup_folder_move_fixture();
     let db = &fixture.db;
-    let bundle = TransactionOps::delete_paste_with_folder_bundle(db, &fixture.paste_id)
-        .expect("delete bundle")
-        .expect("paste deleted");
+    let token = "undo-token-alpha";
+    assert!(TransactionOps::delete_paste_with_folder_staged_undo(
+        db,
+        &fixture.paste_id,
+        token,
+        i64::MAX,
+    )
+    .expect("stage deleted paste"));
     db.folders
         .mark_deleting(std::slice::from_ref(&fixture.old_folder_id))
         .expect("mark folder deleting");
 
-    let restored =
-        TransactionOps::restore_deleted_paste(db, bundle).expect("restore deleted paste");
+    let restored = TransactionOps::restore_deleted_paste_by_token(db, token)
+        .expect("restore deleted paste")
+        .expect("staged token exists");
     assert_eq!(restored.id, fixture.paste_id);
     assert_eq!(restored.folder_id, None);
     let folder_after = db
