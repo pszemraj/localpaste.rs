@@ -5,7 +5,6 @@ use crate::backend::{CoreErrorSource, CoreEvent};
 use chrono::{Duration as ChronoDuration, Utc};
 use localpaste_core::{
     db::TransactionOps,
-    detection::auto_detect_language,
     diff::{unified_diff_lines, DiffResponse},
     error::AppError,
     folder_ops::map_missing_folder_for_optional_request,
@@ -125,10 +124,7 @@ pub(super) fn handle_create_paste(state: &mut WorkerState, request_id: u64, cont
         );
         return;
     }
-    let inferred = auto_detect_language(&content);
-    let inferred_is_locked = inferred.is_some();
-    let name = naming::generate_name();
-    let paste = paste::Paste::new_with_language(content, name, inferred, inferred_is_locked);
+    let paste = paste::Paste::new(content, naming::generate_name());
     match state.db.pastes.create(&paste) {
         Ok(()) => {
             state.query_cache.invalidate();
@@ -148,13 +144,19 @@ pub(super) fn handle_create_paste(state: &mut WorkerState, request_id: u64, cont
     }
 }
 
-fn apply_content_update(state: &mut WorkerState, id: String, content: String, log_label: &str) {
-    if let Some(message) = paste_content_size_error(content.len(), state.max_paste_size) {
+/// Saves updated paste content from the virtual-editor rope buffer.
+///
+/// # Arguments
+/// - `state`: Worker state containing db, locks, and event channel handles.
+/// - `id`: Target paste id.
+/// - `content`: Replacement content stored as a rope buffer.
+pub(super) fn handle_update_paste_virtual(state: &mut WorkerState, id: String, content: Rope) {
+    if let Some(message) = paste_content_size_error(content.len_bytes(), state.max_paste_size) {
         send_error(&state.evt_tx, CoreErrorSource::SaveContent, message);
         return;
     }
     let update = UpdatePasteRequest {
-        content: Some(content),
+        content: Some(content.to_string()),
         name: None,
         language: None,
         language_is_manual: None,
@@ -188,7 +190,7 @@ fn apply_content_update(state: &mut WorkerState, id: String, content: String, lo
             let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
         }
         Err(err) => {
-            error!("{}: {}", log_label, err);
+            error!("backend virtual update failed: {}", err);
             send_error(
                 &state.evt_tx,
                 CoreErrorSource::SaveContent,
@@ -196,25 +198,6 @@ fn apply_content_update(state: &mut WorkerState, id: String, content: String, lo
             );
         }
     }
-}
-
-/// Saves updated paste content from the virtual-editor rope buffer.
-///
-/// # Arguments
-/// - `state`: Worker state containing db, locks, and event channel handles.
-/// - `id`: Target paste id.
-/// - `content`: Replacement content stored as a rope buffer.
-pub(super) fn handle_update_paste_virtual(state: &mut WorkerState, id: String, content: Rope) {
-    if let Some(message) = paste_content_size_error(content.len_bytes(), state.max_paste_size) {
-        send_error(&state.evt_tx, CoreErrorSource::SaveContent, message);
-        return;
-    }
-    apply_content_update(
-        state,
-        id,
-        content.to_string(),
-        "backend virtual update failed",
-    );
 }
 
 #[allow(clippy::too_many_arguments)]
