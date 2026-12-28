@@ -101,6 +101,13 @@ tools\nav_probe_run_windows.ps1 -Build -Assert -Summary
 
 Use `python tools/nav_probe_assert.py --check-spec docs/dev/nav_contract.json --windows-runner tools/nav_probe_run_windows.ps1 --self-test` to lint scenario ids, driver chord syntax, macOS key-code entries, Windows runner key support, and manifest-completeness checks without launching the GUI.
 
+### Windows installer taskbar check
+
+The GUI sets its process AppUserModelID to `io.github.pszemraj.localpaste` before opening its first window. The MSI uses the same identifier on the LocalPaste Start menu shortcut.
+
+1. In a clean Windows profile, install the MSI. Launch LocalPaste from Start and check that its taskbar button shows the LocalPaste icon. Pin it to the taskbar, close it, and relaunch from the pin. Check that the window opens under that pin with one LocalPaste button.
+2. In a separate profile, install the previous MSI and pin LocalPaste. Close the app and install the upgrade. Launch from the existing pin without re-pinning. Check the icon and button grouping, then launch from Start and confirm that it uses the same pin. If re-pinning changes the result, record both outcomes.
+
 ## Stable Behavior Notes
 
 ### Sidebar and filters
