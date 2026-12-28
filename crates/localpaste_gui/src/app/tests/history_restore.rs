@@ -488,8 +488,7 @@ fn history_restore_in_flight_blocks_create_delete_and_paste_as_new_requests() {
         .send_palette_delete(&egui::Context::default(), "alpha".to_string());
     harness.app.request_paste_as_new(&ctx);
 
-    assert_eq!(harness.app.paste_as_new_pending_frames, 0);
-    assert!(harness.app.paste_as_new_clipboard_requested_at.is_none());
+    assert_eq!(harness.app.paste_as_new_intent, PasteAsNewIntent::Idle);
     assert_eq!(
         harness
             .app

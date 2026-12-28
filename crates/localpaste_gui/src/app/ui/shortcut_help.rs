@@ -79,10 +79,12 @@ impl LocalPasteApp {
         // dispatching the suffix, even if two native presses arrived together.
         // Shift-paste already processes every payload in order as one batch.
         let mut split_at = split_at.unwrap_or(events.len());
-        if self.paste_as_new_pending_frames > 0
-            || (!ctx.egui_wants_keyboard_input()
-                && !self.focus_editor_next
-                && !self.virtual_editor_state.has_focus)
+        if matches!(
+            self.paste_as_new_intent,
+            crate::app::PasteAsNewIntent::Requested(_)
+        ) || (!ctx.egui_wants_keyboard_input()
+            && !self.focus_editor_next
+            && !self.virtual_editor_state.has_focus)
         {
             let mut shifted = false;
             for (index, event) in events.iter().take(split_at).enumerate() {

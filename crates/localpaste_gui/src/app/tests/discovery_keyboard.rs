@@ -264,8 +264,7 @@ fn discovery_overlays_block_background_mutation_and_properties_chords() {
             if key == egui::Key::V {
                 assert_eq!(harness.app.save_status, SaveStatus::Dirty);
             }
-            assert_eq!(harness.app.paste_as_new_pending_frames, 0);
-            assert!(harness.app.paste_as_new_clipboard_requested_at.is_none());
+            assert_eq!(harness.app.paste_as_new_intent, PasteAsNewIntent::Idle);
             assert!(!output.viewport_output.values().any(|viewport| viewport
                 .commands
                 .iter()
@@ -657,7 +656,10 @@ fn canceled_clipboard_reply_after_discovery_dismissal_does_not_edit_current_past
         &ctx,
         vec![key_event(egui::Key::F1, egui::Modifiers::NONE)],
     );
-    assert_eq!(harness.app.paste_as_new_pending_frames, 0);
+    assert!(matches!(
+        harness.app.paste_as_new_intent,
+        PasteAsNewIntent::Canceled(_)
+    ));
     run_discovery_frame_once(
         &mut harness.app,
         &ctx,

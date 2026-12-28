@@ -327,25 +327,25 @@ fn line_selection_shortcut_retains_focus_for_follow_up_delete() {
 }
 
 #[test]
-fn explicit_paste_as_new_pending_ttl_and_consumption_matrix() {
+fn explicit_paste_as_new_pending_request_consumes_payload() {
     let mut harness = make_app();
 
-    harness.app.arm_paste_as_new_intent();
+    harness.app.request_paste_as_new(&egui::Context::default());
     let mut missing_clipboard = None;
     assert!(!harness
         .app
         .maybe_consume_explicit_paste_as_new(&mut missing_clipboard));
-    assert_eq!(
-        harness.app.paste_as_new_pending_frames,
-        PASTE_AS_NEW_PENDING_TTL_FRAMES.saturating_sub(1)
-    );
+    assert!(matches!(
+        harness.app.paste_as_new_intent,
+        PasteAsNewIntent::Requested(_)
+    ));
 
     let mut clipboard = Some("from clipboard".to_string());
     assert!(harness
         .app
         .maybe_consume_explicit_paste_as_new(&mut clipboard));
     assert!(clipboard.is_none());
-    assert_eq!(harness.app.paste_as_new_pending_frames, 0);
+    assert_eq!(harness.app.paste_as_new_intent, PasteAsNewIntent::Idle);
     match recv_cmd(&harness.cmd_rx) {
         CoreCmd::CreatePaste { content, .. } => assert_eq!(content, "from clipboard"),
         other => panic!("unexpected command: {:?}", other),
@@ -358,7 +358,7 @@ fn explicit_paste_as_new_payload_matrix_preserves_exact_content() {
 
     for payload in payloads {
         let mut harness = make_app();
-        harness.app.arm_paste_as_new_intent();
+        harness.app.request_paste_as_new(&egui::Context::default());
         let mut clipboard = Some(payload.to_string());
 
         assert!(harness
@@ -427,23 +427,21 @@ fn explicit_paste_as_new_waits_for_delayed_clipboard_payload() {
     harness.app.request_paste_as_new(&ctx);
 
     let mut missing_clipboard = None;
-    for _ in 0..(PASTE_AS_NEW_PENDING_TTL_FRAMES + 2) {
+    for _ in 0..5 {
         assert!(!harness
             .app
             .maybe_consume_explicit_paste_as_new(&mut missing_clipboard));
-        assert_eq!(
-            harness.app.paste_as_new_pending_frames,
-            PASTE_AS_NEW_PENDING_TTL_FRAMES
-        );
-        assert!(harness.app.paste_as_new_clipboard_requested_at.is_some());
+        assert!(matches!(
+            harness.app.paste_as_new_intent,
+            PasteAsNewIntent::Requested(_)
+        ));
     }
 
     let mut clipboard = Some("from delayed clipboard".to_string());
     assert!(harness
         .app
         .maybe_consume_explicit_paste_as_new(&mut clipboard));
-    assert_eq!(harness.app.paste_as_new_pending_frames, 0);
-    assert!(harness.app.paste_as_new_clipboard_requested_at.is_none());
+    assert_eq!(harness.app.paste_as_new_intent, PasteAsNewIntent::Idle);
     assert!(clipboard.is_none());
     match recv_cmd(&harness.cmd_rx) {
         CoreCmd::CreatePaste { content, .. } => assert_eq!(content, "from delayed clipboard"),
@@ -456,15 +454,16 @@ fn plain_paste_shortcut_clears_stale_explicit_paste_as_new_intent() {
     let mut harness = make_app();
     let ctx = egui::Context::default();
     harness.app.request_paste_as_new(&ctx);
-    assert_eq!(
-        harness.app.paste_as_new_pending_frames,
-        PASTE_AS_NEW_PENDING_TTL_FRAMES
-    );
-    assert!(harness.app.paste_as_new_clipboard_requested_at.is_some());
+    assert!(matches!(
+        harness.app.paste_as_new_intent,
+        PasteAsNewIntent::Requested(_)
+    ));
 
     harness.app.cancel_paste_as_new_intent();
-    assert_eq!(harness.app.paste_as_new_pending_frames, 0);
-    assert!(harness.app.paste_as_new_clipboard_requested_at.is_none());
+    assert!(matches!(
+        harness.app.paste_as_new_intent,
+        PasteAsNewIntent::Canceled(_)
+    ));
 
     let mut delayed_clipboard = Some("from stale explicit request".to_string());
     assert!(!harness
@@ -482,15 +481,18 @@ fn explicit_paste_as_new_timeout_sets_status_and_clears_intent() {
     let mut harness = make_app();
     let ctx = egui::Context::default();
     harness.app.request_paste_as_new(&ctx);
-    harness.app.paste_as_new_clipboard_requested_at =
-        Some(Instant::now() - PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT - Duration::from_millis(1));
+    harness.app.paste_as_new_intent = PasteAsNewIntent::Requested(
+        Instant::now() - PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT - Duration::from_millis(1),
+    );
 
     let mut missing_clipboard = None;
     assert!(!harness
         .app
         .maybe_consume_explicit_paste_as_new(&mut missing_clipboard));
-    assert_eq!(harness.app.paste_as_new_pending_frames, 0);
-    assert!(harness.app.paste_as_new_clipboard_requested_at.is_none());
+    assert!(matches!(
+        harness.app.paste_as_new_intent,
+        PasteAsNewIntent::Canceled(_)
+    ));
     assert_eq!(
         harness
             .app
@@ -504,7 +506,7 @@ fn explicit_paste_as_new_timeout_sets_status_and_clears_intent() {
 #[test]
 fn explicit_paste_as_new_skips_virtual_paste_commands() {
     let mut harness = make_app();
-    harness.app.arm_paste_as_new_intent();
+    harness.app.request_paste_as_new(&egui::Context::default());
     assert!(harness
         .app
         .should_skip_virtual_command_for_paste_as_new(&VirtualInputCommand::Paste(
@@ -608,9 +610,11 @@ fn plain_paste_shortcut_routes_by_editor_focus_contract() {
             case.editor_focus_pre,
             case.wants_keyboard_input_before,
         );
-        let (request_virtual, request_new) = harness
-            .app
-            .route_plain_paste_shortcut(focus_state, case.saw_virtual_paste);
+        let (request_virtual, request_new) = harness.app.resolve_plain_paste_shortcut_request(
+            true,
+            focus_state,
+            case.saw_virtual_paste,
+        );
         assert_eq!(
             request_virtual, case.expect_virtual_request,
             "virtual routing mismatch for case '{}'",
@@ -860,7 +864,7 @@ fn diff_allows_autosave_and_history_allows_explicit_saves() {
 fn keyboard_overlays_cancel_pending_paste_as_new_and_block_implicit_clipboard_create() {
     for overlay in ["diff", "history", "picker", "palette", "help"] {
         let mut harness = make_app();
-        harness.app.arm_paste_as_new_intent();
+        harness.app.request_paste_as_new(&egui::Context::default());
         match overlay {
             "diff" => harness.app.version_ui.diff_modal_open = true,
             "history" => harness.app.version_ui.history_modal_open = true,
@@ -874,8 +878,10 @@ fn keyboard_overlays_cancel_pending_paste_as_new_and_block_implicit_clipboard_cr
             .app
             .maybe_consume_explicit_paste_as_new(&mut explicit_clipboard));
         assert_eq!(explicit_clipboard.as_deref(), Some("from clipboard"));
-        assert_eq!(harness.app.paste_as_new_pending_frames, 0);
-        assert!(harness.app.paste_as_new_clipboard_requested_at.is_none());
+        assert!(matches!(
+            harness.app.paste_as_new_intent,
+            PasteAsNewIntent::Canceled(_)
+        ));
         assert!(harness.cmd_rx.try_recv().is_err());
 
         assert!(!harness.app.maybe_route_implicit_global_clipboard_create(

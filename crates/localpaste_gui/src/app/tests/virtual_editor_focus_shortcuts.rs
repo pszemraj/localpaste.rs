@@ -117,7 +117,11 @@ fn native_shift_paste_respects_version_and_restore_fences() {
             primary_command_modifiers() | egui::Modifiers::SHIFT,
         );
         assert_eq!(harness.app.active_snapshot(), "original", "{fence}");
-        assert_eq!(harness.app.paste_as_new_pending_frames, 0, "{fence}");
+        assert_eq!(
+            harness.app.paste_as_new_intent,
+            PasteAsNewIntent::Idle,
+            "{fence}"
+        );
         assert!(!harness.cmd_rx.try_iter().any(|command| matches!(
             command,
             CoreCmd::CreatePaste { .. } | CoreCmd::UpdatePasteVirtual { .. }

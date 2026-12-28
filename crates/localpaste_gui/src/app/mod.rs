@@ -13,6 +13,7 @@ mod initialization;
 mod interaction_helpers;
 mod nav_probe;
 mod paste_intent;
+use self::paste_intent::PasteAsNewIntent;
 mod perf_trace;
 mod shortcuts;
 mod shutdown;
@@ -176,9 +177,7 @@ pub(crate) struct LocalPasteApp {
     last_virtual_click_at: Option<Instant>,
     last_virtual_click_pos: Option<egui::Pos2>,
     last_virtual_click_count: u8,
-    paste_as_new_pending_frames: u8,
-    paste_as_new_clipboard_requested_at: Option<Instant>,
-    canceled_paste_request_at: Option<Instant>,
+    paste_as_new_intent: PasteAsNewIntent,
     pending_editor_paste: Option<PendingEditorPaste>,
     db_path: String,
     locks: Arc<PasteLockManager>,
@@ -359,7 +358,6 @@ const STORAGE_ACTIVE_COLLECTION_KEY: &str = "localpaste.active_collection";
 const STORAGE_ACTIVE_LANGUAGE_KEY: &str = "localpaste.active_language_filter";
 const PERF_LOG_INTERVAL: Duration = Duration::from_secs(2);
 const PERF_SAMPLE_CAP: usize = 240;
-const PASTE_AS_NEW_PENDING_TTL_FRAMES: u8 = 3;
 const PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct StatusMessage {
@@ -696,9 +694,11 @@ impl eframe::App for LocalPasteApp {
             {
                 copy_virtual_unfocused = true;
             }
-            for event in &input.events {
-                if let egui::Event::Paste(text) = event {
-                    Self::merge_pasted_text(&mut pasted_text, text.as_str());
+            if !paste_into_editor_pressed {
+                for event in &input.events {
+                    if let egui::Event::Paste(text) = event {
+                        Self::merge_pasted_text(&mut pasted_text, text.as_str());
+                    }
                 }
             }
             for event in &input.events {
@@ -727,23 +727,25 @@ impl eframe::App for LocalPasteApp {
                 }
             }
         });
-        if paste_into_editor_pressed && pasted_text.take().is_some() {
-            // The payloads belong to the open paste, not a focused field. Each
-            // press delivers its own, so a batch of presses appends every one.
+        if paste_into_editor_pressed {
+            // The payloads belong to the open paste. Preserve every one in press order.
             let texts = ctx.input_mut(|input| {
                 let mut texts = Vec::new();
-                input.events.retain(|event| match event {
-                    egui::Event::Paste(text) => {
-                        texts.push(text.clone());
-                        false
-                    }
-                    _ => true,
-                });
+                input.events = std::mem::take(&mut input.events)
+                    .into_iter()
+                    .filter_map(|event| match event {
+                        egui::Event::Paste(text) => {
+                            texts.push(text);
+                            None
+                        }
+                        other => Some(other),
+                    })
+                    .collect();
                 texts
             });
             self.paste_into_editor(ctx, texts);
         }
-        if self.paste_as_new_pending_frames > 0 {
+        if matches!(self.paste_as_new_intent, PasteAsNewIntent::Requested(_)) {
             // The explicit payload was captured above. It belongs to the new
             // paste, so metadata/search TextEdits must not also insert it.
             ctx.input_mut(|input| {

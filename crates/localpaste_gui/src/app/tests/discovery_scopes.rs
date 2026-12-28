@@ -140,9 +140,11 @@ fn help_focus_and_unfocused_modals_never_create_background_pastes() {
         false
     ));
     assert_eq!(
-        harness
-            .app
-            .route_plain_paste_shortcut(KeyboardFocusState::Unfocused, false),
+        harness.app.resolve_plain_paste_shortcut_request(
+            true,
+            KeyboardFocusState::Unfocused,
+            false
+        ),
         (false, false)
     );
     assert!(!harness

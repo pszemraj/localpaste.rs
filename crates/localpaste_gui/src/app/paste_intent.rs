@@ -19,6 +19,14 @@ pub(super) enum ClipboardCreatePolicy {
     ImplicitGlobalShortcut,
 }
 
+/// Ownership of a pending native paste-as-new request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PasteAsNewIntent {
+    Idle,
+    Requested(Instant),
+    Canceled(Instant),
+}
+
 impl LocalPasteApp {
     /// Captures native paste modifiers before discovery splits input across frames.
     ///
@@ -115,11 +123,10 @@ impl LocalPasteApp {
         }
     }
 
-    /// Clears any pending explicit "paste as new" intent state.
+    /// Cancels an explicit request while retaining the time needed to drop its reply.
     pub(super) fn cancel_paste_as_new_intent(&mut self) {
-        self.paste_as_new_pending_frames = 0;
-        if let Some(requested_at) = self.paste_as_new_clipboard_requested_at.take() {
-            self.canceled_paste_request_at = Some(requested_at);
+        if let PasteAsNewIntent::Requested(requested_at) = self.paste_as_new_intent {
+            self.paste_as_new_intent = PasteAsNewIntent::Canceled(requested_at);
         }
     }
 
@@ -137,41 +144,33 @@ impl LocalPasteApp {
         if self.keyboard_overlay_open() || self.mutation_shortcut_block_reason().is_some() {
             self.cancel_paste_as_new_intent();
         }
-        let Some(requested_at) = self.canceled_paste_request_at else {
+        let PasteAsNewIntent::Canceled(requested_at) = self.paste_as_new_intent else {
             return;
         };
         ctx.input_mut(|input| {
             if requested_at.elapsed() >= PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT {
-                self.canceled_paste_request_at = None;
+                self.paste_as_new_intent = PasteAsNewIntent::Idle;
                 return;
             }
+            let mut suppress = true;
             let mut discarded = false;
             input.events.retain(|event| {
                 if matches!(event, egui::Event::Key {
                     key: egui::Key::V, pressed: true, modifiers, ..
                 } if modifiers.command)
                 {
-                    self.canceled_paste_request_at = None;
+                    suppress = false;
                 }
-                if self.canceled_paste_request_at.is_some()
-                    && matches!(event, egui::Event::Paste(_))
-                {
+                if suppress && matches!(event, egui::Event::Paste(_)) {
                     discarded = true;
                     return false;
                 }
                 true
             });
-            if discarded {
-                self.canceled_paste_request_at = None;
+            if !suppress || discarded {
+                self.paste_as_new_intent = PasteAsNewIntent::Idle;
             }
         });
-    }
-
-    /// Arms the short-lived "paste as new" intent window.
-    pub(super) fn arm_paste_as_new_intent(&mut self) {
-        self.canceled_paste_request_at = None;
-        self.paste_as_new_pending_frames = PASTE_AS_NEW_PENDING_TTL_FRAMES;
-        self.paste_as_new_clipboard_requested_at = None;
     }
 
     /// Requests system paste and marks the result to be routed as new paste content.
@@ -183,8 +182,7 @@ impl LocalPasteApp {
             self.set_mutation_shortcut_blocked_status();
             return;
         }
-        self.arm_paste_as_new_intent();
-        self.paste_as_new_clipboard_requested_at = Some(Instant::now());
+        self.paste_as_new_intent = PasteAsNewIntent::Requested(Instant::now());
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
     }
 
@@ -303,11 +301,7 @@ impl LocalPasteApp {
         .into_iter()
         .chain(texts.map(VirtualInputCommand::Paste))
         .collect();
-        self.apply_editor_paste(ctx, &commands);
-    }
-
-    fn apply_editor_paste(&mut self, ctx: &egui::Context, commands: &[VirtualInputCommand]) {
-        if self.apply_virtual_commands(ctx, commands).changed {
+        if self.apply_virtual_commands(ctx, &commands).changed {
             self.mark_dirty();
         }
         self.focus_editor_next = true;
@@ -325,7 +319,8 @@ impl LocalPasteApp {
         &self,
         command: &VirtualInputCommand,
     ) -> bool {
-        self.paste_as_new_pending_frames > 0 && matches!(command, VirtualInputCommand::Paste(_))
+        matches!(self.paste_as_new_intent, PasteAsNewIntent::Requested(_))
+            && matches!(command, VirtualInputCommand::Paste(_))
     }
 
     /// Consumes a pending explicit paste-as-new intent and dispatches create when clipboard text exists.
@@ -338,10 +333,9 @@ impl LocalPasteApp {
         &mut self,
         pasted_text: &mut Option<String>,
     ) -> bool {
-        if self.paste_as_new_pending_frames == 0 {
-            self.paste_as_new_clipboard_requested_at = None;
+        let PasteAsNewIntent::Requested(requested_at) = self.paste_as_new_intent else {
             return false;
-        }
+        };
         if self.mutation_shortcut_block_reason().is_some() || self.keyboard_overlay_open() {
             // Overlay ownership and restore fences also cancel older clipboard
             // intents whose payload arrives after the overlay opens.
@@ -351,8 +345,7 @@ impl LocalPasteApp {
         if let Some(text) = pasted_text.take() {
             // The reply has arrived; completing it must not leave a canceled
             // request marker that would discard the next independent paste.
-            self.paste_as_new_clipboard_requested_at = None;
-            self.cancel_paste_as_new_intent();
+            self.paste_as_new_intent = PasteAsNewIntent::Idle;
             if Self::should_create_paste_from_clipboard(
                 text.as_str(),
                 ClipboardCreatePolicy::ExplicitPasteAsNew,
@@ -363,17 +356,10 @@ impl LocalPasteApp {
             self.notify("Clipboard was empty.");
             return false;
         }
-        if let Some(request_started_at) = self.paste_as_new_clipboard_requested_at {
-            // Keep explicit intent armed while RequestPaste is in flight; otherwise a slow
-            // clipboard backend can expire intent before the payload arrives.
-            if request_started_at.elapsed() < PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT {
-                return false;
-            }
+        if requested_at.elapsed() >= PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT {
             self.cancel_paste_as_new_intent();
             self.notify("Paste-as-new clipboard request timed out; try again.");
-            return false;
         }
-        self.paste_as_new_pending_frames = self.paste_as_new_pending_frames.saturating_sub(1);
         false
     }
 
@@ -433,30 +419,6 @@ impl LocalPasteApp {
         false
     }
 
-    /// Routes plain paste shortcut behavior based on editor-focus state.
-    ///
-    /// # Arguments
-    /// - `focus_state`: Keyboard ownership state for this frame.
-    /// - `saw_virtual_paste`: Whether virtual command extraction already observed paste.
-    ///
-    /// # Returns
-    /// Tuple of `(request_virtual_paste, request_new_paste)`.
-    pub(super) fn route_plain_paste_shortcut(
-        &self,
-        focus_state: KeyboardFocusState,
-        saw_virtual_paste: bool,
-    ) -> (bool, bool) {
-        if self.keyboard_overlay_open() {
-            return (false, false);
-        }
-        match focus_state {
-            KeyboardFocusState::EditorFocused => (!saw_virtual_paste, false),
-            // Respect focused non-editor text inputs (search, palette query, metadata fields).
-            KeyboardFocusState::OtherInputFocused => (false, false),
-            KeyboardFocusState::Unfocused => (false, true),
-        }
-    }
-
     /// Resolves plain paste shortcut requests from post-layout focus state.
     ///
     /// # Arguments
@@ -472,10 +434,15 @@ impl LocalPasteApp {
         focus_state: KeyboardFocusState,
         saw_virtual_paste: bool,
     ) -> (bool, bool) {
-        if !shortcut_pressed {
+        if !shortcut_pressed || self.keyboard_overlay_open() {
             return (false, false);
         }
-        self.route_plain_paste_shortcut(focus_state, saw_virtual_paste)
+        match focus_state {
+            KeyboardFocusState::EditorFocused => (!saw_virtual_paste, false),
+            // Respect focused non-editor text inputs (search, palette query, metadata fields).
+            KeyboardFocusState::OtherInputFocused => (false, false),
+            KeyboardFocusState::Unfocused => (false, true),
+        }
     }
 
     /// Derives keyboard ownership state from editor and egui focus snapshots.
