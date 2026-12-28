@@ -326,7 +326,6 @@ fn find_likely_dead_symbols(
             .cmp(&functions[right.id].file)
             .then(functions[left.id].line.cmp(&functions[right.id].line))
     });
-    dead.truncate(args.max_dead);
     dead
 }
 
@@ -379,7 +378,6 @@ fn find_visibility_tighten_candidates(
             .cmp(&functions[right.id].file)
             .then(functions[left.id].line.cmp(&functions[right.id].line))
     });
-    out.truncate(40);
     out
 }
 
@@ -536,8 +534,9 @@ fn print_dead_findings(functions: &[FunctionInfo], dead: &[DeadFinding], args: &
     print_dead_report(
         functions,
         dead,
+        args.max_dead,
         format!(
-            "likely-dead internal symbols (heuristic, top {}, pub included: {}):",
+            "likely-dead internal symbols (heuristic, {} total, pub included: {}):",
             dead.len(),
             args.include_pub
         )
@@ -551,6 +550,7 @@ fn print_visibility_candidates(functions: &[FunctionInfo], findings: &[DeadFindi
     print_dead_report(
         functions,
         findings,
+        40,
         "visibility-tighten candidates (used only in defining module):",
         "visibility-tighten candidates (pub(crate)/restricted): none",
         |finding| {
@@ -565,6 +565,7 @@ fn print_visibility_candidates(functions: &[FunctionInfo], findings: &[DeadFindi
 fn print_dead_report<F>(
     functions: &[FunctionInfo],
     findings: &[DeadFinding],
+    limit: usize,
     header: &str,
     empty_line: &str,
     mut extra: F,
@@ -577,7 +578,7 @@ fn print_dead_report<F>(
     }
 
     println!("{}", header);
-    for finding in findings {
+    for finding in findings.iter().take(limit) {
         let info = &functions[finding.id];
         println!(
             "  {}:{} `{}` vis={:?}{}",

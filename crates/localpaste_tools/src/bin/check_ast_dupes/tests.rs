@@ -62,6 +62,7 @@ fn fail_on_findings_accounts_for_near_miss_only_results() {
     args.near_miss_threshold = 0.0;
     args.k = 1;
     args.min_nodes = 1;
+    args.near_miss_top = 0;
     args.fail_on_findings = true;
 
     let err = run(args).expect_err("near-miss findings should fail when requested");
@@ -144,6 +145,7 @@ fn checkout_under_tests_directory_keeps_production_bodies_in_the_audit() {
             .has_cfg
     );
     let mut args = base_args(root);
+    args.max_dead = 0;
     args.fail_on_findings = true;
     assert!(run(args).unwrap_err().contains("findings detected"));
 }

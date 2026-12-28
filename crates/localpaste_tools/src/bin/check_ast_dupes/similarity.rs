@@ -19,7 +19,7 @@ pub(super) struct SimilarityFinding {
 ///
 /// # Arguments
 /// - `functions`: Parsed function metadata and normalized token streams.
-/// - `args`: CLI thresholds and reporting limits.
+/// - `args`: CLI thresholds.
 ///
 /// # Returns
 /// `(duplicates, near_misses)` sorted by descending similarity.
@@ -73,8 +73,6 @@ pub(super) fn find_similarity_pairs(
 
     sort_similarity_findings(&mut duplicates);
     sort_similarity_findings(&mut near_misses);
-    duplicates.truncate(args.top);
-    near_misses.truncate(args.near_miss_top);
     (duplicates, near_misses)
 }
 
@@ -93,7 +91,7 @@ pub(super) fn print_duplicate_findings(
     args: &Args,
 ) {
     let header = format!(
-        "duplicate findings (top {}, threshold {:.2}, min_nodes {}, k {}):",
+        "duplicate findings ({} total, threshold {:.2}, min_nodes {}, k {}):",
         findings.len(),
         args.threshold,
         args.min_nodes,
@@ -103,7 +101,7 @@ pub(super) fn print_duplicate_findings(
         "duplicate findings: none (threshold {:.2}, min_nodes {}, k {})",
         args.threshold, args.min_nodes, args.k
     );
-    print_similarity_report(functions, findings, header.as_str(), empty.as_str());
+    print_similarity_report(functions, findings, args.top, &header, &empty);
 }
 
 /// Prints near-miss findings in CLI report format.
@@ -125,7 +123,7 @@ pub(super) fn print_near_miss_findings(
         return;
     }
     let header = format!(
-        "near-miss findings (top {}, range {:.2}..{:.2}, possible false negatives):",
+        "near-miss findings ({} total, range {:.2}..{:.2}, possible false negatives):",
         findings.len(),
         args.near_miss_threshold,
         args.threshold
@@ -134,12 +132,13 @@ pub(super) fn print_near_miss_findings(
         "near-miss findings: none (range {:.2}..{:.2})",
         args.near_miss_threshold, args.threshold
     );
-    print_similarity_report(functions, findings, header.as_str(), empty.as_str());
+    print_similarity_report(functions, findings, args.near_miss_top, &header, &empty);
 }
 
 fn print_similarity_report(
     functions: &[FunctionInfo],
     findings: &[SimilarityFinding],
+    limit: usize,
     header: &str,
     empty_line: &str,
 ) {
@@ -149,7 +148,7 @@ fn print_similarity_report(
     }
 
     println!("{}", header);
-    for finding in findings {
+    for finding in findings.iter().take(limit) {
         let left = &functions[finding.left_id];
         let right = &functions[finding.right_id];
         println!(
