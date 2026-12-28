@@ -578,7 +578,8 @@ def validate_release_packaging_helpers(path: Path, data: dict[str, Any]) -> list
         return errors
 
     loader = find_step(build_job, step_name="Load packaging helpers from workflow commit")
-    if loader is None or loader.get("env", {}).get("WORKFLOW_SHA") != "${{ github.workflow_sha }}":
+    loader_env = loader.get("env") if loader else None
+    if not isinstance(loader_env, dict) or loader_env.get("WORKFLOW_SHA") != "${{ github.workflow_sha }}":
         errors.append(
             f"{path}: build_package must load packaging helpers from github.workflow_sha"
         )
@@ -599,7 +600,10 @@ def validate_release_note_rules(path: Path, data: dict[str, Any]) -> list[str]:
     """Keep release-note errors optional while requiring successful asset uploads."""
     if path.name != "release-gui.yml":
         return []
-    publish = data.get("jobs", {}).get("publish")
+    jobs = data.get("jobs")
+    if not isinstance(jobs, dict):
+        return []
+    publish = jobs.get("publish")
     if not isinstance(publish, dict):
         return []
     errors: list[str] = []

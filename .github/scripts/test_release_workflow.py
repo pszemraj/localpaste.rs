@@ -69,6 +69,25 @@ class ReleaseTriggerTests(unittest.TestCase):
         self.assertTrue(validate_workflow.validate_release_trigger_rules(WORKFLOW_PATH, data))
 
 
+class ReleaseShapeTests(unittest.TestCase):
+    def test_invalid_jobs_mapping_does_not_interrupt_validation(self):
+        for value in (None, [], "invalid"):
+            with self.subTest(value=value):
+                data = {"jobs": value}
+                self.assertTrue(validate_workflow.validate_release_job_shape(WORKFLOW_PATH, data))
+                self.assertEqual(validate_workflow.validate_release_note_rules(WORKFLOW_PATH, data), [])
+
+    def test_invalid_packaging_loader_env_reports_missing_workflow_sha(self):
+        for value in (None, [], "invalid"):
+            with self.subTest(value=value):
+                data = load_workflow()
+                loader = validate_workflow.find_step(data["jobs"]["build_package"],
+                    step_name="Load packaging helpers from workflow commit")
+                loader["env"] = value
+                errors = validate_workflow.validate_release_packaging_helpers(WORKFLOW_PATH, data)
+                self.assertTrue(any("must load packaging helpers from github.workflow_sha" in e for e in errors))
+
+
 class ReleaseSourceTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory(prefix="localpaste-release-test-")
