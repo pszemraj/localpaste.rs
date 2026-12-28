@@ -39,23 +39,45 @@ fn move_version_history(
     Ok(())
 }
 
-fn remove_deleted_paste_undo_rows(
-    deleted_pastes: &mut redb::Table<&str, &[u8]>,
-    deleted_versions_meta: &mut redb::Table<&str, &[u8]>,
-    deleted_versions_content: &mut redb::Table<(&str, u64), &[u8]>,
-    token: &str,
-) -> Result<bool, AppError> {
-    let removed_paste = deleted_pastes.remove(token)?.is_some();
-    if let Some(meta_guard) = deleted_versions_meta.remove(token)? {
-        if let Err(err) = decode_version_meta_list(Some(meta_guard.value())) {
-            tracing::warn!(
-                undo_token = token,
-                "discarding unreadable staged delete-undo version metadata: {err}"
-            );
-        }
+struct StagedDeletes<'txn> {
+    records: redb::Table<'txn, &'static str, &'static [u8]>,
+    meta: redb::Table<'txn, &'static str, &'static [u8]>,
+    body: redb::Table<'txn, (&'static str, u64), &'static [u8]>,
+}
+
+impl<'txn> StagedDeletes<'txn> {
+    fn open(txn: &'txn redb::WriteTransaction) -> Result<Self, AppError> {
+        Ok(Self {
+            records: txn.open_table(DELETED_PASTES)?,
+            meta: txn.open_table(DELETED_PASTE_VERSIONS_META)?,
+            body: txn.open_table(DELETED_PASTE_VERSIONS_CONTENT)?,
+        })
     }
-    deleted_versions_content.retain_in((token, 0)..=(token, u64::MAX), |_, _| false)?;
-    Ok(removed_paste)
+
+    fn discard(&mut self, token: &str) -> Result<bool, AppError> {
+        let removed = self.records.remove(token)?.is_some();
+        if let Some(meta) = self.meta.remove(token)? {
+            if let Err(err) = decode_version_meta_list(Some(meta.value())) {
+                tracing::warn!(
+                    undo_token = token,
+                    "discarding unreadable staged delete-undo version metadata: {err}"
+                );
+            }
+        }
+        self.body
+            .retain_in((token, 0)..=(token, u64::MAX), |_, _| false)?;
+        Ok(removed)
+    }
+}
+
+/// Select staged deleted pastes for removal.
+pub enum UndoTokenSelection<'a> {
+    /// Remove this token, if present.
+    One(&'a str),
+    /// Remove tokens expired by this Unix millisecond timestamp.
+    ExpiredAt(i64),
+    /// Remove every staged token.
+    All,
 }
 
 impl TransactionOps {
@@ -115,12 +137,9 @@ impl TransactionOps {
             let mut versions_meta = write_txn.open_table(PASTE_VERSIONS_META)?;
             let mut versions_content = write_txn.open_table(PASTE_VERSIONS_CONTENT)?;
             let mut folders = write_txn.open_table(FOLDERS)?;
-            let mut deleted_pastes = write_txn.open_table(DELETED_PASTES)?;
-            let mut deleted_versions_meta = write_txn.open_table(DELETED_PASTE_VERSIONS_META)?;
-            let mut deleted_versions_content =
-                write_txn.open_table(DELETED_PASTE_VERSIONS_CONTENT)?;
+            let mut staged = StagedDeletes::open(&write_txn)?;
 
-            if deleted_pastes.get(undo_token)?.is_some() {
+            if staged.records.get(undo_token)?.is_some() {
                 return Err(AppError::StorageMessage(format!(
                     "Delete undo token '{}' already exists",
                     undo_token
@@ -138,8 +157,8 @@ impl TransactionOps {
                 &mut versions_meta,
                 &mut versions_content,
                 paste_id,
-                &mut deleted_versions_meta,
-                &mut deleted_versions_content,
+                &mut staged.meta,
+                &mut staged.body,
                 undo_token,
                 |version_id_ms| AppError::VersionContentMissing {
                     paste_id: paste_id.to_owned(),
@@ -152,7 +171,9 @@ impl TransactionOps {
                 expires_at_ms,
             };
             let encoded_record = bincode::serialize(&deleted_record)?;
-            deleted_pastes.insert(undo_token, encoded_record.as_slice())?;
+            staged
+                .records
+                .insert(undo_token, encoded_record.as_slice())?;
             write_paste_rows(
                 &write_txn,
                 &mut pastes,
@@ -168,145 +189,58 @@ impl TransactionOps {
         Ok(deleted)
     }
 
-    /// Permanently discard a staged deleted-paste undo token.
+    /// Discard selected undo tokens and their staged snapshots.
     ///
     /// # Arguments
     /// - `db`: Open database handle.
-    /// - `undo_token`: Token to discard.
+    /// - `selection`: Tokens to remove.
     ///
     /// # Returns
-    /// `Ok(true)` when a staged paste row was removed.
+    /// Tokens whose staged paste row was removed.
     ///
     /// # Errors
-    /// Returns an error when storage access or deserialization fails.
-    pub fn discard_deleted_paste_undo(db: &Database, undo_token: &str) -> Result<bool, AppError> {
-        let write_txn = db.db.begin_write()?;
-        let removed = {
-            let mut deleted_pastes = write_txn.open_table(DELETED_PASTES)?;
-            let mut deleted_versions_meta = write_txn.open_table(DELETED_PASTE_VERSIONS_META)?;
-            let mut deleted_versions_content =
-                write_txn.open_table(DELETED_PASTE_VERSIONS_CONTENT)?;
-            remove_deleted_paste_undo_rows(
-                &mut deleted_pastes,
-                &mut deleted_versions_meta,
-                &mut deleted_versions_content,
-                undo_token,
-            )?
-        };
-        write_txn.commit()?;
-        Ok(removed)
-    }
-
-    /// Permanently discard every staged deleted-paste undo token.
-    ///
-    /// Delete undo is a short GUI affordance, not durable history. Startup and
-    /// backend reinitialization use this to remove persisted tombstones that no
-    /// longer have an in-memory undo token or visible UI affordance.
-    ///
-    /// # Arguments
-    /// - `db`: Open database handle.
-    ///
-    /// # Returns
-    /// Tokens discarded from persistent undo staging.
-    ///
-    /// # Errors
-    /// Returns an error when storage access fails. Malformed staged version metadata is
-    /// discarded with the rest of the token because delete-undo staging is ephemeral.
-    pub fn discard_all_deleted_paste_undo(db: &Database) -> Result<Vec<String>, AppError> {
-        let tokens = {
-            let read_txn = db.db.begin_read()?;
-            let deleted_pastes = read_txn.open_table(DELETED_PASTES)?;
+    /// Returns an error when storage operations fail.
+    pub fn discard_deleted_paste_undo(
+        db: &Database,
+        selection: UndoTokenSelection<'_>,
+    ) -> Result<Vec<String>, AppError> {
+        let tokens = if let UndoTokenSelection::One(token) = selection {
+            vec![token.to_owned()]
+        } else {
+            let txn = db.db.begin_read()?;
+            let records = txn.open_table(DELETED_PASTES)?;
             let mut tokens = Vec::new();
-            for row in deleted_pastes.iter()? {
-                let (token_guard, _) = row?;
-                tokens.push(token_guard.value().to_string());
+            for row in records.iter()? {
+                let (token, value) = row?;
+                if let UndoTokenSelection::ExpiredAt(cutoff) = selection {
+                    match bincode::deserialize::<DeletedPasteRecord>(value.value()) {
+                        Ok(record) if record.expires_at_ms > cutoff => continue,
+                        Ok(_) => {}
+                        Err(err) => tracing::warn!(
+                            undo_token = token.value(),
+                            "discarding unreadable staged delete-undo tombstone: {err}"
+                        ),
+                    }
+                }
+                tokens.push(token.value().to_owned());
             }
             tokens
         };
         if tokens.is_empty() {
-            return Ok(Vec::new());
+            return Ok(tokens);
         }
-
-        let write_txn = db.db.begin_write()?;
+        let txn = db.db.begin_write()?;
+        let mut removed = Vec::with_capacity(tokens.len());
         {
-            let mut deleted_pastes = write_txn.open_table(DELETED_PASTES)?;
-            let mut deleted_versions_meta = write_txn.open_table(DELETED_PASTE_VERSIONS_META)?;
-            let mut deleted_versions_content =
-                write_txn.open_table(DELETED_PASTE_VERSIONS_CONTENT)?;
-            for token in &tokens {
-                let _ = remove_deleted_paste_undo_rows(
-                    &mut deleted_pastes,
-                    &mut deleted_versions_meta,
-                    &mut deleted_versions_content,
-                    token,
-                )?;
-            }
-        }
-        write_txn.commit()?;
-        Ok(tokens)
-    }
-
-    /// Prune expired staged delete-undo tombstones.
-    ///
-    /// # Arguments
-    /// - `db`: Open database handle.
-    /// - `now_ms`: Current Unix timestamp in milliseconds.
-    ///
-    /// # Returns
-    /// Tokens pruned from persistent undo staging.
-    ///
-    /// # Errors
-    /// Returns an error when storage access fails. Malformed tombstones are pruned because
-    /// delete-undo staging is ephemeral and should not block database startup.
-    pub fn prune_expired_deleted_paste_undo(
-        db: &Database,
-        now_ms: i64,
-    ) -> Result<Vec<String>, AppError> {
-        let expired_tokens = {
-            let read_txn = db.db.begin_read()?;
-            let deleted_pastes = read_txn.open_table(DELETED_PASTES)?;
-            let mut expired_tokens = Vec::new();
-            for row in deleted_pastes.iter()? {
-                let (token_guard, record_guard) = row?;
-                let token = token_guard.value().to_string();
-                let record: DeletedPasteRecord = match bincode::deserialize(record_guard.value()) {
-                    Ok(record) => record,
-                    Err(err) => {
-                        tracing::warn!(
-                            undo_token = token.as_str(),
-                            "discarding unreadable staged delete-undo tombstone: {err}"
-                        );
-                        expired_tokens.push(token);
-                        continue;
-                    }
-                };
-                if record.expires_at_ms <= now_ms {
-                    expired_tokens.push(token);
+            let mut staged = StagedDeletes::open(&txn)?;
+            for token in tokens {
+                if staged.discard(&token)? {
+                    removed.push(token);
                 }
             }
-            expired_tokens
-        };
-        if expired_tokens.is_empty() {
-            return Ok(Vec::new());
         }
-
-        let write_txn = db.db.begin_write()?;
-        {
-            let mut deleted_pastes = write_txn.open_table(DELETED_PASTES)?;
-            let mut deleted_versions_meta = write_txn.open_table(DELETED_PASTE_VERSIONS_META)?;
-            let mut deleted_versions_content =
-                write_txn.open_table(DELETED_PASTE_VERSIONS_CONTENT)?;
-            for token in &expired_tokens {
-                let _ = remove_deleted_paste_undo_rows(
-                    &mut deleted_pastes,
-                    &mut deleted_versions_meta,
-                    &mut deleted_versions_content,
-                    token,
-                )?;
-            }
-        }
-        write_txn.commit()?;
-        Ok(expired_tokens)
+        txn.commit()?;
+        Ok(removed)
     }
 
     /// Restore a staged deleted paste by undo token.
@@ -336,23 +270,15 @@ impl TransactionOps {
             let mut versions_content = write_txn.open_table(PASTE_VERSIONS_CONTENT)?;
             let mut folders = write_txn.open_table(FOLDERS)?;
             let deleting = write_txn.open_table(FOLDERS_DELETING)?;
-            let mut deleted_pastes = write_txn.open_table(DELETED_PASTES)?;
-            let mut deleted_versions_meta = write_txn.open_table(DELETED_PASTE_VERSIONS_META)?;
-            let mut deleted_versions_content =
-                write_txn.open_table(DELETED_PASTE_VERSIONS_CONTENT)?;
+            let mut staged = StagedDeletes::open(&write_txn)?;
 
-            let Some(record_guard) = deleted_pastes.get(undo_token)? else {
+            let Some(record_guard) = staged.records.get(undo_token)? else {
                 return Ok(None);
             };
             let record: DeletedPasteRecord = bincode::deserialize(record_guard.value())?;
             drop(record_guard);
             if record.expires_at_ms <= now_ms {
-                let _ = remove_deleted_paste_undo_rows(
-                    &mut deleted_pastes,
-                    &mut deleted_versions_meta,
-                    &mut deleted_versions_content,
-                    undo_token,
-                )?;
+                let _ = staged.discard(undo_token)?;
                 None
             } else {
                 let mut paste = record.paste;
@@ -363,8 +289,8 @@ impl TransactionOps {
                     )));
                 }
                 move_version_history(
-                    &mut deleted_versions_meta,
-                    &mut deleted_versions_content,
+                    &mut staged.meta,
+                    &mut staged.body,
                     undo_token,
                     &mut versions_meta,
                     &mut versions_content,
@@ -392,12 +318,7 @@ impl TransactionOps {
 
                 write_paste_rows(&write_txn, &mut pastes, &paste.id, None, Some(&paste))?;
 
-                let _ = remove_deleted_paste_undo_rows(
-                    &mut deleted_pastes,
-                    &mut deleted_versions_meta,
-                    &mut deleted_versions_content,
-                    undo_token,
-                )?;
+                let _ = staged.discard(undo_token)?;
                 if let (Some(folder_id), Some(folder)) = (paste.folder_id.as_deref(), folder) {
                     apply_folder_count_transition(&mut folders, None, Some((folder_id, folder)))?;
                 }

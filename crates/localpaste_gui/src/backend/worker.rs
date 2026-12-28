@@ -11,9 +11,13 @@ use search_worker::{SearchConsumer, SearchRequest, SearchWorker};
 use crate::backend::{CoreCmd, CoreErrorSource, CoreEvent, DELETE_UNDO_LIMIT};
 use chrono::Utc;
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
-use localpaste_core::{config::env_flag_enabled, db::TransactionOps, Database};
+use localpaste_core::{
+    config::env_flag_enabled,
+    db::{TransactionOps, UndoTokenSelection},
+    Database,
+};
 use localpaste_server::{LockOwnerId, PasteLockManager};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -185,120 +189,57 @@ struct WorkerState {
     perf_log_enabled: bool,
     query_cache: query::QueryCache,
     delete_undo_seq: u64,
-    deleted_paste_order: VecDeque<String>,
-    deleted_paste_undo: HashMap<String, PendingDeletedPaste>,
+    deleted_paste_undo: VecDeque<PendingDeletedPaste>,
     persistent_delete_undo_startup_discarded: bool,
 }
 
 struct PendingDeletedPaste {
+    token: String,
     expires_at: Instant,
 }
 
 impl WorkerState {
-    fn prune_persisted_expired_deleted_paste_undo(&mut self) {
-        match TransactionOps::prune_expired_deleted_paste_undo(
-            &self.db,
-            Utc::now().timestamp_millis(),
-        ) {
+    fn reconcile_persisted_deleted_paste_undo(&mut self) {
+        let selection = if self.persistent_delete_undo_startup_discarded {
+            UndoTokenSelection::ExpiredAt(Utc::now().timestamp_millis())
+        } else {
+            self.persistent_delete_undo_startup_discarded = true;
+            UndoTokenSelection::All
+        };
+        match TransactionOps::discard_deleted_paste_undo(&self.db, selection) {
             Ok(tokens) => {
-                for token in tokens {
-                    self.deleted_paste_undo.remove(token.as_str());
-                    self.deleted_paste_order.retain(|item| item != &token);
-                }
-            }
-            Err(err) => warn!("failed to prune expired delete undo tombstones: {}", err),
-        }
-    }
-
-    fn discard_persisted_deleted_paste_undo_on_startup(&mut self) {
-        match TransactionOps::discard_all_deleted_paste_undo(&self.db) {
-            Ok(tokens) => {
-                for token in tokens {
-                    self.deleted_paste_undo.remove(token.as_str());
-                    self.deleted_paste_order.retain(|item| item != &token);
-                }
+                self.deleted_paste_undo
+                    .retain(|entry| !tokens.contains(&entry.token));
             }
             Err(err) => warn!(
-                "failed to discard persisted delete undo tombstones: {}",
+                "failed to clean up persisted delete undo tombstones: {}",
                 err
             ),
         }
     }
 
-    fn prune_in_memory_expired_deleted_paste_undo(&mut self) {
+    fn prune_delete_undo_queue(&mut self) {
         let now = Instant::now();
-        while let Some(token) = self.deleted_paste_order.front() {
-            let expired = self
-                .deleted_paste_undo
-                .get(token)
-                .map(|pending| pending.expires_at <= now)
-                .unwrap_or(true);
-            if !expired {
+        while let Some(first) = self.deleted_paste_undo.front() {
+            let expired = first.expires_at <= now;
+            if !expired && self.deleted_paste_undo.len() <= DELETE_UNDO_LIMIT {
                 break;
             }
-            if let Some(token) = self.deleted_paste_order.pop_front() {
-                self.deleted_paste_undo.remove(token.as_str());
-                if let Err(err) = TransactionOps::discard_deleted_paste_undo(&self.db, &token) {
-                    warn!("failed to discard expired delete undo token: {}", err);
-                }
+            let undo_token = self
+                .deleted_paste_undo
+                .pop_front()
+                .expect("front exists")
+                .token;
+            if let Err(err) = TransactionOps::discard_deleted_paste_undo(
+                &self.db,
+                UndoTokenSelection::One(&undo_token),
+            ) {
+                warn!("failed to discard delete undo token: {}", err);
+            }
+            if !expired {
+                let _ = self.evt_tx.send(CoreEvent::PasteUndoEvicted { undo_token });
             }
         }
-    }
-
-    fn prune_deleted_paste_undo(&mut self) {
-        self.prune_persisted_expired_deleted_paste_undo();
-        self.prune_in_memory_expired_deleted_paste_undo();
-    }
-
-    fn prune_deleted_paste_undo_overflow(&mut self) {
-        while self.deleted_paste_order.len() > DELETE_UNDO_LIMIT {
-            if let Some(token) = self.deleted_paste_order.pop_front() {
-                self.deleted_paste_undo.remove(token.as_str());
-                if let Err(err) = TransactionOps::discard_deleted_paste_undo(&self.db, &token) {
-                    warn!("failed to discard overflow delete undo token: {}", err);
-                }
-                let _ = self
-                    .evt_tx
-                    .send(CoreEvent::PasteUndoEvicted { undo_token: token });
-            }
-        }
-    }
-
-    fn next_deleted_paste_undo_token(&mut self) -> String {
-        self.delete_undo_seq = self.delete_undo_seq.wrapping_add(1);
-        format!(
-            "delete-{}-{}",
-            Utc::now().timestamp_millis(),
-            self.delete_undo_seq
-        )
-    }
-
-    fn register_deleted_paste_undo(&mut self, token: String, expires_at: Instant) {
-        self.prune_in_memory_expired_deleted_paste_undo();
-        self.deleted_paste_order.push_back(token.clone());
-        self.deleted_paste_undo
-            .insert(token, PendingDeletedPaste { expires_at });
-        self.prune_deleted_paste_undo_overflow();
-    }
-
-    fn pending_deleted_paste_token(&mut self, token: &str) -> bool {
-        self.prune_in_memory_expired_deleted_paste_undo();
-        self.deleted_paste_undo.contains_key(token)
-    }
-
-    fn discard_deleted_paste_undo(&mut self, token: &str) {
-        self.deleted_paste_undo.remove(token);
-        self.deleted_paste_order.retain(|item| item != token);
-        if let Err(err) = TransactionOps::discard_deleted_paste_undo(&self.db, token) {
-            warn!("failed to discard delete undo token: {}", err);
-        }
-    }
-
-    fn next_deleted_paste_undo_timeout(&self) -> Option<Duration> {
-        let token = self.deleted_paste_order.front()?;
-        self.deleted_paste_undo
-            .get(token)
-            .map(|pending| pending.expires_at.saturating_duration_since(Instant::now()))
     }
 }
 
@@ -485,14 +426,18 @@ fn recv_command_or_prune_deleted_paste_undo(
     state: &mut WorkerState,
 ) -> Result<Option<CoreCmd>, RecvTimeoutError> {
     if !state.persistent_delete_undo_startup_discarded {
-        state.discard_persisted_deleted_paste_undo_on_startup();
-        state.persistent_delete_undo_startup_discarded = true;
+        state.reconcile_persisted_deleted_paste_undo();
     }
-    match state.next_deleted_paste_undo_timeout() {
+    match state
+        .deleted_paste_undo
+        .front()
+        .map(|first| first.expires_at.saturating_duration_since(Instant::now()))
+    {
         Some(timeout) => match cmd_rx.recv_timeout(timeout) {
             Ok(cmd) => Ok(Some(cmd)),
             Err(RecvTimeoutError::Timeout) => {
-                state.prune_deleted_paste_undo();
+                state.reconcile_persisted_deleted_paste_undo();
+                state.prune_delete_undo_queue();
                 Ok(None)
             }
             Err(RecvTimeoutError::Disconnected) => Err(RecvTimeoutError::Disconnected),
@@ -611,8 +556,7 @@ fn spawn_interactive_backend(
                 perf_log_enabled: env_flag_enabled("LOCALPASTE_BACKEND_PERF_LOG"),
                 query_cache: query::QueryCache::new(worker_clock),
                 delete_undo_seq: 0,
-                deleted_paste_order: VecDeque::new(),
-                deleted_paste_undo: HashMap::new(),
+                deleted_paste_undo: VecDeque::new(),
                 persistent_delete_undo_startup_discarded: false,
             };
             loop {

@@ -749,7 +749,7 @@ fn prune_expired_staged_delete_undo_removes_all_staged_rows() {
     )
     .expect("stage live paste"));
 
-    let pruned = TransactionOps::prune_expired_deleted_paste_undo(&db, 10)
+    let pruned = TransactionOps::discard_deleted_paste_undo(&db, UndoTokenSelection::ExpiredAt(10))
         .expect("prune expired staged rows");
     assert_eq!(pruned, vec!["expired-token".to_string()]);
     assert_staged_undo_token(&db, "expired-token", false);

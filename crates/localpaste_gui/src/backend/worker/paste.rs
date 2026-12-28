@@ -1,6 +1,6 @@
 //! Paste CRUD command handlers for the GUI backend worker.
 
-use super::{send_error, WorkerState, DELETE_UNDO_TTL};
+use super::{send_error, PendingDeletedPaste, WorkerState, DELETE_UNDO_TTL};
 use crate::backend::{CoreErrorSource, CoreEvent};
 use chrono::{Duration as ChronoDuration, Utc};
 use localpaste_core::{
@@ -21,15 +21,6 @@ enum PasteLoadRoute {
     Selection(u64),
     Copy(u64),
     DiffTarget,
-}
-
-enum DeletePasteOutcome {
-    WithUndo(bool),
-    WithoutUndo(bool),
-}
-
-fn delete_undo_staging_can_fallback(err: &AppError) -> bool {
-    matches!(err, AppError::VersionContentMissing { .. })
 }
 
 /// Fetches a paste by id and emits load/missing/error events.
@@ -360,7 +351,12 @@ pub(super) fn handle_update_paste_meta(
 /// - `state`: Worker state containing db, locks, and event channel handles.
 /// - `id`: Paste id to delete.
 pub(super) fn handle_delete_paste(state: &mut WorkerState, id: String) {
-    let undo_token = state.next_deleted_paste_undo_token();
+    state.delete_undo_seq = state.delete_undo_seq.wrapping_add(1);
+    let undo_token = format!(
+        "delete-{}-{}",
+        Utc::now().timestamp_millis(),
+        state.delete_undo_seq
+    );
     let expires_at = std::time::Instant::now() + DELETE_UNDO_TTL;
     let expires_at_ms = (Utc::now()
         + ChronoDuration::from_std(DELETE_UNDO_TTL)
@@ -392,8 +388,8 @@ pub(super) fn handle_delete_paste(state: &mut WorkerState, id: String) {
             undo_token.as_str(),
             expires_at_ms,
         ) {
-            Ok(deleted) => Ok(DeletePasteOutcome::WithUndo(deleted)),
-            Err(err) if delete_undo_staging_can_fallback(&err) => {
+            Ok(deleted) => Ok((deleted, Some(undo_token))),
+            Err(err @ AppError::VersionContentMissing { .. }) => {
                 warn!(
                     paste_id = id.as_str(),
                     "delete undo staging could not copy historical version content; deleting without undo: {}",
@@ -403,28 +399,26 @@ pub(super) fn handle_delete_paste(state: &mut WorkerState, id: String) {
                     .db
                     .pastes
                     .delete(&id, Some(&folder_guard))
-                    .map(DeletePasteOutcome::WithoutUndo)
+                    .map(|deleted| (deleted, None))
             }
             Err(err) => Err(err),
         }
     };
     match deleted {
-        Ok(DeletePasteOutcome::WithUndo(true)) => {
+        Ok((true, undo_token)) => {
             state.query_cache.invalidate();
-            state.register_deleted_paste_undo(undo_token.clone(), expires_at);
-            let _ = state.evt_tx.send(CoreEvent::PasteDeleted {
-                id,
-                undo_token: Some(undo_token),
-            });
+            if let Some(token) = &undo_token {
+                state.deleted_paste_undo.push_back(PendingDeletedPaste {
+                    token: token.clone(),
+                    expires_at,
+                });
+                state.prune_delete_undo_queue();
+            }
+            let _ = state
+                .evt_tx
+                .send(CoreEvent::PasteDeleted { id, undo_token });
         }
-        Ok(DeletePasteOutcome::WithoutUndo(true)) => {
-            state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteDeleted {
-                id,
-                undo_token: None,
-            });
-        }
-        Ok(DeletePasteOutcome::WithUndo(false) | DeletePasteOutcome::WithoutUndo(false)) => {
+        Ok((false, _)) => {
             state.query_cache.invalidate();
             let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
         }
@@ -444,25 +438,28 @@ pub(super) fn handle_delete_paste(state: &mut WorkerState, id: String) {
 /// - `state`: Worker state containing db, undo buffer, and event channel handles.
 /// - `undo_token`: Token emitted by a prior delete event.
 pub(super) fn handle_restore_deleted_paste(state: &mut WorkerState, undo_token: String) {
-    if !state.pending_deleted_paste_token(undo_token.as_str()) {
-        let _ = state.evt_tx.send(CoreEvent::PasteRestoreFailed {
-            undo_token,
-            message: "Undo delete expired.".to_string(),
-            retryable: false,
-        });
-        return;
-    }
-
-    match TransactionOps::restore_deleted_paste_by_token(&state.db, undo_token.as_str()) {
+    state.prune_delete_undo_queue();
+    let restored = if let Some(index) = state
+        .deleted_paste_undo
+        .iter()
+        .position(|entry| entry.token == undo_token)
+    {
+        let result = TransactionOps::restore_deleted_paste_by_token(&state.db, &undo_token);
+        if result.is_ok() {
+            state.deleted_paste_undo.remove(index);
+        }
+        result
+    } else {
+        Ok(None)
+    };
+    match restored {
         Ok(Some(paste)) => {
             state.query_cache.invalidate();
-            state.discard_deleted_paste_undo(undo_token.as_str());
             let _ = state
                 .evt_tx
                 .send(CoreEvent::PasteRestored { paste, undo_token });
         }
         Ok(None) => {
-            state.discard_deleted_paste_undo(undo_token.as_str());
             let _ = state.evt_tx.send(CoreEvent::PasteRestoreFailed {
                 undo_token,
                 message: "Undo delete expired.".to_string(),

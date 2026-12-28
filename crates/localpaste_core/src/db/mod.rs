@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+pub use delete_undo::UndoTokenSelection;
 pub use transactions::{FolderTxnGuard, TransactionOps};
 
 /// Process probe state used for lock-safety decisions.
@@ -382,7 +383,7 @@ impl Database {
             );
         }
         self.pastes.ensure_meta_index_current()?;
-        let discarded = TransactionOps::discard_all_deleted_paste_undo(self)?;
+        let discarded = TransactionOps::discard_deleted_paste_undo(self, UndoTokenSelection::All)?;
         if !discarded.is_empty() {
             tracing::info!(
                 count = discarded.len(),

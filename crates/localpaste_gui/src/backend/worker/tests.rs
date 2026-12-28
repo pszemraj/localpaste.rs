@@ -25,19 +25,14 @@ fn make_state() -> TestWorkerState {
             perf_log_enabled: false,
             query_cache: query::QueryCache::default(),
             delete_undo_seq: 0,
-            deleted_paste_order: VecDeque::new(),
-            deleted_paste_undo: HashMap::new(),
+            deleted_paste_undo: VecDeque::new(),
             persistent_delete_undo_startup_discarded: true,
         },
         evt_rx,
     }
 }
 
-fn stage_persisted_deleted_paste(
-    worker: &mut TestWorkerState,
-    id: &str,
-    expires_at_ms: i64,
-) -> String {
+fn seed_paste_for_deletion(worker: &mut TestWorkerState, id: &str) {
     let mut paste = Paste::new("content".to_string(), "deleted".to_string());
     paste.id = id.to_string();
     worker
@@ -46,59 +41,52 @@ fn stage_persisted_deleted_paste(
         .pastes
         .create(&paste)
         .expect("seed deleted paste");
-    let token = worker.state.next_deleted_paste_undo_token();
-    {
-        let guard = TransactionOps::acquire_folder_txn_guard(&worker.state.db).expect("guard");
-        let deleted = TransactionOps::delete_paste_with_folder_staged_undo_locked(
-            &worker.state.db,
-            &guard,
-            id,
-            token.as_str(),
-            expires_at_ms,
-        )
-        .expect("stage deleted paste");
-        assert!(deleted, "paste should exist");
-    }
-    token
 }
 
-fn stage_deleted_paste(worker: &mut TestWorkerState, id: &str) -> String {
-    let expires_at = Instant::now() + DELETE_UNDO_TTL;
-    let expires_at_ms = Utc::now().timestamp_millis() + DELETE_UNDO_TTL.as_millis() as i64;
-    let token = stage_persisted_deleted_paste(worker, id, expires_at_ms);
-    worker
-        .state
-        .register_deleted_paste_undo(token.clone(), expires_at);
-    token
+fn stage_deleted_paste(worker: &mut TestWorkerState, id: &str, evicted: Option<&str>) -> String {
+    seed_paste_for_deletion(worker, id);
+    paste::handle_delete_paste(&mut worker.state, id.to_string());
+    if let Some(evicted) = evicted {
+        match worker.evt_rx.try_recv().expect("overflow eviction event") {
+            CoreEvent::PasteUndoEvicted { undo_token } => assert_eq!(undo_token, evicted),
+            other => panic!("expected PasteUndoEvicted event, got {:?}", other),
+        }
+    }
+    match worker.evt_rx.try_recv().expect("delete event") {
+        CoreEvent::PasteDeleted {
+            id: deleted_id,
+            undo_token: Some(token),
+        } => {
+            assert_eq!(deleted_id, id);
+            token
+        }
+        other => panic!("expected undoable PasteDeleted event, got {:?}", other),
+    }
 }
 
 #[test]
 fn deleted_paste_undo_token_is_consumed_after_success() {
     let mut worker = make_state();
-    let token = stage_deleted_paste(&mut worker, "alpha");
+    let token = stage_deleted_paste(&mut worker, "alpha", None);
 
-    assert!(worker.state.pending_deleted_paste_token(&token));
-    worker.state.discard_deleted_paste_undo(&token);
-    assert!(
-        !worker.state.pending_deleted_paste_token(&token),
-        "a consumed undo token must not restore the same tombstone twice"
-    );
-}
-
-#[test]
-fn duplicate_deleted_paste_restore_reports_nonretryable_expiration() {
-    let mut worker = make_state();
-    let token = stage_deleted_paste(&mut worker, "alpha");
-
+    assert!(worker
+        .state
+        .deleted_paste_undo
+        .iter()
+        .any(|entry| entry.token == token));
     paste::handle_restore_deleted_paste(&mut worker.state, token.clone());
     assert!(matches!(
-        worker
-            .evt_rx
-            .recv_timeout(Duration::from_millis(200))
-            .expect("restore event"),
-        CoreEvent::PasteRestored { .. }
+        worker.evt_rx.try_recv().expect("restore event"),
+        CoreEvent::PasteRestored { undo_token, .. } if undo_token == token
     ));
-
+    assert!(
+        !worker
+            .state
+            .deleted_paste_undo
+            .iter()
+            .any(|entry| entry.token == token),
+        "a consumed undo token must not restore the same tombstone twice"
+    );
     paste::handle_restore_deleted_paste(&mut worker.state, token.clone());
     match worker
         .evt_rx
@@ -120,77 +108,12 @@ fn duplicate_deleted_paste_restore_reports_nonretryable_expiration() {
 #[test]
 fn deleted_paste_undo_rejects_expired_token() {
     let mut worker = make_state();
-    let token = stage_deleted_paste(&mut worker, "alpha");
+    let token = stage_deleted_paste(&mut worker, "alpha", None);
     worker
         .state
         .deleted_paste_undo
-        .get_mut(token.as_str())
-        .expect("registered undo")
-        .expires_at = Instant::now() - Duration::from_secs(1);
-
-    assert!(
-        !worker.state.pending_deleted_paste_token(&token),
-        "expired undo token should be pruned before restore"
-    );
-    assert!(!worker.state.deleted_paste_undo.contains_key(&token));
-    assert!(!worker.state.deleted_paste_order.contains(&token));
-    assert!(
-        TransactionOps::restore_deleted_paste_by_token(&worker.state.db, &token)
-            .expect("restore lookup")
-            .is_none(),
-        "expired memory token should discard the staged tombstone"
-    );
-}
-
-#[test]
-fn delete_undo_overflow_discards_oldest_persisted_token() {
-    let mut worker = make_state();
-    let mut tokens = Vec::new();
-    for idx in 0..=DELETE_UNDO_LIMIT {
-        tokens.push(stage_deleted_paste(
-            &mut worker,
-            format!("paste-{idx}").as_str(),
-        ));
-    }
-
-    let oldest = tokens.first().expect("oldest token");
-    let newest = tokens.last().expect("newest token");
-    assert!(!worker.state.deleted_paste_undo.contains_key(oldest));
-    assert!(!worker.state.deleted_paste_order.contains(oldest));
-    assert_eq!(worker.state.deleted_paste_order.len(), DELETE_UNDO_LIMIT);
-    assert!(
-        TransactionOps::restore_deleted_paste_by_token(&worker.state.db, oldest)
-            .expect("oldest restore lookup")
-            .is_none(),
-        "overflow pruning should discard the oldest persisted tombstone"
-    );
-    match worker
-        .evt_rx
-        .recv_timeout(Duration::from_millis(200))
-        .expect("overflow eviction event")
-    {
-        CoreEvent::PasteUndoEvicted { undo_token } => assert_eq!(undo_token, *oldest),
-        other => panic!("expected PasteUndoEvicted event, got {:?}", other),
-    }
-
-    assert!(worker.state.deleted_paste_undo.contains_key(newest));
-    assert!(worker.state.deleted_paste_order.contains(newest));
-    assert!(
-        TransactionOps::restore_deleted_paste_by_token(&worker.state.db, newest)
-            .expect("newest restore lookup")
-            .is_some(),
-        "overflow pruning must preserve live newest undo tombstones"
-    );
-}
-
-#[test]
-fn expired_restore_emits_nonretryable_restore_failure() {
-    let mut worker = make_state();
-    let token = stage_deleted_paste(&mut worker, "alpha");
-    worker
-        .state
-        .deleted_paste_undo
-        .get_mut(token.as_str())
+        .iter_mut()
+        .find(|entry| entry.token == token)
         .expect("registered undo")
         .expires_at = Instant::now() - Duration::from_secs(1);
 
@@ -212,17 +135,64 @@ fn expired_restore_emits_nonretryable_restore_failure() {
         }
         other => panic!("expected restore failure event, got {:?}", other),
     }
-    assert!(!worker.state.deleted_paste_undo.contains_key(&token));
+    assert!(worker.state.deleted_paste_undo.is_empty());
+    assert!(
+        TransactionOps::restore_deleted_paste_by_token(&worker.state.db, &token)
+            .expect("restore lookup")
+            .is_none(),
+        "expired memory token should discard the staged tombstone"
+    );
+}
+
+#[test]
+fn delete_undo_overflow_discards_oldest_persisted_token() {
+    let mut worker = make_state();
+    let mut tokens = Vec::<String>::new();
+    for idx in 0..=DELETE_UNDO_LIMIT {
+        let evicted = (idx == DELETE_UNDO_LIMIT).then(|| tokens[0].as_str());
+        let token = stage_deleted_paste(&mut worker, &format!("paste-{idx}"), evicted);
+        tokens.push(token);
+    }
+
+    let oldest = tokens.first().expect("oldest token");
+    let newest = tokens.last().expect("newest token");
+    assert!(worker
+        .state
+        .deleted_paste_undo
+        .iter()
+        .all(|entry| &entry.token != oldest));
+    assert_eq!(worker.state.deleted_paste_undo.len(), DELETE_UNDO_LIMIT);
+    assert!(
+        TransactionOps::restore_deleted_paste_by_token(&worker.state.db, oldest)
+            .expect("oldest restore lookup")
+            .is_none(),
+        "overflow pruning should discard the oldest persisted tombstone"
+    );
+    assert!(
+        worker
+            .state
+            .deleted_paste_undo
+            .back()
+            .map(|entry| &entry.token)
+            == Some(newest)
+    );
+    assert!(
+        TransactionOps::restore_deleted_paste_by_token(&worker.state.db, newest)
+            .expect("newest restore lookup")
+            .is_some(),
+        "overflow pruning must preserve live newest undo tombstones"
+    );
 }
 
 #[test]
 fn deleted_paste_undo_is_pruned_after_idle_timeout() {
     let mut worker = make_state();
-    let token = stage_deleted_paste(&mut worker, "alpha");
+    let token = stage_deleted_paste(&mut worker, "alpha", None);
     worker
         .state
         .deleted_paste_undo
-        .get_mut(token.as_str())
+        .iter_mut()
+        .find(|entry| entry.token == token)
         .expect("registered undo")
         .expires_at = Instant::now() + Duration::from_millis(10);
 
@@ -234,8 +204,7 @@ fn deleted_paste_undo_is_pruned_after_idle_timeout() {
         result.is_none(),
         "idle timeout should not synthesize a backend command"
     );
-    assert!(!worker.state.deleted_paste_undo.contains_key(&token));
-    assert!(!worker.state.deleted_paste_order.contains(&token));
+    assert!(worker.state.deleted_paste_undo.is_empty());
     assert!(
         TransactionOps::restore_deleted_paste_by_token(&worker.state.db, &token)
             .expect("restore lookup")
@@ -248,13 +217,22 @@ fn deleted_paste_undo_is_pruned_after_idle_timeout() {
 fn persistent_delete_undo_is_discarded_before_blocking_on_startup() {
     let mut worker = make_state();
     worker.state.persistent_delete_undo_startup_discarded = false;
-    let expired_token =
-        stage_persisted_deleted_paste(&mut worker, "alpha", Utc::now().timestamp_millis() - 1);
-    let live_token = stage_persisted_deleted_paste(
-        &mut worker,
-        "beta",
-        Utc::now().timestamp_millis() + DELETE_UNDO_TTL.as_millis() as i64,
-    );
+    let expired_token = "expired";
+    let live_token = "live";
+    let now = Utc::now().timestamp_millis();
+    for (id, token, deadline) in [
+        ("alpha", expired_token, now - 1),
+        ("beta", live_token, now + DELETE_UNDO_TTL.as_millis() as i64),
+    ] {
+        seed_paste_for_deletion(&mut worker, id);
+        assert!(TransactionOps::delete_paste_with_folder_staged_undo(
+            &worker.state.db,
+            id,
+            token,
+            deadline
+        )
+        .expect("stage deleted paste"));
+    }
     let (cmd_tx, cmd_rx) = unbounded();
     drop(cmd_tx);
 
@@ -264,15 +242,14 @@ fn persistent_delete_undo_is_discarded_before_blocking_on_startup() {
     }
 
     assert!(worker.state.deleted_paste_undo.is_empty());
-    assert!(worker.state.deleted_paste_order.is_empty());
     assert!(
-        TransactionOps::restore_deleted_paste_by_token(&worker.state.db, &expired_token)
+        TransactionOps::restore_deleted_paste_by_token(&worker.state.db, expired_token)
             .expect("expired restore lookup")
             .is_none(),
         "startup discard should remove expired persisted tombstones without an in-memory token"
     );
     assert!(
-        TransactionOps::restore_deleted_paste_by_token(&worker.state.db, &live_token)
+        TransactionOps::restore_deleted_paste_by_token(&worker.state.db, live_token)
             .expect("live restore lookup")
             .is_none(),
         "startup discard should remove live persisted tombstones that cannot be rehydrated"
@@ -282,7 +259,7 @@ fn persistent_delete_undo_is_discarded_before_blocking_on_startup() {
 #[test]
 fn failed_restore_keeps_deleted_paste_undo_retryable() {
     let mut worker = make_state();
-    let token = stage_deleted_paste(&mut worker, "alpha");
+    let token = stage_deleted_paste(&mut worker, "alpha", None);
     let mut existing = Paste::new("live content".to_string(), "live".to_string());
     existing.id = "alpha".to_string();
     worker
@@ -315,7 +292,11 @@ fn failed_restore_keeps_deleted_paste_undo_retryable() {
         other => panic!("expected restore error event, got {:?}", other),
     }
     assert!(
-        worker.state.pending_deleted_paste_token(&token),
+        worker
+            .state
+            .deleted_paste_undo
+            .iter()
+            .any(|entry| entry.token == token),
         "failed restore must preserve the undo token for retry"
     );
 }

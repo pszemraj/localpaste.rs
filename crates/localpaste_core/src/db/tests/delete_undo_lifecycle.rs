@@ -107,12 +107,17 @@ fn discard_deleted_paste_undo_consumes_all_staged_rows() {
     assert_staged_undo_token(&db, token, true);
 
     assert!(
-        TransactionOps::discard_deleted_paste_undo(&db, token).expect("discard staged undo"),
+        TransactionOps::discard_deleted_paste_undo(&db, UndoTokenSelection::One(token))
+            .expect("discard staged undo")
+            .as_slice()
+            == [token],
         "first discard should remove the staged paste row"
     );
     assert_staged_undo_token(&db, token, false);
     assert!(
-        !TransactionOps::discard_deleted_paste_undo(&db, token).expect("discard missing token"),
+        TransactionOps::discard_deleted_paste_undo(&db, UndoTokenSelection::One(token))
+            .expect("discard missing token")
+            .is_empty(),
         "discard should be idempotent for already-consumed tokens"
     );
     assert!(db
@@ -140,7 +145,10 @@ fn discard_deleted_paste_undo_removes_unlisted_content_rows_with_valid_metadata(
     assert_staged_undo_token(&db, token, true);
 
     assert!(
-        TransactionOps::discard_deleted_paste_undo(&db, token).expect("discard staged undo"),
+        TransactionOps::discard_deleted_paste_undo(&db, UndoTokenSelection::One(token))
+            .expect("discard staged undo")
+            .as_slice()
+            == [token],
         "discard should consume the staged paste row"
     );
     assert_staged_undo_token(&db, token, false);
@@ -167,8 +175,8 @@ fn discard_all_deleted_paste_undo_consumes_all_staged_rows() {
     )
     .expect("stage live undo"));
 
-    let mut discarded =
-        TransactionOps::discard_all_deleted_paste_undo(&db).expect("discard all staged undo");
+    let mut discarded = TransactionOps::discard_deleted_paste_undo(&db, UndoTokenSelection::All)
+        .expect("discard all staged undo");
     discarded.sort();
     assert_eq!(
         discarded,
