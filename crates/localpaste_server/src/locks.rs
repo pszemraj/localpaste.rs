@@ -67,57 +67,60 @@ impl fmt::Display for PasteLockError {
 
 impl std::error::Error for PasteLockError {}
 
-/// Map a mutation lock error into a user-facing application error.
-///
-/// # Arguments
-/// - `err`: Lock manager error from mutation guard acquisition.
-/// - `locked_message`: Message returned for held/mutating lock rejections.
-///
-/// # Returns
-/// A mapped [`AppError`] suitable for API/GUI surfaces.
-pub fn map_paste_mutation_lock_error(
-    err: PasteLockError,
-    locked_message: &'static str,
-) -> AppError {
+enum MutationContext {
+    Paste(&'static str),
+    FolderDelete,
+}
+
+fn map_mutation_lock_error(err: PasteLockError, context: MutationContext) -> AppError {
     match err {
-        PasteLockError::Held { .. } | PasteLockError::Mutating { .. } => {
-            AppError::Locked(lock_conflict_message(&err, locked_message))
-        }
+        PasteLockError::Held { paste_id } => AppError::Locked(match context {
+            MutationContext::Paste(message) => {
+                format!("{message} (paste '{paste_id}' is held by another editor.)")
+            }
+            MutationContext::FolderDelete => {
+                format!("Folder delete would migrate locked paste '{paste_id}'; close it first.")
+            }
+        }),
+        PasteLockError::Mutating { paste_id } => AppError::Locked(match context {
+            MutationContext::Paste(message) => {
+                format!("{message} (paste '{paste_id}' has an in-flight mutation.)")
+            }
+            MutationContext::FolderDelete => format!(
+                "Folder delete would migrate locked paste '{paste_id}' during an in-flight mutation; retry shortly."
+            ),
+        }),
         PasteLockError::Poisoned => {
             AppError::StorageMessage("Paste lock manager is unavailable.".to_string())
         }
         PasteLockError::NotHeld { .. } => {
-            AppError::StorageMessage(format!("Unexpected paste lock state: {}", err))
+            AppError::StorageMessage(format!("Unexpected paste lock state: {err}"))
         }
     }
 }
 
-/// Map folder-delete lock errors into a consistent lock-rejection contract.
+/// Delete a folder tree after reserving the affected paste IDs for migration.
 ///
 /// # Arguments
-/// - `err`: Lock manager error from batch mutation guard acquisition.
+/// - `db`: Database containing the folder tree.
+/// - `locks`: Edit locks shared by the GUI and server.
+/// - `root_id`: Folder at the root of the subtree to delete.
 ///
 /// # Returns
-/// A mapped [`AppError`] with a stable folder-delete lock message.
-pub fn map_folder_delete_lock_error(err: PasteLockError) -> AppError {
-    match err {
-        PasteLockError::Held { paste_id } => {
-            AppError::Locked(format!(
-                "Folder delete would migrate locked paste '{}'; close it first.",
-                paste_id
-            ))
-        }
-        PasteLockError::Mutating { paste_id } => AppError::Locked(format!(
-            "Folder delete would migrate locked paste '{}' during an in-flight mutation; retry shortly.",
-            paste_id
-        )),
-        PasteLockError::Poisoned => {
-            AppError::StorageMessage("Paste lock manager is unavailable.".to_string())
-        }
-        PasteLockError::NotHeld { .. } => {
-            AppError::StorageMessage(format!("Unexpected paste lock state: {}", err))
-        }
-    }
+/// Deleted folder IDs in execution order.
+///
+/// # Errors
+/// Returns an error on lock conflicts or failure to migrate and delete the tree.
+pub fn delete_folder_with_paste_locks(
+    db: &crate::Database,
+    locks: &PasteLockManager,
+    root_id: &str,
+) -> Result<Vec<String>, AppError> {
+    localpaste_core::folder_ops::delete_folder_tree_and_migrate_guarded(db, root_id, |ids| {
+        locks
+            .begin_mutation(ids.iter().map(String::as_str), None)
+            .map_err(|err| map_mutation_lock_error(err, MutationContext::FolderDelete))
+    })
 }
 
 /// Acquire a mutation guard with optional owner-aware lock checks.
@@ -133,12 +136,9 @@ pub fn acquire_paste_mutation_guard<'a>(
     locked_message: &'static str,
     owner_id: Option<&LockOwnerId>,
 ) -> Result<PasteMutationGuard<'a>, AppError> {
-    let guard = if let Some(owner_id) = owner_id {
-        locks.begin_mutation_ignoring_owner(paste_id, owner_id)
-    } else {
-        locks.begin_mutation(paste_id)
-    };
-    guard.map_err(|err| map_paste_mutation_lock_error(err, locked_message))
+    locks
+        .begin_mutation([paste_id], owner_id)
+        .map_err(|err| map_mutation_lock_error(err, MutationContext::Paste(locked_message)))
 }
 
 /// Acquire `(folder_guard, mutation_guard)` for folder-scoped paste mutations.
@@ -158,20 +158,6 @@ pub fn acquire_folder_scoped_mutation_guards<'db, 'locks>(
     let folder_guard = crate::db::TransactionOps::acquire_folder_txn_guard(db)?;
     let mutation_guard = acquire_paste_mutation_guard(locks, paste_id, locked_message, owner_id)?;
     Ok((folder_guard, mutation_guard))
-}
-
-fn lock_conflict_message(err: &PasteLockError, locked_message: &'static str) -> String {
-    match err {
-        PasteLockError::Held { paste_id } => format!(
-            "{} (paste '{}' is held by another editor.)",
-            locked_message, paste_id
-        ),
-        PasteLockError::Mutating { paste_id } => format!(
-            "{} (paste '{}' has an in-flight mutation.)",
-            locked_message, paste_id
-        ),
-        PasteLockError::NotHeld { .. } | PasteLockError::Poisoned => locked_message.to_string(),
-    }
 }
 
 #[derive(Default)]
@@ -295,115 +281,50 @@ impl PasteLockManager {
             .unwrap_or(false))
     }
 
-    /// Begin a mutation guard for one paste id.
-    ///
-    /// # Returns
-    /// A guard that blocks new lock acquisition on `paste_id` until dropped.
-    ///
-    /// # Errors
-    /// Returns an error when `paste_id` is held, already mutating, or lock
-    /// state is poisoned.
-    pub fn begin_mutation(&self, paste_id: &str) -> Result<PasteMutationGuard<'_>, PasteLockError> {
-        self.begin_batch_mutation([paste_id])
-    }
-
-    /// Begin a mutation guard while allowing a specific owner to already hold the paste.
-    ///
-    /// This is used by in-process GUI workflows that hold an edit lock and then
-    /// issue a local mutation (for example delete) through the backend worker.
+    /// Reserve paste IDs for a mutation, with an optional owner exemption.
     ///
     /// # Arguments
-    /// - `paste_id`: Target paste id to guard.
-    /// - `owner_id`: Owner allowed to already hold `paste_id`.
+    /// - `paste_ids`: Paste IDs to reserve atomically.
+    /// - `owner_id`: Edit owner allowed to hold any of the target pastes.
     ///
     /// # Returns
-    /// A guard that blocks competing mutations on `paste_id` until dropped.
+    /// A guard that blocks new edit holds and mutations on every target.
     ///
     /// # Errors
-    /// Returns an error when `paste_id` is already mutating, held by any owner
-    /// other than `owner_id`, or lock state is poisoned.
-    pub fn begin_mutation_ignoring_owner<'a>(
+    /// Returns an error if any target is already mutating, held by an owner
+    /// other than the permitted owner, or the lock manager is unavailable.
+    pub fn begin_mutation<'a, 'id>(
         &'a self,
-        paste_id: &str,
-        owner_id: &LockOwnerId,
+        paste_ids: impl IntoIterator<Item = &'id str>,
+        owner_id: Option<&LockOwnerId>,
     ) -> Result<PasteMutationGuard<'a>, PasteLockError> {
+        let mut seen = HashSet::new();
+        let deduped_ids: Vec<&str> = paste_ids
+            .into_iter()
+            .filter(|id| seen.insert(*id))
+            .collect();
         let mut state = self.state()?;
-        if state.mutating_pastes.contains(paste_id) {
-            return Err(PasteLockError::Mutating {
-                paste_id: paste_id.to_string(),
-            });
-        }
-        if let Some(holders) = state.holders_by_paste.get(paste_id) {
-            let held_by_other_owner = match holders.len() {
-                0 => false,
-                1 => !holders.contains(owner_id),
-                _ => true,
-            };
-            if held_by_other_owner {
+        for paste_id in &deduped_ids {
+            if state.mutating_pastes.contains(*paste_id) {
+                return Err(PasteLockError::Mutating {
+                    paste_id: paste_id.to_string(),
+                });
+            }
+            if state
+                .holders_by_paste
+                .get(*paste_id)
+                .is_some_and(|holders| holders.iter().any(|holder| Some(holder) != owner_id))
+            {
                 return Err(PasteLockError::Held {
                     paste_id: paste_id.to_string(),
                 });
             }
         }
-        state.mutating_pastes.insert(paste_id.to_string());
+        let paste_ids: Vec<String> = deduped_ids.into_iter().map(str::to_owned).collect();
+        state.mutating_pastes.extend(paste_ids.iter().cloned());
         Ok(PasteMutationGuard {
             manager: self,
-            paste_ids: vec![paste_id.to_string()],
-        })
-    }
-
-    /// Begin a mutation guard for multiple paste ids.
-    ///
-    /// Fails if any target id is currently held or already mutating.
-    ///
-    /// # Returns
-    /// A guard that blocks new lock acquisition on all provided paste ids until
-    /// dropped.
-    ///
-    /// # Errors
-    /// Returns an error when any target id is held, already mutating, or lock
-    /// state is poisoned.
-    pub fn begin_batch_mutation<'a, I>(
-        &'a self,
-        paste_ids: I,
-    ) -> Result<PasteMutationGuard<'a>, PasteLockError>
-    where
-        I: IntoIterator,
-        I::Item: AsRef<str>,
-    {
-        let mut deduped_ids = Vec::new();
-        let mut seen = HashSet::new();
-        for id in paste_ids {
-            let id = id.as_ref();
-            if seen.insert(id.to_string()) {
-                deduped_ids.push(id.to_string());
-            }
-        }
-
-        let mut state = self.state()?;
-        for paste_id in &deduped_ids {
-            if state.mutating_pastes.contains(paste_id) {
-                return Err(PasteLockError::Mutating {
-                    paste_id: paste_id.clone(),
-                });
-            }
-            if state
-                .holders_by_paste
-                .get(paste_id)
-                .map(|holders| !holders.is_empty())
-                .unwrap_or(false)
-            {
-                return Err(PasteLockError::Held {
-                    paste_id: paste_id.clone(),
-                });
-            }
-        }
-        for paste_id in &deduped_ids {
-            state.mutating_pastes.insert(paste_id.clone());
-        }
-        Ok(PasteMutationGuard {
-            manager: self,
-            paste_ids: deduped_ids,
+            paste_ids,
         })
     }
 }
@@ -411,8 +332,7 @@ impl PasteLockManager {
 #[cfg(test)]
 mod tests {
     use super::{
-        map_folder_delete_lock_error, map_paste_mutation_lock_error, LockOwnerId, PasteLockError,
-        PasteLockManager,
+        map_mutation_lock_error, LockOwnerId, MutationContext, PasteLockError, PasteLockManager,
     };
     use crate::AppError;
     use std::sync::Arc;
@@ -477,59 +397,33 @@ mod tests {
 
     #[test]
     fn mutation_guards_block_only_guarded_ids_for_single_and_batch_paths() {
-        enum GuardCase<'a> {
-            Single(&'a str),
-            Batch([&'a str; 2]),
-        }
-
-        let cases = [
-            GuardCase::Single("alpha"),
-            GuardCase::Batch(["alpha", "beta"]),
-        ];
-
-        for case in cases {
+        for (ids, unguarded) in [(&["alpha"][..], "beta"), (&["alpha", "beta"][..], "gamma")] {
             let locks = PasteLockManager::default();
             let owner_a = owner("owner-a");
-
-            match case {
-                GuardCase::Single(guarded_id) => {
-                    let _guard = locks.begin_mutation(guarded_id).expect("begin mutation");
-                    let blocked = locks
-                        .acquire(guarded_id, &owner_a)
-                        .expect_err("guarded id should reject acquire");
-                    assert!(matches!(blocked, PasteLockError::Mutating { .. }));
-                    locks
-                        .acquire("beta", &owner_a)
-                        .expect("other ids should remain acquirable");
-                    assert!(locks.is_locked("beta").expect("is_locked"));
-                }
-                GuardCase::Batch(guarded_ids) => {
-                    let _guard = locks
-                        .begin_batch_mutation(guarded_ids)
-                        .expect("begin batch mutation");
-                    for guarded_id in guarded_ids {
-                        let blocked = locks
-                            .acquire(guarded_id, &owner_a)
-                            .expect_err("guarded id should be blocked");
-                        assert!(matches!(blocked, PasteLockError::Mutating { .. }));
-                    }
-                    locks
-                        .acquire("gamma", &owner_a)
-                        .expect("unguarded ids should remain acquirable");
-                    assert!(locks.is_locked("gamma").expect("is_locked"));
-                }
+            let _guard = locks
+                .begin_mutation(ids.iter().copied(), None)
+                .expect("begin mutation");
+            for id in ids {
+                let blocked = locks
+                    .acquire(id, &owner_a)
+                    .expect_err("guarded id should reject acquire");
+                assert!(matches!(blocked, PasteLockError::Mutating { .. }));
             }
+            locks
+                .acquire(unguarded, &owner_a)
+                .expect("unguarded ids should remain acquirable");
+            assert!(locks.is_locked(unguarded).expect("is_locked"));
         }
     }
 
     #[test]
-    fn begin_mutation_ignoring_owner_allows_matching_holder() {
+    fn begin_mutation_allows_matching_holder() {
         let locks = PasteLockManager::default();
         let owner_a = owner("owner-a");
         locks.acquire("alpha", &owner_a).expect("owner-a acquires");
 
         let guard = locks
-            .begin_mutation_ignoring_owner("alpha", &owner_a)
+            .begin_mutation(["alpha"], Some(&owner_a))
             .expect("matching owner hold should be allowed");
         let blocked = locks
             .acquire("alpha", &owner_a)
@@ -545,13 +439,13 @@ mod tests {
     }
 
     #[test]
-    fn begin_mutation_ignoring_owner_rejects_foreign_or_shared_holders() {
+    fn begin_mutation_rejects_foreign_or_shared_holders() {
         let locks = PasteLockManager::default();
         let owner_a = owner("owner-a");
         let owner_b = owner("owner-b");
 
         locks.acquire("alpha", &owner_a).expect("owner-a acquires");
-        let foreign_err = match locks.begin_mutation_ignoring_owner("alpha", &owner_b) {
+        let foreign_err = match locks.begin_mutation(["alpha"], Some(&owner_b)) {
             Ok(_) => panic!("foreign owner hold should block mutation"),
             Err(err) => err,
         };
@@ -560,7 +454,7 @@ mod tests {
         locks
             .acquire("alpha", &owner_b)
             .expect("owner-b also acquires");
-        let shared_err = match locks.begin_mutation_ignoring_owner("alpha", &owner_a) {
+        let shared_err = match locks.begin_mutation(["alpha"], Some(&owner_a)) {
             Ok(_) => panic!("shared holders should block mutation"),
             Err(err) => err,
         };
@@ -591,18 +485,18 @@ mod tests {
             Err(PasteLockError::Poisoned)
         ));
         assert!(matches!(
-            locks.begin_mutation("alpha"),
+            locks.begin_mutation(["alpha"], None),
             Err(PasteLockError::Poisoned)
         ));
     }
 
     #[test]
     fn mapped_mutation_lock_errors_include_paste_context() {
-        let held = map_paste_mutation_lock_error(
+        let held = map_mutation_lock_error(
             PasteLockError::Held {
                 paste_id: "alpha".to_string(),
             },
-            "Paste is currently open for editing.",
+            MutationContext::Paste("Paste is currently open for editing."),
         );
         match held {
             AppError::Locked(message) => {
@@ -612,11 +506,11 @@ mod tests {
             other => panic!("expected locked error, got {:?}", other),
         }
 
-        let mutating = map_paste_mutation_lock_error(
+        let mutating = map_mutation_lock_error(
             PasteLockError::Mutating {
                 paste_id: "beta".to_string(),
             },
-            "Paste is currently open for editing.",
+            MutationContext::Paste("Paste is currently open for editing."),
         );
         match mutating {
             AppError::Locked(message) => {
@@ -630,9 +524,12 @@ mod tests {
 
     #[test]
     fn mapped_folder_delete_mutating_error_is_actionable() {
-        let err = map_folder_delete_lock_error(PasteLockError::Mutating {
-            paste_id: "foldered".to_string(),
-        });
+        let err = map_mutation_lock_error(
+            PasteLockError::Mutating {
+                paste_id: "foldered".to_string(),
+            },
+            MutationContext::FolderDelete,
+        );
         match err {
             AppError::Locked(message) => {
                 assert!(message.contains("locked paste"));

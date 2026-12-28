@@ -699,7 +699,7 @@ fn repeated_picker_copy_uses_the_latest_requested_snapshot() {
     // A reply produced after the frame's initial drain waits until the next frame.
     // The unselected target remains writable through the embedded API meanwhile.
     assert!(!harness.app.locks.is_locked("beta").unwrap());
-    let mutation = harness.app.locks.begin_mutation("beta").unwrap();
+    let mutation = harness.app.locks.begin_mutation(["beta"], None).unwrap();
     db.pastes
         .update(
             "beta",

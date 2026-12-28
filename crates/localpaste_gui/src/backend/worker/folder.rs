@@ -2,7 +2,7 @@
 
 use super::{send_error, WorkerState};
 use crate::backend::{CoreErrorSource, CoreEvent};
-use localpaste_core::folder_ops::{delete_folder_tree_and_migrate_guarded, save_folder};
+use localpaste_core::folder_ops::save_folder;
 use tracing::error;
 
 /// Loads all folders and emits a `FoldersLoaded` or error event.
@@ -66,12 +66,7 @@ pub(super) fn handle_save_folder(
 /// - `id`: Folder id to delete.
 pub(super) fn handle_delete_folder(state: &mut WorkerState, id: String) {
     let delete_result =
-        delete_folder_tree_and_migrate_guarded(&state.db, &id, |affected_paste_ids| {
-            state
-                .locks
-                .begin_batch_mutation(affected_paste_ids.iter())
-                .map_err(localpaste_server::locks::map_folder_delete_lock_error)
-        });
+        localpaste_server::locks::delete_folder_with_paste_locks(&state.db, &state.locks, &id);
 
     match delete_result {
         Ok(_) => {

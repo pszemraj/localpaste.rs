@@ -209,7 +209,7 @@ fn empty_search_preserves_dirty_content() {
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     assert_eq!(harness.app.save_status, SaveStatus::Dirty);
     assert!(harness.app.locks.is_locked("alpha").unwrap());
-    assert!(harness.app.locks.begin_mutation("alpha").is_err());
+    assert!(harness.app.locks.begin_mutation(["alpha"], None).is_err());
 }
 
 #[test]
@@ -544,7 +544,7 @@ fn refused_mutating_target_preserves_hidden_document_and_pending_editor_input() 
         ready_epoch: None,
     });
     let locks = harness.app.locks.clone();
-    let _mutation = locks.begin_mutation("beta").unwrap();
+    let _mutation = locks.begin_mutation(["beta"], None).unwrap();
     let epoch = harness.app.active_buffer_epoch;
     assert!(!harness.app.select_paste("beta".into()));
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
@@ -622,7 +622,7 @@ fn deferred_target_lock_refusal_preserves_hidden_document_after_content_or_metad
                 assert!(matches!(save, CoreCmd::UpdatePasteMeta { .. }) == metadata);
                 assert!(matches!(save, CoreCmd::UpdatePasteVirtual { .. }) != metadata);
                 let locks = harness.app.locks.clone();
-                let _mutation = refused.then(|| locks.begin_mutation("beta").unwrap());
+                let _mutation = refused.then(|| locks.begin_mutation(["beta"], None).unwrap());
                 let expected_content = alpha.content.clone();
                 let epoch = harness.app.active_buffer_epoch;
                 harness.app.apply_event(if metadata {

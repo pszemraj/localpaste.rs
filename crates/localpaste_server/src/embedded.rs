@@ -269,7 +269,9 @@ mod tests {
                     .pastes
                     .get(&observed_id)
                     .expect("read committed paste");
-                let unguarded = observer_locks.begin_mutation(&observed_id).is_ok();
+                let unguarded = observer_locks
+                    .begin_mutation([observed_id.as_str()], None)
+                    .is_ok();
                 tx.send((row.map(|paste| paste.content), unguarded))
                     .expect("send observation");
             })

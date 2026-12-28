@@ -621,7 +621,7 @@ fn paste_created_reads_latest_body_under_the_edit_lock() {
         request_id: None,
         paste: paste.clone(),
     });
-    assert!(app.locks.begin_mutation(&id).is_err());
+    assert!(app.locks.begin_mutation([id.as_str()], None).is_err());
     let CoreCmd::GetPaste {
         id: requested,
         selection_epoch,
@@ -808,7 +808,9 @@ fn selection_switch_paths_keep_current_selection_when_new_lock_acquire_fails() {
         }
 
         let locks = harness.app.locks.clone();
-        let _mutation_guard = locks.begin_mutation("beta").expect("start mutation guard");
+        let _mutation_guard = locks
+            .begin_mutation(["beta"], None)
+            .expect("start mutation guard");
 
         match path {
             SwitchPath::SelectLoadedPaste => {

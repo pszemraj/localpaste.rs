@@ -11,8 +11,7 @@ The [`PasteLockManager`](../../crates/localpaste_server/src/locks.rs) identifies
 
 - `acquire(paste_id, owner_id)` is idempotent for the same owner and paste. A live mutation guard blocks new acquisitions.
 - `release(paste_id, owner_id)` returns `NotHeld` if the owner holds no lock for that paste.
-- `begin_mutation(paste_id)` and `begin_batch_mutation(paste_ids)` reserve paste IDs for a write. They fail if an owner holds any target.
-- `begin_mutation_ignoring_owner(paste_id, owner_id)` permits a local GUI write while retaining the caller's own edit hold. Other owners and in-flight mutations still block it.
+- `begin_mutation(paste_ids, owner_id)` reserves paste IDs for a write. The optional owner can retain its edit hold during a local GUI write. Other owners and in-flight mutations still block it.
 
 ## Handler/Worker enforcement
 
@@ -26,7 +25,7 @@ Each [GUI instance](../../crates/localpaste_gui/src/app/mod.rs) uses one owner I
 
 ## Error surface contract
 
-An API write blocked by an edit lock returns `423 Locked`. Switch to another paste in the GUI to release the lock before retrying. Unexpected failures, including typed errors from poisoned locks, become storage or internal errors. See `map_paste_mutation_lock_error` and `map_folder_delete_lock_error` in [`locks.rs`](../../crates/localpaste_server/src/locks.rs).
+An API write blocked by an edit lock returns `423 Locked`. Switch to another paste in the GUI to release the lock before retrying. Unexpected failures, including typed errors from poisoned locks, become storage or internal errors. See `map_mutation_lock_error` in [`locks.rs`](../../crates/localpaste_server/src/locks.rs).
 
 ## Regression coverage
 

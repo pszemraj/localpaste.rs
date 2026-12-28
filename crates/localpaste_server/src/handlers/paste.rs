@@ -697,7 +697,7 @@ mod tests {
         while Instant::now() < deadline {
             let guard = state
                 .locks
-                .begin_batch_mutation([paste_id.as_str()])
+                .begin_mutation([paste_id.as_str()], None)
                 .expect(
                     "folder delete should reserve affected ids while mutation waits on folder lock",
                 );

@@ -7,7 +7,7 @@ use axum::{
     response::Response,
     Json,
 };
-use localpaste_core::folder_ops::{delete_folder_tree_and_migrate_guarded, save_folder};
+use localpaste_core::folder_ops::save_folder;
 
 /// Create a new folder.
 ///
@@ -87,12 +87,7 @@ pub async fn delete_folder(
 ) -> Result<Response, HttpError> {
     warn_folder_deprecation("DELETE /api/folder/:id");
 
-    let _ = delete_folder_tree_and_migrate_guarded(&state.db, &id, |affected_paste_ids| {
-        state
-            .locks
-            .begin_batch_mutation(affected_paste_ids.iter())
-            .map_err(crate::locks::map_folder_delete_lock_error)
-    })?;
+    let _ = crate::locks::delete_folder_with_paste_locks(&state.db, &state.locks, &id)?;
 
     state.notify_api_mutation();
     Ok(with_folder_deprecation_headers(Json(
