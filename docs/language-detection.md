@@ -6,7 +6,7 @@ Language detection supplies a stored label for highlighting and export. Search a
 
 - `localpaste_core` keeps `magika` as opt-in (`default = []`).
 - `localpaste_gui` and `localpaste_server` enable `magika` by default.
-- `localpaste_cli` sends content to the API for detection by the GUI or server.
+- `localpaste_cli` sends content to the HTTP API, which runs the same detector in the GUI and headless server.
 
 Magika builds download ONNX Runtime binaries. [`MAGIKA_FORCE_CPU`](config_reference.env) controls provider selection. To run detection without Magika, disable the binary crate's default features.
 
@@ -22,7 +22,7 @@ cargo run -p localpaste_server --bin localpaste --no-default-features
 
 1. Structural overrides look for a standalone Markdown fence, a source shebang, Python compound statements, a leading Rust item, colon-headed notes, Makefiles, shell command sequences, and [runtime output](#filter-and-search-semantics).
 2. With the `magika` feature, the model classifies the body with CRLF normalized to LF for inference. Non-text results and generic labels (`txt`, `randomtxt`, `unknown`, `empty`, `undefined`) are discarded. Other labels are [normalized](#normalization-contract) and [refined](#label-refinement).
-3. The heuristic fallback runs when Magika yields no usable result. Empty labels and `text` leave the language unresolved.
+3. Heuristics run when Magika is disabled or yields no usable result. Empty labels and `text` leave the language unresolved.
 
 ### Makefile and note boundaries
 
@@ -62,21 +62,21 @@ Normalization maps legacy aliases and user-entered variants to stable labels (ex
 
 Unknown values pass through in lowercase. `jsonl` keeps its own format and language filter. See the full alias table in [`canonicalize`](../crates/localpaste_core/src/detection/canonical.rs).
 
-Manual language picker values are defined centrally in `MANUAL_LANGUAGE_OPTIONS` and stored as normalized values.
+The GUI language picker stores the values in [`MANUAL_LANGUAGE_OPTIONS`](../crates/localpaste_core/src/detection/canonical.rs). The HTTP API stores a supplied language as sent. Language filters, syntax lookup, and export normalize the stored value on use.
 
 ## Filter and search semantics
 
-LocalPaste [derives](../crates/localpaste_core/src/semantic.rs) a kind, a short handle, and search terms from a bounded leading sample of the body, ending on a full line, and the stored language. Derived values are persisted with the paste and rebuilt under the [storage projection repair policy](storage.md#compatibility-policy). The stored label and lock remain intact.
+LocalPaste [derives](../crates/localpaste_core/src/semantic.rs) a kind, a short handle, and search terms from a bounded leading sample of the body, ending on a full line, and the stored language. The `pastes_meta` index stores the derived values and rebuilds them under the [storage projection repair policy](storage.md#compatibility-policy). The stored label and lock remain intact.
 
 Structural evidence can override the label when assigning a kind. A runtime header, command sequence, or Python definition can identify a mislabeled technical paste. A note stored as Shell or Makefile, a Makefile-labeled chat transcript, or a JavaScript-labeled sentence with `let` and `function` can still derive the Document kind.
 
 ### Shell commands and transcripts
 
-A command-led paste starts with a recognized executable such as `git`, `cargo`, `npm`, `grep`, `rsync`, or `ffmpeg`, or a setup builtin such as `cd`, `export`, `source`, or `set`. Common words such as `find`, `cat`, and `open` are excluded. Unquoted function words, contractions, and sentence-ending punctuation indicate prose even alongside flags, paths, or operators. Quoted arguments and Git ranges such as `main..` bypass that check. Git needs a recognized subcommand. A setup builtin with plain operands, such as `cd repo`, needs a following command. See the [shell command rules](../crates/localpaste_core/src/semantic/commands.rs).
+A command-led paste starts with a recognized executable such as `git`, `cargo`, `npm`, `grep`, `rsync`, or `ffmpeg`, or a setup builtin such as `cd`, `export`, `source`, or `set`. Common words such as `find`, `cat`, and `open` are excluded. Unquoted function words, contractions, and sentence-ending punctuation indicate prose even alongside flags, paths, or operators. Quoted arguments and Git ranges such as `main..` bypass that check. Git needs a recognized subcommand or explicit shell syntax. A setup builtin with plain operands, such as `cd repo`, needs a following command. See the [shell command rules](../crates/localpaste_core/src/semantic/commands.rs).
 
 `echo` and `printf` accept messages that start with a capital letter, quote, or variable expansion. A leading pronoun such as `I` and lowercase prose such as `echo chamber is a common expression` fail the standalone check. A separate non-setup command such as `git pull` lets `echo` or `printf` print any message in the same script.
 
-Shell control lines count as commands in balanced blocks when their headers have a loop variable or a condition without English grammar. This covers `for`, `while`, `if`, and `case`. A paste that consists of one `for` loop can run unlisted tools in its body. Unprompted prose after the leading command turns the result into a note. A leading `$ ` or `% ` prompt keeps command output together as a transcript. For example, use `$ git status` when the next line reads `nothing to commit, working tree clean`.
+Shell control lines count as commands in balanced blocks when their headers have a loop variable or a condition without English grammar. This covers `for`, `while`, `if`, and `case`. A paste that consists of one `for` loop can run unlisted tools in its body. Nested blocks must still close in order. Unprompted prose after the leading command turns the result into a note. A leading `$ ` or `% ` prompt keeps command output together as a transcript. For example, use `$ git status` when the next line reads `nothing to commit, working tree clean`.
 
 ### Paste kinds
 
@@ -135,7 +135,7 @@ The language filter always compares [normalized labels](#normalization-contract)
 
 Title and Body scopes match literal substrings in the relevant field. In case-insensitive mode, an ASCII lowercase query folds ASCII letters. Other queries use Unicode lowercasing. The All scope combines literal body hits with metadata scoring. It suppresses derived terms and kind labels when the body matches or case-sensitive mode is enabled.
 
-Search applies filters before ranking. Results sort by score and then most recent update before applying the limit. See the [CLI search examples](cli-gui-workflows.md#search-and-retrieve-pastes) and [GUI worker behavior](architecture.md#gui-save-pipeline).
+Search applies filters before ranking. The search keeps the best rows up to the limit and returns them by descending score and then most recent update. See the [CLI search examples](cli-gui-workflows.md#search-and-retrieve-pastes) and [read paths](architecture.md#read-and-write-paths).
 
 ## Text export extensions
 
@@ -161,13 +161,13 @@ The lookup order and fallback candidates are in [`syntax.rs`](../crates/localpas
 
 ## Virtual editor async highlight flow
 
-For buffers of 256 KiB or more, [the editor draws plain text](dev/highlighting.md#staging-and-applying). Sidebar, paste picker, and Diff rows and History snapshots show `plain`. The stored language stays the same.
+At 256 KiB or more, the active editor stops highlighting. The toolbar, sidebar, picker, Diff candidate list, and History version list display `plain` at this size. The stored language stays available for filters and export. See [highlight request handling](dev/highlighting.md#requests).
 
 ## Label refinement
 
 Magika may report a structured format for a note, header, or prose. LocalPaste [checks the body](../crates/localpaste_core/src/detection/mod.rs) before accepting the label.
 
-- Markdown: a label on a body that is wholly commands or a Makefile (relabeled `shell`), runtime output, or Python source is replaced by the matching language.
+- Markdown labels on wholly technical text may be replaced. A shell sequence or Makefile-shaped body can resolve to `shell`, structured runtime output to `log`, and Python source to `python`.
 - Makefile: uses the [compound Python and note rules](#detection-flow) to distinguish source and prose.
 - Python: dropped when prose or Markdown document evidence contradicts the label, including invalid `def` or `class` headings.
 - YAML: requires a document marker, nested indentation, flow collections, block scalars, anchors, structured sequence items, or multiple config-shaped flat mappings. Single-line and prose-like mappings also match notes, logs, and email or HTTP headers.

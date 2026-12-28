@@ -14,7 +14,7 @@ The [backend scheduling tests](../../crates/localpaste_gui/src/backend/worker/te
 
 Measure Markdown parsing with 1,000, 5,000, and 10,000 inline spans and compare timing growth across sizes.
 
-```powershell
+```bash
 cargo test -p localpaste_gui --lib list_inline_span_scaling_probe -- --ignored --nocapture
 ```
 
@@ -34,7 +34,7 @@ $env:LOCALPASTE_BACKEND_PERF_LOG = "1"
 $env:LOCALPASTE_EDITOR_INPUT_TRACE = "1"
 $env:LOCALPASTE_HIGHLIGHT_TRACE = "1"
 
-cargo run -p localpaste_tools --bin generate-test-data -- --clear --yes --count 10000 --folders 50
+cargo run -p localpaste_tools --bin generate-test-data -- --count 10000 --folders 50
 cargo run -p localpaste_gui --bin localpaste-gui --release
 ```
 
@@ -62,7 +62,7 @@ export BIND=127.0.0.1:0
 export LOCALPASTE_EDITOR_PERF_LOG=1 LOCALPASTE_BACKEND_PERF_LOG=1
 export LOCALPASTE_EDITOR_INPUT_TRACE=1 LOCALPASTE_HIGHLIGHT_TRACE=1
 
-cargo run -p localpaste_tools --bin generate-test-data -- --clear --yes --count 10000 --folders 50
+cargo run -p localpaste_tools --bin generate-test-data -- --count 10000 --folders 50
 cargo run -p localpaste_gui --bin localpaste-gui --release
 ```
 
@@ -96,7 +96,7 @@ Run the [functional GUI checklist](gui-notes.md#manual-gui-checklist) first.
 
 1. In a 1 to 10 KiB paste, type at the start, middle and end. Each edit should appear promptly.
 2. In a 10 to 50 KiB paste, check that highlighting stays visible while edits accumulate.
-3. In a 50 to 256 KiB paste, confirm that highlighting returns after any brief plain-text fallback.
+3. In a paste from 50 KiB up to the plain-text threshold, confirm that highlighting returns after a brief fallback.
 4. Check the [plain-text threshold](../language-detection.md#virtual-editor-async-highlight-flow) and smooth scrolling with `perf-300kb-rust`.
 5. In a document with 5,000 to 50,000 lines, hold a key for three seconds near the middle. Watch for visible pauses and compare p95 with the threshold.
 6. Type near the middle of a long wrapped line such as minified JSON. Check for stalls spanning several frames.

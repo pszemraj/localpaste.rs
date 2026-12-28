@@ -4,7 +4,7 @@
 
 ## Workflows
 
-[`release-gui.yml`](../../.github/workflows/release-gui.yml) runs on GitHub Release publication or manual dispatch. It checks server and CLI operations and restart persistence on Linux, then packages and checks the GUI on Windows, Linux, and macOS in parallel. The [publish job](#source-modes) requires all three platform jobs to pass.
+[`release-gui.yml`](../../.github/workflows/release-gui.yml) runs on GitHub Release publication or manual dispatch. It checks server and CLI operations and restart persistence on Linux, then packages the GUI and verifies the artifacts on three platforms in parallel. The [publish job](#source-modes) requires all three platform jobs to pass.
 
 [`workflow-lint.yml`](../../.github/workflows/workflow-lint.yml) runs when a pull request is opened, reopened, or updated with changes to YAML files in `.github/workflows/` or Python and shell scripts in `.github/scripts/`. It also runs on manual dispatch. The job checks workflow syntax and invariants and runs the release helper tests. Run the [same checks locally](devlog.md#validation-loop) before submission.
 
@@ -33,9 +33,9 @@ Before upload, the Windows job uses administrative extraction to check that the 
 
 Use the [Windows installer taskbar check](gui-notes.md#windows-installer-taskbar-check) for Start menu launching, pinning, and upgrades.
 
-Windows binaries require the Microsoft C++ runtime used by ONNX Runtime. The prepare helper finds the x64 redistributable through `VCToolsRedistDir` or the installed Visual Studio C++ tools, stages its DLLs beside the executable, and maps them into the MSI's install directory. The ZIP contains the same DLLs. Both helpers reject a payload missing `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, or `vcruntime140_1.dll`.
+Windows binaries require the Microsoft C++ runtime used by ONNX Runtime. The prepare helper finds the x64 redistributable through `VCToolsRedistDir` or the installed Visual Studio C++ tools, stages its DLLs beside the executable, and maps them into the MSI's install directory. The ZIP contains the same DLLs. Discovery and collection both require nonempty copies of `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, and `vcruntime140_1.dll`.
 
-The workflow installs WiX 3.14.1 from Chocolatey if it cannot find WiX 3, and `release_gui_prepare.py` checks that installation during preflight. The [pinned `cargo-packager`](https://github.com/crabnebula-dev/cargo-packager/blob/cargo-packager-v0.11.8/crates/packager/src/package/wix/mod.rs) builds the MSI using WiX 3.11.2 from `.cargo-packager/WixTools` in the system cache.
+The workflow probes a local WiX installation and falls back to WiX 3.14.1 from Chocolatey. The prepare helper searches for a compatible WiX 3 installation during preflight. The [pinned `cargo-packager`](https://github.com/crabnebula-dev/cargo-packager/blob/cargo-packager-v0.11.8/crates/packager/src/package/wix/mod.rs) builds the MSI using WiX 3.11.2 from `.cargo-packager/WixTools` in the system cache.
 
 ## macOS signing and notarization
 

@@ -160,7 +160,7 @@ mkdir "$restored_db" &&
     DB_PATH="$restored_db" localpaste
 ```
 
-Launch the GUI with the same `DB_PATH` to inspect the copy there. Check the expected pastes and version history before using that directory permanently or setting the old directory aside and moving the copy into its place. A snapshot from an older build may require [startup repair](storage.md#startup-repair).
+Check the expected pastes and version history with [`lpaste`](cli-gui-workflows.md#search-and-retrieve-pastes). To inspect the copy in the GUI, stop the restored server first, then launch the GUI with the same `DB_PATH`. Keep the original directory until you have verified the copy. A snapshot from an older build may require [startup repair](storage.md#startup-repair).
 
 ### Auto-restart on crash
 

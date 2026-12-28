@@ -26,7 +26,7 @@ In the focused editor, `Ctrl/Cmd+A/C/X/Z/Y` select all, copy, cut, undo, and red
 - `Ctrl/Cmd+Shift+V` pastes at the caret in the focused editor. Outside the editor, including the title and sidebar search, it appends on a new last line of the open paste or the paste whose load is pending. The top sidebar paste is the fallback when no paste is open. An empty store creates one. The palette, picker, and help route the text to their own queries.
 - New, **Paste as new paste**, and unfocused paste replay follow-up input in order after the previous draft saves and the new body loads. Find refreshes before the caret moves to the end. Canceling or replacing the selection drops its queued input.
 
-egui-winit delivers these chords as a Paste event without a V press. LocalPaste consumes the ordered `ModifiersChanged` events and stages each paste's chord before deferred picker, palette, or help input is split across frames. Releasing Ctrl/Cmd or Shift in the same native batch therefore preserves the routing above. Native deactivation clears the carried modifier state. The backend still rewrites `\r\n` in clipboard text to `\n`, so every clipboard paste stores LF line endings. Text saved through the API or CLI keeps its own.
+egui-winit sends a Paste event without a V press. LocalPaste reads the ordered `ModifiersChanged` events and records each paste chord before deferring any input. Releasing Ctrl/Cmd or Shift in the same batch preserves the routing above. Native deactivation clears the modifier state. egui-winit normalizes clipboard CRLF to LF. Text submitted through the API or CLI keeps its original line endings.
 
 Outside clicks, other inputs, discovery surfaces, and native deactivation release editor focus. Editor toolbar actions can preserve it. Deactivation applies earlier text and paste events first, keeps the selection, and ends any drag. The last native focus event in the frame decides ownership. While unfocused, `Ctrl/Cmd+C` still copies the editor selection if no other text input has focus. Click the editor to resume typing.
 
@@ -37,7 +37,7 @@ IME surrounding-text deletion removes characters outside the selection or active
 - `Up`/`Down` move the sidebar selection only as bare arrows while neither the editor nor a text input owns the keyboard and no overlay, combo list, or menu is open, so arrows pressed with a language popup open never switch pastes or save its type-ahead choice. If the selected paste is not in the visible list, the first press selects the first visible row. Arrows with `Ctrl`/`Alt`/`Shift`/`Cmd` stay with editor-selection semantics.
 - `Tab` indents each selected line that has non-whitespace content by four spaces, and inserts four spaces at a single caret. `Shift+Tab` removes one leading tab or up to four spaces from each affected line. A partial single-line selection indents the whole line, directional selections survive indentation and undo/redo, and each indentation is one undo step.
 - Shift-click and Shift-drag extend the editor selection from its existing anchor using the modifiers captured at mouse press, even if Shift is released before the mouse. Clicks on floating windows, including their edges, leave the underlying caret and selection untouched.
-- Virtual wrapped-row navigation preserves wrap-boundary intent across vertical movement (boundary affinity handling).
+- Up and Down preserve the caret's visual row at a wrap boundary. Moving into a column covered by a wide glyph keeps the caret on the destination row.
 - CRLF is one navigation boundary: Left/Right and shifted selection cross both characters without placing the caret between them. Edits and undo/redo keep the caret on a visible position and preserve unedited line endings.
 - Over-wide glyph wrapping (emoji/CJK in very narrow viewports) consumes at least one glyph per row to avoid blank visual rows.
 - A tab is drawn four spaces wide with no tab stops, and wrapping, column mapping, and vertical caret movement count it the same way, so a tab-indented line wraps inside the editor instead of running past its right edge.
@@ -52,7 +52,7 @@ The navigation probe writes per-frame NDJSON for native keyboard focus and caret
 - macOS runner: [../../tools/nav_probe_run_macos.sh](../../tools/nav_probe_run_macos.sh), with the `paste_*` helper [../../tools/nav_probe_paste_macos.py](../../tools/nav_probe_paste_macos.py)
 - Windows runner: [../../tools/nav_probe_run_windows.ps1](../../tools/nav_probe_run_windows.ps1)
 
-For navigation scenarios each runner launches a disposable probe DB under `target/`, seeds the editor, waits for a probe frame showing virtual-editor keyboard focus, injects native key chords, and writes NDJSON evidence. The GUI process is terminated after the evidence frame by default (Windows `-GracefulShutdown` opts out), so normal window-close shutdown races cannot fail a probe run. Run a runner with `--help` (`Get-Help tools\nav_probe_run_windows.ps1` on Windows) for scenario selection, timing, and repeat options. `--list` (`-List` on Windows) prints the scenarios that would run. Windows runs also write a `*.manifest.json` beside the log, which `-Assert` verifies. `python tools/nav_probe_assert.py --help` lists the options for re-verifying a saved bundle.
+For navigation scenarios, the runners seed disposable data under `target/`, wait for a frame with virtual-editor keyboard focus, inject native chords, and record NDJSON. The runners stop the GUI after collecting evidence. On Windows, `-GracefulShutdown` requests a normal window close. Use `--help` on Unix or `Get-Command ./tools/nav_probe_run_windows.ps1 -Syntax` on Windows for options. Use `--list` or `-List` to list selected scenarios. Windows runs write a `*.manifest.json` beside the log and `-Assert` verifies it. See the [checker options](../../tools/nav_probe_assert.py) to re-verify a saved bundle.
 
 Linux navigation scenarios require an X11 session and `xdotool`. Use the same probe environment variables to check Wayland manually, where compositor policy restricts synthetic input. The runner sets `LOCALPASTE_LINUX_DESKTOP_ENTRY=off` to keep desktop integration out of probe runs. It defaults to `LIBGL_ALWAYS_SOFTWARE=1` and `WGPU_BACKEND=gl` to avoid host GPU/EGL startup noise. Set either variable beforehand to override.
 
@@ -61,7 +61,7 @@ tools/nav_probe_run_linux_x11.sh --build --assert --only ctrl_home_from_middle
 tools/nav_probe_run_linux_x11.sh --assert --summary
 ```
 
-The opt-in Linux paste scenarios also require `xvfb-run`, `xauth`, `xclip`, and `xmessage`. Each scenario runs the GUI in a private Xvfb display on one CPU with a competing process. The runner uses a disposable database under `target/tmp/`, establishes an unsaved edit, then sends zero-delay native paste chords after switching windows or dismissing F1 help. It verifies the undo and redo contents and compares complete API records after reopening the store. Run all four with `--paste-only` or select one with `--only`.
+The opt-in Linux paste scenarios also require `xvfb-run`, `xauth`, `xclip`, and `xmessage`. Each starts a private Xvfb display with the GUI and a competing process pinned to one CPU. With an unsaved edit, the runner sends zero-delay native paste chords after switching windows or dismissing Help. It verifies Undo, Redo, and complete API records before and after reopening the disposable store. Run all four with `--paste-only` or select one with `--only`.
 
 ```bash
 tools/nav_probe_run_linux_x11.sh --build --paste-only --assert --summary
@@ -77,7 +77,7 @@ tools/nav_probe_run_macos.sh --build --assert --summary
 
 macOS `paste_*` scenarios use persisted fixtures and the `LocalPasteReview` test bundle, with a fresh temporary `DB_PATH` and the loopback endpoint published by the GUI. The helper types and pastes through native events, reads bodies and metadata through the embedded API, and checks them again after restarting the GUI. App switch scenarios use `Cmd+Tab` and copy synthetic text from a new Safari window. Safari must already be running. Only that window is closed. Every clipboard item and representation is privately backed up and restored byte for byte, unless outside clipboard activity has superseded the test copy.
 
-Use `--key-delay-ms 80` for a normal held chord or `--key-delay-ms 0` for rapid release. In paste scenarios this timing applies to the paste chord. Fixture selection, app switching, and other setup chords retain an 80 ms hold so zero-duration setup keys cannot prevent the tested paste from being reached. `--capture` pauses at each paste result so a screenshot can be taken: the runner writes `<log stem>.capture.json` beside the log with the scenario and isolated endpoint, and resumes when `<log stem>.continue` appears. Completed paste results are recorded alongside native frames in NDJSON, including full synthetic API readback and restart equality. An unmet native precondition remains a failed assertion. It is never silently replaced by an in-memory test. The no-open case uses the one-shot probe setup flag because ordinary startup automatically opens the first available paste.
+Use `--key-delay-ms 80` for a held chord or `--key-delay-ms 0` for rapid release. In paste scenarios only the paste chord uses that delay. Setup chords use an 80 ms hold. With `--capture`, the runner writes `<log stem>.capture.json` beside the log with the scenario and isolated endpoint, then waits for `<log stem>.continue`. Completed paste records contain the synthetic API readback and restart comparison. An unmet native precondition fails the assertion. The no-open scenario uses the one-shot selection setup flag to bypass normal startup selection.
 
 Windows automation runs from Windows PowerShell 5.1 or PowerShell 7 and sends navigation chords through low-level `SendInput`. `-UseSendKeys` is a fallback for debugging the driver itself.
 
@@ -161,7 +161,7 @@ The palette, picker, and help are mutually exclusive. Their query owns the keybo
 
 Closing the window waits for retained discovery or paste input to reach its destination, then flushes pending saves. A Cut must reach the clipboard before the app saves its deletion. If the input still waits after the shutdown timeout, the app cancels closing and retains the input. When exit bypasses this drain, the app leaves an unreplayed batch with a Cut unapplied.
 
-While discovery is open, it blocks background New, Paste into Editor, Save, Delete, sidebar focus, and Properties shortcuts, including delayed **Paste as new paste** replies. Commands chosen in the palette remain available. See [Diff and History restrictions](#diff-and-history-workflows).
+Discovery blocks background New, Paste into Editor, Save, Delete, sidebar focus, and Properties shortcuts. It also cancels delayed **Paste as new paste** replies. Commands chosen in the palette remain available. See [Diff and History restrictions](#diff-and-history-workflows).
 
 Palette, picker, and Diff queries fill their row. [Palette rows](ui-palette.md) show the action and a shortcut or description. Search matches either. Keyboard and query changes keep the selected command visible.
 
@@ -171,7 +171,7 @@ The [backup commands](../deployment.md#backups) work with or without a selected 
 
 ### Status and notifications
 
-Routine confirmations and progress, such as `Copied paste content.` or `Saving current paste before switching...`, appear only in the status bar. Failures, warnings, and refused actions also raise a toast and show in the status bar's attention color. A deletion always raises a toast: it offers Undo when the paste was staged for [delete undo](../storage.md#delete-undo-staging), and otherwise reads `Paste deleted. Undo unavailable.` Toasts stack bottom-right just above the status bar, newest nearest it, so they never cover the top bar or the editor toolbar. They paint above the Diff and History windows, even after a click brings one forward, so a refusal or Undo stays visible and clickable, and below open popups, menus, and tooltips. In code, `set_status` is status-bar only and `notify`/`notify_with_action` add the toast ([`state_feedback.rs`](../../crates/localpaste_gui/src/app/state_feedback.rs)).
+Routine confirmations and progress appear in the status bar. Warnings, failures, and refused actions also raise a toast and use the status bar's attention color. Deletion offers [Undo](../storage.md#delete-undo-staging) when staging succeeds. Otherwise it reports `Paste deleted. Undo unavailable.` Toasts stack above the status bar, newest nearest it. They stay above Diff and History even when one is raised, and below popups, menus, and tooltips. In [`state_feedback.rs`](../../crates/localpaste_gui/src/app/state_feedback.rs), `set_status` updates only the status bar. `notify` also adds a toast and accepts an optional action.
 
 ### Startup and styling
 
@@ -187,7 +187,7 @@ GUI state belongs to the database it was saved with: the open paste and filters 
 
 ## Diff and history workflows
 
-With a paste selected, open **Diff** or **History** in the toolbar. In the command palette, search for `diff` to find **Compare with another paste**, or `history` to find **Version history**. Press Escape to close the window.
+With a paste selected, open **Diff** or **History** in the toolbar. In the command palette, search for `diff` to find **Compare with another paste**, or `history` to find **Version history**. Press `Escape` to close the window.
 
 ### History
 
@@ -229,7 +229,7 @@ Run these checks after changes to detection, highlighting, or filters.
 
    The short example stays below the [detection minimum](../language-detection.md#detection-flow) even when split into three lines. A long single line also stays `auto`. Replace the short example with the complete Rust snippet and expect `rust`.
 
-3. Open Properties drawer, set language to `Plain text`, save, and verify chip reads `plain` (not `auto`).
+3. Open Properties, set the language to **Plain text**, save, and confirm that the chip reads `plain`.
 4. With that same paste still manual plain, edit content into the Rust example above and verify language remains `plain`.
 5. Switch language back to `Auto`, save, and verify the language chip shows unresolved auto state.
 6. Make a content edit and verify auto-detection resolves and locks to `rust`.
@@ -238,10 +238,18 @@ Run these checks after changes to detection, highlighting, or filters.
    - Set active language filter to `shell`. Verify `bash`/`sh` labeled content matches.
 8. Check the [resolver's expected language mappings](../language-detection.md#gui-highlight-resolution), including unsupported labels that render as plain text. In Markdown, exercise the [list, quote, and fence cases](highlighting.md#markdown-grammar) below.
    - In Markdown, put a Rust fence after a `- ` list marker, add an indented body, then an unindented `ordinary prose` line. The final line returns to prose colors. Repeat with an ordered marker, tildes, and a following sibling list item.
-   - In Markdown, type ```` > > ```rust ````, `> > let x = 1;`, ```` > > ``` ```` and `> > after`, then an unquoted `plain line`. The fence body and both fence lines use the code color, while `after` and `plain line` return to prose colors. Repeat with `~~~` and with a single `> ` prefix.
+   - In Markdown, use the following quoted fence. The body and fence delimiters use code colors. The last two lines return to prose colors. Repeat with tildes and with a single quote marker.
+
+     ~~~~markdown
+     > > ```rust
+     > > let x = 1;
+     > > ```
+     > > after
+     plain line
+     ~~~~
    - In Markdown, paste lines indented with real tab characters (the editor's `Tab` key inserts spaces), as Obsidian and Logseq write nested lists: `- outer item`, `<tab>- inner item with words`, `<tab>continued text here`, `- second outer`, then `1. ordered` and `<tab>continued ordered text`. Every tab-indented line keeps prose colors, with the list-marker color on its `-` if it has one, rather than the code color of an indented block. After ordinary prose and a blank line, a `<tab>`-indented line is still code.
 9. Run the [large-buffer threshold check](gui-perf-protocol.md#manual-verification-checklist).
-10. Re-run keyboard/navigation sanity checks listed in [Keyboard And Navigation Contract](#keyboard-and-navigation-contract) after language UI edits.
+10. Re-run keyboard/navigation sanity checks listed in [keyboard and navigation contract](#keyboard-and-navigation-contract) after language UI edits.
 11. Repeat with heuristic detection using the [build option](../language-detection.md#feature-topology).
 
 ## Manual GUI checklist

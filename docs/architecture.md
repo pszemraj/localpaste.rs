@@ -19,13 +19,13 @@ flowchart LR
     SEARCH --> CORE
     CLI["lpaste"] -->|"HTTP"| ES
     CLI -->|"HTTP"| HS["localpaste (headless server)"]
-    TOOLS["generate-test-data / check-loc / check-ast-dupes"] --> CORE["localpaste_core"]
+    TOOLS["generate-test-data"] --> CORE["localpaste_core"]
     ES --> CORE
     HS --> CORE
     GUIB --> CORE
     CORE --> DB[("redb (data.redb)")]
-    GUI --> DISC[".api-addr discovery file"]
-    CLI --> DISC
+    ES -->|"publish"| DISC[".api-addr discovery file"]
+    CLI -->|"read"| DISC
 ```
 
 ## Runtime topologies
@@ -48,7 +48,7 @@ Folder routes emit deprecation headers. The [shared folder operations](../crates
 
 - `GET /api/pastes/meta` and `GET /api/pastes` both return [metadata](storage.md#tables-and-projections). Fetch `/api/paste/:id` for the full paste.
 - `GET /api/search` searches metadata and body text. `GET /api/search/meta` skips the body. Both return matching metadata rows. The GUI also offers Title and Body scopes. See [filters, matching and ranking](language-detection.md#filter-and-search-semantics).
-- `GET /api/paste/:id/versions` lists [snapshots](storage.md#version-history-storage). Append `/:version_id_ms` to fetch one. Under that snapshot path, `POST /restore` takes no body and `POST /duplicate` accepts an optional name such as `{"name":"recovered-snapshot"}`. Both return the resulting paste. Use `GET /reset-hard` to preview removals and `POST /reset-hard` to apply them. See [CLI examples](cli-gui-workflows.md#compare-and-recover-versions).
+- `GET /api/paste/:id/versions` lists [snapshots](storage.md#version-history-storage). Append `/:version_id_ms` to fetch one. Relative to that snapshot, `POST .../restore` takes no body and `POST .../duplicate` accepts an optional name such as `{"name":"recovered-snapshot"}`. Both return the resulting paste. Use `GET .../reset-hard` to preview removals and `POST .../reset-hard` to apply them. See [CLI examples](cli-gui-workflows.md#compare-and-recover-versions).
 - `POST /api/diff` and `POST /api/equal` compare current or historical references. Distinct references above 1 MiB combined return `413 Payload Too Large`. Identical references require an existence check but bypass the size limit. Diff generation has a one-second budget. A large unmatched region may appear as one block of removed lines followed by one block of added lines. The GUI uses the same algorithm.
 
 ## GUI save pipeline
@@ -63,15 +63,20 @@ sequenceDiagram
     participant W as Backend Worker
     participant DB as redb
 
-    UI->>UI: detect dirty content/metadata on exit
-    UI->>W: enqueue final content save (forced)
-    UI->>W: enqueue final metadata save (forced)
-    UI->>W: send Shutdown{flush=true} (compatibility flag)
-    alt saves and shutdown complete before timeout
-        W->>DB: process queued saves and commit each mutation
+    loop while saves are pending and time remains
+        UI->>W: send dirty content or metadata
+        W->>DB: commit each save
+        W-->>UI: save result
+    end
+    opt edits still dirty
+        UI->>W: enqueue final snapshots
+    end
+    UI->>W: request shutdown
+    W->>DB: finish queued writes
+    alt worker acknowledges shutdown
         W-->>UI: ShutdownComplete
-    else dispatch, save, or shutdown fails
-        UI->>UI: log failure or pending unsaved state
+    else failure or timeout
+        UI->>UI: log shutdown failure
     end
 ```
 

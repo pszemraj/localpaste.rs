@@ -22,7 +22,7 @@ $env:LP_SERVER = "http://127.0.0.1:38411"
 lpaste list --limit 20
 ```
 
-To reach a standalone server on the default port while a GUI is running, skip discovery.
+With no explicit server URL, `--no-discovery` connects to `http://127.0.0.1:38411`. Check which process owns that port before making changes.
 
 ```bash
 lpaste --no-discovery list --limit 20
@@ -59,7 +59,7 @@ lpaste versions "<paste-id>" --limit 20
 lpaste get-version "<paste-id>" "<version-id-ms>" > older-copy.txt
 ```
 
-Compare two pastes or two versions of the same paste. Use `equal` with the same arguments to [compare without a diff](architecture.md#read-and-write-paths). It exits with status 0 only when the contents match.
+Compare two pastes or two versions of the same paste. Use `equal` with the same arguments to [compare without a diff](architecture.md#read-and-write-paths). With `--json`, read the `equal` field. A match exits with status 0. A mismatch and a failed request can both exit with status 1.
 
 ```bash
 lpaste diff "<left-id>" "<right-id>"
@@ -156,10 +156,11 @@ with open(sys.argv[1], "r", encoding="utf-8") as fh:
 for item in items:
     name = str(item.get("name") or "paste")
     safe = re.sub(r"[^\w.\-]+", "-", name).strip("-") or "paste"
-    print(f"{item['id']}\t{safe[:80]}")
+    short = safe.encode("utf-8")[:80].decode("utf-8", "ignore")
+    print(f"{item['id']}\t{short}")
 PY
   lpaste --json get "$paste_id" > "$out_dir/${safe_name}--${paste_id}.json"
 done
 ```
 
-To export plain content instead of full JSON payloads, replace `lpaste --json get ...` with `lpaste get ...` and change the output extension.
+For plain text files, use the [exact UTF-8 extraction command](#search-and-retrieve-pastes) in the loop and change the extension to `.txt`.

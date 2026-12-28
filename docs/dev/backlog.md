@@ -30,13 +30,10 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 - [ ] Decide whether legacy process-list diagnostics in `Database::new` should be retained alongside owner-lock probing or retired.
 - [ ] Enforce key/value identity checks for authoritative paste rows (table key must match decoded `Paste.id`) and define repair behavior for mismatches.
 - [ ] Review the remaining redb row format fallbacks against the [storage compatibility policy](../storage.md#compatibility-policy) before a stable release.
-- [ ] Narrow `PasteDb` mutation API so folder assignment changes cannot bypass folder-count transaction paths.
 - [ ] Track folder-count decrement failures with a persistent repair marker and run opportunistic `reconcile_folder_invariants` recovery in long-lived processes.
 - [ ] Add an explicit runtime reconcile entrypoint/scheduler for metadata indexes so degraded states are repaired without restart.
 - [ ] Add low-cost semantic drift detection for `pastes_meta` rows (without full content deserialization in list/search hot paths), e.g. metadata hash/version marker validation at write/reconcile time.
-- [ ] Migrate remaining test-only delete-undo bundle/capped coverage to the persisted staged-token restore APIs, then remove the `#[cfg(test)]` bundle helpers if they no longer protect distinct invariants.
 - [ ] Add schema-repair backup retention/rotation so repeated upgrades cannot accumulate unbounded snapshots in the DB directory.
-- [ ] Revisit `TransactionOps` create/delete/move wrapper consolidation with a lock-safe transaction template only if we can preserve operation-specific invariants and error semantics without reducing readability.
 - [ ] Replace real `sleep(1100ms)` version-history/retention test waits with an injectable clock or deterministic snapshot timestamp hook across core and server tests.
 
 ## Language detection
@@ -57,7 +54,7 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 ## Test and code audit follow-ups
 
 - [ ] Review the navigation and discovery test pairs flagged by [`check-ast-dupes --include-tests`](devlog.md#check-ast-dupes). Share frame setup only where the cursor, event order and IME assertions in `keyboard_navigation_audit.rs` and `discovery_input_order.rs` stay explicit.
-- [ ] Consolidate shared test setup only where the assertions stay clear. The AST audit pairs body and metadata matches in `app/tests/editor_find.rs`, cache updates in `app/tests/highlight_behaviors.rs`, and tabbed notes and sentence-case lists in `detection/classification_tests.rs`.
+- [ ] Review remaining AST matches such as the tabbed-note and sentence-case cases in [classification tests](../../crates/localpaste_core/src/detection/classification_tests.rs). Keep different expected behavior visible in each case.
 - [ ] Evaluate a shared test bootstrap utility for temporary DB + backend event receive flows across GUI/server/core tests while keeping unit-vs-integration boundaries explicit (avoid forcing production API exposure only for tests).
 
 ## Audit exceptions

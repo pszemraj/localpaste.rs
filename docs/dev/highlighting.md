@@ -8,7 +8,7 @@
 | [`highlight/worker.rs`](../../crates/localpaste_gui/src/app/highlight/worker.rs) | the background worker and its incremental passes |
 | [`highlight/reuse.rs`](../../crates/localpaste_gui/src/app/highlight/reuse.rs) | line hashing and cache alignment shared by the worker and its tests |
 | [`virtual_ops_apply.rs`](../../crates/localpaste_gui/src/app/virtual_ops_apply.rs) | edit hint capture |
-| [`ui/editor_panel.rs`](../../crates/localpaste_gui/src/app/ui/editor_panel.rs) | per-frame request dispatch and render selection |
+| [`ui/editor_panel.rs`](../../crates/localpaste_gui/src/app/ui/editor_panel.rs) | requests and selection of the displayed render |
 | [`highlight/markdown.rs`](../../crates/localpaste_gui/src/app/highlight/markdown.rs) | Markdown grammar loading and theme mappings |
 | [`app/mod.rs`](../../crates/localpaste_gui/src/app/mod.rs) | the `HIGHLIGHT_*` policy constants referenced below |
 
@@ -18,7 +18,7 @@ At or above the [plain-rendering threshold](../language-detection.md#virtual-edi
 
 The debounce window depends on buffer size and edit size. A small edit, at most `HIGHLIGHT_TINY_EDIT_MAX_CHARS` inserted plus deleted characters across at most two lines, in a buffer below `HIGHLIGHT_DEBOUNCE_LARGE_BYTES` uses the short `HIGHLIGHT_DEBOUNCE_TINY` window. Every other edit uses `HIGHLIGHT_DEBOUNCE_MEDIUM`, or `HIGHLIGHT_DEBOUNCE_LARGE` once the buffer reaches the large size, which avoids snapshotting a large buffer on every keystroke.
 
-A request carries a cheap clone of the editor's rope and the identity the UI needs to judge the reply: paste id, buffer epoch, revision, byte length, language hint, and theme key. It also names the newest render the UI already holds for the same paste, language, and theme, which is the base a patch may be applied to, and an optional edit hint. The buffer epoch identifies one lifetime of the editor buffer. Revision numbers restart when a paste is reloaded, so the same paste can legitimately show the same revision and length twice, and only the epoch distinguishes the replies.
+A request holds a cheap clone of the editor rope, the paste ID, buffer epoch, revision, byte length, language hint, and theme key. It can include an edit hint and the revision and length of the newest render for that paste, language, and theme. Those values identify the base for a patch. The buffer epoch identifies one lifetime of the editor buffer. Revision numbers restart when a paste is reloaded, so the same paste can legitimately show the same revision and length twice, and only the epoch distinguishes the replies.
 
 ## Edit hints
 
@@ -38,7 +38,7 @@ Cached lines are reused in one of two ways. The single-edit fast path applies wh
 
 Every other request takes the general path. Cached lines are aligned to the new text by matching the common prefix and suffix of line hashes, and each reused line keeps its original index. A line is reused only when its hash matches and the parser state entering it equals the state its original predecessor left. Without that check, deleting a line could splice on a suffix carrying the state of the deleted line, such as the state inside a removed Markdown code fence.
 
-The worker replies with a patch when the request's base matches the cache, the line count is unchanged, and the changed range is smaller than the whole buffer. Otherwise it sends a full render that carries a best-effort changed range for the UI to use. The invariant behind both paths is that an incremental result must equal a cold parse of the same text, which the worker tests assert across CR, CRLF, and the Unicode separators.
+The worker replies with a patch when the request's base matches the cache, the line count is unchanged, and the changed range is smaller than the whole buffer. Otherwise it sends a full render with a changed range when it can determine one. The invariant behind both paths is that an incremental result must equal a cold parse of the same text, which the worker tests assert across CR, CRLF, and the Unicode separators.
 
 ## Staging and applying
 
@@ -48,11 +48,11 @@ A full render is staged unless it is no newer than the current or staged render 
 
 A staged render is applied only while it still matches the active text by paste id, revision, and byte length, and is discarded otherwise. It is applied immediately when no render is displayed, and otherwise once the editor has been idle for `HIGHLIGHT_APPLY_IDLE`. This keeps colors stable while typing.
 
-Between applies, the editor draws the render that matches the buffer exactly if it has one, and otherwise the latest render for the same paste, language, and theme even when it is slightly stale. The editor uses plain text if it has no suitable render. Applying a render evicts cached text layouts only for the lines it changed, taken from the merged patch ranges or from the render's changed range when its base lines up with the displayed render, and evicts everything when the context or line count differs or the base is unknown.
+Between applies, the editor keeps drawing the applied render for the same paste, language, and theme, even if the text has changed. It uses plain text when no matching applied render exists. Applying a render evicts cached text layouts only for the lines it changed, taken from the merged patch ranges or from the render's changed range when its base lines up with the displayed render, and evicts everything when the context or line count differs or the base is unknown.
 
 ## Waking the UI
 
-The worker holds a clone of the window's `egui::Context`, attached at startup, and calls `request_repaint` after queueing each reply. A request in flight therefore needs no polling timer. A worker without an attached context, as in headless tests, wakes nothing.
+Startup gives the worker an `egui::Context` clone. After a successful reply send, the worker requests a repaint. This delivers replies without polling. Headless workers can run without a context.
 
 `highlight_repaint_after` schedules the earlier of two wakeups. Debounce wakes at the end of the edit window, and its deadline clears when the request is sent, unblocked, or due. A held render wakes once the idle wait measured from the last input ends.
 
@@ -70,7 +70,7 @@ At load time the module also appends scope mappings to every bundled theme so th
 
 ## Tracing and validation
 
-[`LOCALPASTE_HIGHLIGHT_TRACE=1`](../config_reference.env) logs request, queue, drop, and apply events from the UI and a timing line for each worker pass, under the `localpaste_gui::highlight` target.
+Set [`LOCALPASTE_HIGHLIGHT_TRACE=1`](../config_reference.env) and enable info logging for `localpaste_gui::highlight` to see request, queue, drop, and apply events and timing for each worker pass.
 
 Run the GUI highlight tests for debounce, staging, repaint, grammar resolution, and parity between incremental and cold parsing.
 

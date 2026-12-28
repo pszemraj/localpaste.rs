@@ -37,26 +37,21 @@ Pass a tag, branch, or commit as the optional argument to build that ref. The sc
 
 Use the Git, Rust, and native tools from the [Quick Start](../README.md#quick-start). Built-in macOS tools assemble and sign the app ad hoc without an Apple account.
 
-## macOS gatekeeper
+## macOS Gatekeeper
 
-> [!TIP]
-> macOS packages are unsigned and unnotarized by default.
->
-> If macOS blocks the installed app, try opening it once, then choose [**Open Anyway**](https://support.apple.com/en-us/102445) in **System Settings > Privacy & Security**.
->
-> You can also remove the quarantine attribute from the installed app, then open the app again.
->
-> ```sh
-> xattr -dr com.apple.quarantine "/Applications/LocalPaste.app"
-> ```
->
-> If macOS blocks the DMG itself, remove its quarantine attribute, then reopen it. Replace `<tag>` with the release tag.
->
-> ```sh
-> xattr -d com.apple.quarantine "$HOME/Downloads/localpaste-<tag>-macos-aarch64.dmg"
-> ```
->
-> Adjust the paths if you downloaded or installed elsewhere.
+Releases without Apple signing credentials are unsigned and unnotarized. If macOS blocks the installed app, try opening it once, then choose [**Open Anyway**](https://support.apple.com/en-us/102445) in **System Settings > Privacy & Security**.
+
+For a trusted download, you can also remove the quarantine attribute and reopen the app.
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/LocalPaste.app"
+```
+
+If macOS blocks the DMG itself, remove its quarantine attribute and reopen it. Substitute the release tag and adjust the paths to match your download or installation.
+
+```sh
+xattr -d com.apple.quarantine "$HOME/Downloads/localpaste-<tag>-macos-aarch64.dmg"
+```
 
 ## Verify a download
 

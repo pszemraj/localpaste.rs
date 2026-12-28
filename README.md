@@ -6,7 +6,7 @@ LocalPaste stores technical text locally for editing, search, diff, and version 
 
 Save snippets, logs, stack traces, config fragments, prompts, queries, links or notes. The GUI [detects the language](docs/language-detection.md) and highlights supported formats. Search titles, metadata or body text, then narrow the list by language or a smart filter such as Today, Code or Logs.
 
-Open the [command palette](docs/dev/gui-notes.md#keyboard-and-navigation-contract) with `Ctrl/Cmd+K` or the paste picker with `Ctrl/Cmd+Shift+K`. Use Diff to compare pastes and History to [recover a version](docs/cli-gui-workflows.md#compare-and-recover-versions). Only GUI deletions offer [Undo](docs/storage.md#delete-undo-staging). CLI and API deletes are permanent.
+Open the command palette with `Ctrl/Cmd+K` or the paste picker with `Ctrl/Cmd+Shift+K`. Use Diff to compare pastes and History to [recover a version](docs/cli-gui-workflows.md#compare-and-recover-versions). GUI deletions can offer [Undo](docs/storage.md#delete-undo-staging). CLI and API deletes are permanent.
 
 The desktop app exposes a [localhost API](docs/security.md) for terminal capture and scripts. Other local processes can read and change pastes without signing in. Use `lpaste` with an open GUI or run the standalone server when working without the desktop app.
 
@@ -26,7 +26,7 @@ cargo --version
 cargo run
 ```
 
-Copy text, switch to LocalPaste and press `Ctrl/Cmd+V`. Unless the editor or another text field has focus, the clipboard becomes a new paste in the sidebar. `Ctrl/Cmd+Shift+V` adds the clipboard to the open paste. `Ctrl/Cmd+N` starts an empty paste. Press `F1` for keyboard shortcuts.
+Copy text, switch to LocalPaste and press `Ctrl/Cmd+V` with no text field focused. A new paste should appear in the sidebar. In the editor, both `Ctrl/Cmd+V` and `Ctrl/Cmd+Shift+V` insert at the caret. To append on a new line, click outside the editor and press `Ctrl/Cmd+Shift+V`. Use `Ctrl/Cmd+N` to start an empty paste or `F1` for [shortcuts](docs/dev/gui-notes.md#keyboard-and-navigation-contract).
 
 For a double-clickable macOS app that you can keep in the Dock, see [Build a local Mac app](docs/release-gui.md#build-a-local-mac-app).
 

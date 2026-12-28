@@ -4,7 +4,7 @@ LocalPaste keeps pastes, folders, and version history in one redb database under
 
 ## Choosing a database
 
-Set `DB_PATH` to select a directory and disable automatic migration. Leave it unset to use the platform default.
+Set [`DB_PATH`](config_reference.env) to a nonblank directory path to disable automatic migration. Leave it unset to use the platform default.
 
 | Platform | Database directory |
 | --- | --- |
@@ -27,7 +27,7 @@ On Linux and macOS, the GUI or standalone server migrates a lone redb store from
 
 ## Tables and projections
 
-The `pastes` and `folders` tables hold the complete rows. The `folders_deleting` table holds in-progress markers for folder-tree operations.
+The `pastes` and `folders` tables hold the complete rows. A marker in `folders_deleting` blocks assignment to that folder until [startup repair](#startup-repair) clears it. [Folder tree deletion](dev/locking-model.md#write-order) commits in one transaction without creating markers.
 
 - `pastes_meta` projects paste rows for listing, searching and filtering, including `kind`, a compact `handle`, and top `terms`.
 - `pastes_meta_state` holds the projection schema marker used by [startup repair](#startup-repair).

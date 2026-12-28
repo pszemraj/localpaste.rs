@@ -17,12 +17,11 @@ cargo build --workspace --release
 ./target/release/lpaste --help
 
 DB_PATH=$(mktemp -d) || exit 1
-export DB_PATH
-export BIND=127.0.0.1:0
-cargo run -p localpaste_gui --bin localpaste-gui
+export DB_PATH BIND=127.0.0.1:0
+./target/release/localpaste-gui
 
-# Alternatively, run the headless server.
-# cargo run -p localpaste_server --bin localpaste --release
+# Alternatively, run the headless server with the same disposable settings.
+# ./target/release/localpaste
 ```
 
 In a second terminal, [connect the CLI](../cli-gui-workflows.md#connect-to-the-running-gui) with the GUI's `DB_PATH` or set `LP_SERVER` to the URL printed by the server.
@@ -52,8 +51,8 @@ cargo run -p localpaste_tools --bin check-ast-dupes -- --root crates
 # For broad refactors or test-suite consolidation, include tests in the audit.
 cargo run -p localpaste_tools --bin check-ast-dupes -- --root crates --include-tests
 
-# 6) targeted tests for touched areas
-# cargo test -p <crate> --all-features   (localpaste_core runs its Magika tests only with the magika feature, which is off by default)
+# 6) tests for the affected crates, for example
+cargo test -p localpaste_core --all-features
 
 # 7) full build
 cargo build --workspace --all-targets --all-features
@@ -61,6 +60,8 @@ cargo build --workspace --all-targets --all-features
 # 8) docs contract check (rustdoc-checker is a separate tool, not part of this workspace)
 rustdoc-checker crates --strict
 ```
+
+Core's Magika tests require the optional `magika` feature. See [detection build options](../language-detection.md#feature-topology).
 
 After these checks, run the [server/CLI smoke test](#server-and-cli-smoke-test) and the [GUI checklist](gui-notes.md#manual-gui-checklist) as applicable, then commit the validated change. Resolve warnings or record a reason in the [backlog](backlog.md) or [LOC exceptions](loc-exceptions.toml).
 
@@ -76,7 +77,7 @@ python -m unittest discover -s .github/scripts -p 'test_*.py'
 python .github/scripts/validate_workflow.py .github/workflows
 ```
 
-The workflow validator needs PyYAML, `yamllint` on `PATH`, and a working Bash for shell syntax checks.
+Use Python 3.11, PyYAML and `yamllint` to match the workflow's lint job. Bash enables shell syntax checks. The validator reports when it skips those checks because Bash is unavailable.
 
 ## Server and CLI smoke test
 
@@ -93,7 +94,7 @@ cargo build -p localpaste_cli --bin lpaste
 (
 set -eu
 DB_PATH=$(mktemp -d "$PWD/target/lpaste-smoke-XXXXXX")
-export DB_PATH BIND=127.0.0.1:0 RUST_LOG=info
+export DB_PATH BIND=127.0.0.1:0 RUST_LOG=info AUTO_BACKUP=false
 cli=./target/debug/lpaste
 
 start_server() {
@@ -142,6 +143,7 @@ $env:DB_PATH = Join-Path (Get-Location) "target/lpaste-smoke-$([guid]::NewGuid()
 New-Item -ItemType Directory -Path $env:DB_PATH | Out-Null
 $env:BIND = "127.0.0.1:0"
 $env:RUST_LOG = "info"
+$env:AUTO_BACKUP = "false"
 
 function Invoke-Paste {
     .\target\debug\lpaste.exe @args

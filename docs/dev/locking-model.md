@@ -14,7 +14,7 @@ The [`PasteLockManager`](../../crates/localpaste_server/src/locks.rs) identifies
 
 The [API paste handlers](../../crates/localpaste_server/src/handlers/paste.rs) take a mutation guard before update, delete, restore or hard reset. Folder-scoped writes take the folder transaction lock before reserving paste IDs.
 
-The [API handler](../../crates/localpaste_server/src/handlers/folder.rs) and [GUI worker](../../crates/localpaste_gui/src/backend/worker/folder.rs) share the [folder deletion operation](../../crates/localpaste_core/src/folder_ops.rs). It computes affected descendant paste IDs under the folder lock and reserves them as a batch. One transaction moves those pastes to Unfiled and deletes the folder tree.
+The [API handler](../../crates/localpaste_server/src/handlers/folder.rs) and [GUI worker](../../crates/localpaste_gui/src/backend/worker/folder.rs) both call `delete_folder_with_paste_locks`. The [folder operation](../../crates/localpaste_core/src/folder_ops.rs) collects paste IDs throughout the subtree under the folder lock. The lock manager reserves the whole batch before deletion. One transaction moves those pastes to Unfiled and deletes the folder tree.
 
 ## GUI ownership
 
