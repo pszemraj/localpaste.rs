@@ -720,6 +720,14 @@ fn resolve_server_discovery_matrix_handles_absent_blank_and_non_localpaste_endpo
         let (discovered, _server) = bind_localpaste_discovery(env);
         assert_eq!(resolve_server(None), discovered);
     });
+    if let Ok(listener) = TcpListener::bind("[::1]:0") {
+        with_discovery_env("ipv6", None, |env| {
+            let discovered = format!("http://{}", listener.local_addr().expect("IPv6 address"));
+            env.write_discovery(&discovered);
+            let _server = LocalpasteProbeServer::new(listener);
+            assert_eq!(resolve_server(None), discovered);
+        });
+    }
     with_discovery_env("blank-explicit", None, |env| {
         let (discovered, _server) = bind_localpaste_discovery(env);
         assert_eq!(resolve_server(Some("   ".to_string())), discovered);

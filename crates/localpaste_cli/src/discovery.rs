@@ -2,7 +2,6 @@
 
 use localpaste_core::{DEFAULT_CLI_SERVER_URL, LOCALPASTE_SERVER_HEADER, LOCALPASTE_SERVER_VALUE};
 use std::io::{Read, Write};
-use std::net::ToSocketAddrs;
 use std::time::Duration;
 
 fn api_url(server: &str, segments: &[&str]) -> Result<reqwest::Url, String> {
@@ -157,7 +156,7 @@ fn discovery_server_is_localpaste(url: &reqwest::Url) -> bool {
     );
 
     let timeout = Duration::from_millis(250);
-    let Ok(addrs) = (host, port).to_socket_addrs() else {
+    let Ok(addrs) = url.socket_addrs(|| None) else {
         return false;
     };
     for addr in addrs {
