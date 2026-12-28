@@ -469,6 +469,7 @@ fn shell_command_sequences_override_leading_setup_comments() {
         "export markets are down 5% this quarter\ncargo check\n",
         "source code is at https://example.com\ncargo check\n",
         "cd albums are on the shelf/desk\ncargo check\n",
+        "for item in a b; do\n  if true; then\n    echo \"$item\"\ndone",
     ] {
         assert!(!looks_like_shell_command_sequence(content), "{content}");
     }

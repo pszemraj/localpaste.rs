@@ -458,7 +458,7 @@ pub(super) fn extract_command_handle(sample: &str) -> Option<String> {
     // Otherwise a later prose sentence marks a note that quotes the command;
     // command lines and shell control lines are not prose, whatever their words.
     let transcript = line.starts_with("$ ") || line.starts_with("% ");
-    let control = shell_control_lines(&rest, script);
+    let control = shell_control_lines(&rest, script, false);
     if !valid
         || (!transcript
             && rest.iter().enumerate().any(|(index, line)| {
@@ -743,9 +743,6 @@ fn command_has_comment_evidence(command: &str, explicit_arguments: bool) -> bool
 /// and at least two such lines are present.
 pub(crate) fn looks_like_shell_command_sequence(content: &str) -> bool {
     let sample = complete_line_prefix_by_bytes(content.trim(), TEXT_SAMPLE_MAX_BYTES);
-    if looks_like_shell_for_loop(sample) {
-        return true;
-    }
     let has_leading_comment = sample.trim_start().starts_with('#');
     let has_leading_prompt = sample.trim_start().starts_with(['$', '%', '>']);
     let lines: Vec<&str> = sample
@@ -754,9 +751,13 @@ pub(crate) fn looks_like_shell_command_sequence(content: &str) -> bool {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .collect();
     let script = script_anchor(lines.iter().copied());
-    let Some(control) = shell_control_lines(&lines, script) else {
+    let whole_for = looks_like_shell_for_loop(&lines);
+    let Some(control) = shell_control_lines(&lines, script, whole_for) else {
         return false;
     };
+    if whole_for {
+        return true;
+    }
     let mut commands = 0usize;
     let mut next_command = false;
     let mut explicit_single_command = false;
@@ -788,11 +789,8 @@ pub(crate) fn looks_like_shell_command_sequence(content: &str) -> bool {
         || (commands == 1 && (has_leading_comment || has_leading_prompt) && explicit_single_command)
 }
 
-fn looks_like_shell_for_loop(sample: &str) -> bool {
-    let mut lines = sample
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'));
+fn looks_like_shell_for_loop(lines: &[&str]) -> bool {
+    let mut lines = lines.iter().copied();
     let Some(first) = lines.next().and_then(|line| line.strip_prefix("for ")) else {
         return false;
     };

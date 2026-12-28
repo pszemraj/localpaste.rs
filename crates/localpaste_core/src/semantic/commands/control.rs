@@ -21,11 +21,16 @@ const CONTROL_KEYWORDS: &[&str] = &[
 /// # Arguments
 /// - `lines`: Trimmed non-comment lines, optionally prompt-prefixed.
 /// - `script`: Whether the lines form a script, so `echo` prints any words.
+/// - `allow_unlisted`: Allow arbitrary command names in a whole `for` loop.
 ///
 /// # Returns
 /// For each line, whether it is control syntax, or `None` when a control line
 /// is malformed or a block is left open.
-pub(super) fn shell_control_lines(lines: &[&str], script: bool) -> Option<Vec<bool>> {
+pub(super) fn shell_control_lines(
+    lines: &[&str],
+    script: bool,
+    allow_unlisted: bool,
+) -> Option<Vec<bool>> {
     // Each open block: its closing keyword and the keyword its header awaits.
     let mut blocks: Vec<(&'static str, Option<&'static str>)> = Vec::new();
     let mut kinds = Vec::with_capacity(lines.len());
@@ -48,7 +53,9 @@ pub(super) fn shell_control_lines(lines: &[&str], script: bool) -> Option<Vec<bo
             continue;
         }
         for statement in statements {
-            if !statement.is_empty() && !control_statement(statement, &mut blocks, script) {
+            if !statement.is_empty()
+                && !control_statement(statement, &mut blocks, script, allow_unlisted)
+            {
                 return None;
             }
         }
@@ -87,12 +94,14 @@ fn control_statement(
     statement: &str,
     blocks: &mut Vec<(&'static str, Option<&'static str>)>,
     script: bool,
+    allow_unlisted: bool,
 ) -> bool {
     let (keyword, rest) = statement
         .split_once(char::is_whitespace)
         .map_or((statement, ""), |(keyword, rest)| (keyword, rest.trim()));
     let condition = !rest.is_empty() && !has_prose_grammar(rest);
-    let command = |text: &str| text.is_empty() || line_is_command(text, true, script);
+    let command =
+        |text: &str| allow_unlisted || text.is_empty() || line_is_command(text, true, script);
     let top = blocks.last().copied();
     match keyword {
         "for" => {
