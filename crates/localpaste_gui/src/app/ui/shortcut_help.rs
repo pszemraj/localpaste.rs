@@ -111,49 +111,48 @@ impl LocalPasteApp {
         if self.keyboard_overlay_open() || self.pending_editor_open.is_none() {
             return;
         }
-        let mut retaining = true;
-        events.retain(|event| {
-            let action = shortcuts::runtime_shortcut_action(event);
-            let transfers_input = discovery_escape(event)
-                || matches!(event, egui::Event::PointerButton { pressed: true, .. })
-                || action.is_some_and(|action| {
-                    !matches!(
-                        action,
-                        RuntimeShortcutAction::PlainPaste
-                            | RuntimeShortcutAction::PasteIntoEditor
-                            | RuntimeShortcutAction::DeleteSelected
-                            | RuntimeShortcutAction::Save
-                    )
-                });
-            if transfers_input {
-                self.pending_editor_open = None;
-                retaining = false;
+        if self.pending_selection_id.is_some()
+            && self
+                .pending_editor_open
+                .as_ref()
+                .is_some_and(|open| matches!(open.target, EditorOpenTarget::AwaitingSaveRetry(_)))
+        {
+            // The current editor needs its keyboard and pointer to repair the failed save.
+            if events.iter().any(discovery_escape) {
+                self.clear_pending_selection_request();
             }
-            // The delete-selected chords also edit text (`Cmd+Backspace` deletes to
-            // line start). The opening editor owns them, so they never delete its paste.
-            let editor_event = matches!(
+            return;
+        }
+        events.retain(|event| {
+            let Some(opening) = self.pending_editor_open.as_mut() else {
+                return true;
+            };
+            let action = shortcuts::runtime_shortcut_action(event);
+            // Delete-selected also edits text (Cmd+Backspace deletes to line start).
+            // Save belongs to the same editor as the edits preceding it.
+            let editor_action = matches!(
                 action,
                 Some(
                     RuntimeShortcutAction::PlainPaste
                         | RuntimeShortcutAction::PasteIntoEditor
                         | RuntimeShortcutAction::DeleteSelected
+                        | RuntimeShortcutAction::Save
                 )
-            ) || (action.is_none()
-                && !commands_from_events(std::slice::from_ref(event), true).is_empty());
-            // Native activation remains current immediately; keep its ordered
-            // tail too so delayed editor input finishes with the same ownership.
-            if retaining && matches!(event, egui::Event::WindowFocused(_)) {
-                if let Some(opening) = &mut self.pending_editor_open {
-                    opening.input_events.push(event.clone());
-                }
+            );
+            if discovery_escape(event)
+                || matches!(event, egui::Event::PointerButton { pressed: true, .. })
+                || (action.is_some() && !editor_action)
+            {
+                self.pending_editor_open = None;
+                return true;
             }
-            if retaining && editor_event {
-                if let Some(opening) = &mut self.pending_editor_open {
-                    opening.input_events.push(event.clone());
-                    return false;
-                }
+            let editor_event = editor_action
+                || !commands_from_events(std::slice::from_ref(event), true).is_empty();
+            // Apply native focus immediately and also preserve its position in the replay.
+            if editor_event || matches!(event, egui::Event::WindowFocused(_)) {
+                opening.input_events.push(event.clone());
             }
-            true
+            !editor_event
         });
     }
 

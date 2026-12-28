@@ -469,6 +469,78 @@ fn canceled_failed_and_superseded_creates_never_redirect_input() {
 }
 
 #[test]
+fn save_follows_retained_input_through_an_outgoing_save_retry() {
+    for retry in [false, true] {
+        let (mut h, _events) = make_app_with_event_tx();
+        let app = &mut h.app;
+        let ctx = egui::Context::default();
+        app.autosave_delay = Duration::from_secs(90);
+        if retry {
+            app.mark_dirty();
+        }
+        app.create_new_paste();
+        let CoreCmd::CreatePaste {
+            request_id,
+            content,
+        } = recv_cmd(&h.cmd_rx)
+        else {
+            unreachable!()
+        };
+        run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("new note".into())]);
+        run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::S)]);
+        assert!(h.cmd_rx.is_empty());
+        let paste = Paste::new(content, "New".into());
+        app.apply_event(CoreEvent::PasteCreated {
+            request_id: Some(request_id),
+            paste: paste.clone(),
+        });
+        if retry {
+            assert!(
+                matches!(recv_cmd(&h.cmd_rx),CoreCmd::UpdatePasteVirtual{id,..} if id=="alpha")
+            );
+            app.apply_event(CoreEvent::Error {
+                source: crate::backend::CoreErrorSource::SaveContent,
+                message: "too big".into(),
+            });
+            app.focus_editor_next = true;
+            run_discovery_frame_once(
+                app,
+                &ctx,
+                vec![
+                    command_key_event(egui::Key::A),
+                    egui::Event::Text("ok".into()),
+                    command_key_event(egui::Key::S),
+                ],
+            );
+            assert_eq!(app.active_snapshot(), "ok");
+            assert!(
+                matches!(recv_cmd(&h.cmd_rx),CoreCmd::UpdatePasteVirtual{id,..} if id=="alpha")
+            );
+            let mut saved = app.selected_paste.clone().unwrap();
+            saved.content = "ok".into();
+            app.apply_event(CoreEvent::PasteSaved { paste: saved });
+        }
+        let CoreCmd::GetPaste {
+            id,
+            selection_epoch,
+        } = recv_cmd(&h.cmd_rx)
+        else {
+            unreachable!()
+        };
+        assert_eq!(id, paste.id);
+        app.apply_event(CoreEvent::PasteLoaded {
+            paste,
+            selection_epoch,
+        });
+        run_discovery_frame_once(app, &ctx, vec![]);
+        assert_eq!(app.active_snapshot(), "new note");
+        assert!(
+            matches!(recv_cmd(&h.cmd_rx),CoreCmd::UpdatePasteVirtual{id:target,..} if target==id)
+        );
+    }
+}
+
+#[test]
 fn earlier_list_or_delete_reply_does_not_cancel_new_editor_input() {
     for delete in [false, true] {
         let (mut h, _events) = make_app_with_event_tx();

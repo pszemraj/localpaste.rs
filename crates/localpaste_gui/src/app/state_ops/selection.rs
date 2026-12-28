@@ -3,7 +3,51 @@
 use super::super::deferred_saves::rollback_deferred_save_dispatches;
 use super::*;
 
+impl PendingEditorOpen {
+    /// Identifies the intended editor.
+    ///
+    /// # Returns
+    /// The paste id once the backend has assigned it.
+    pub(in crate::app) fn id(&self) -> Option<&str> {
+        match &self.target {
+            EditorOpenTarget::Creating(_) => None,
+            EditorOpenTarget::Created(id)
+            | EditorOpenTarget::AwaitingSaveRetry(id)
+            | EditorOpenTarget::Picker { id, .. } => Some(id),
+        }
+    }
+}
+
 impl LocalPasteApp {
+    /// Keep accepted input for a newly created paste through an outgoing save failure.
+    ///
+    /// # Arguments
+    /// - `message`: The failure reported by the backend.
+    pub(super) fn handle_failed_switch_save(&mut self, message: String) {
+        if let Some(opening) = self.pending_editor_open.as_mut() {
+            match &opening.target {
+                EditorOpenTarget::Creating(_) => {
+                    // Creation will initiate its own switch when the row arrives.
+                    self.notify(message);
+                    return;
+                }
+                EditorOpenTarget::Created(id) | EditorOpenTarget::AwaitingSaveRetry(id)
+                    if !opening.input_events.is_empty() =>
+                {
+                    opening.target = EditorOpenTarget::AwaitingSaveRetry(id.clone());
+                    // Wait for another edit or explicit Save before retrying.
+                    self.last_edit_at = None;
+                    self.deferred_close_started_at = None;
+                    self.notify(format!("{message} Save the current paste to resume the new one. Escape cancels the switch."));
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.clear_pending_selection_request();
+        self.notify(message);
+    }
+
     /// Checks whether a new editor is awaiting its id.
     ///
     /// # Returns

@@ -276,6 +276,8 @@ struct PendingEditorPaste {
 enum EditorOpenTarget {
     Creating(u64),
     Created(String),
+    /// Keep new input parked while the user corrects a failed outgoing save.
+    AwaitingSaveRetry(String),
     Picker {
         id: String,
         query: String,
@@ -290,15 +292,6 @@ struct PendingEditorOpen {
     target: EditorOpenTarget,
     input_events: Vec<egui::Event>,
     ready_epoch: Option<u64>,
-}
-
-impl PendingEditorOpen {
-    fn id(&self) -> Option<&str> {
-        match &self.target {
-            EditorOpenTarget::Creating(_) => None,
-            EditorOpenTarget::Created(id) | EditorOpenTarget::Picker { id, .. } => Some(id),
-        }
-    }
 }
 
 /// Selected-picker delete ownership retained through its replacement load.
@@ -555,6 +548,7 @@ impl eframe::App for LocalPasteApp {
             }
         }
         let mut request_paste_as_new = false;
+        let mut save_requested = false;
         let mut paste_into_editor_pressed = false;
         // TextEdit treats Ctrl+K (including Shift) as delete-to-paragraph-end.
         // Consume the shifted chord first: egui's plain pattern accepts extra Shift.
@@ -608,10 +602,7 @@ impl eframe::App for LocalPasteApp {
                         self.create_new_paste();
                     }
                 }
-                RuntimeShortcutAction::Save => {
-                    self.save_now();
-                    self.save_metadata_now();
-                }
+                RuntimeShortcutAction::Save => save_requested = true,
                 RuntimeShortcutAction::DeleteSelected => {
                     delete_selected_shortcut_pressed = true;
                 }
@@ -832,6 +823,11 @@ impl eframe::App for LocalPasteApp {
         // Finish edits received before native deactivation in their current owner.
         self.blur_deactivated_editor(ctx);
 
+        // Save includes earlier edits replayed into this frame.
+        if save_requested {
+            self.save_now();
+            self.save_metadata_now();
+        }
         self.render_toasts(ui);
         self.maybe_dispatch_palette_search();
         self.maybe_dispatch_search();

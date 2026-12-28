@@ -594,11 +594,13 @@ impl LocalPasteApp {
                         self.metadata_dirty = true;
                         self.metadata_save_in_flight = false;
                         self.metadata_save_request = None;
-                        self.clear_pending_selection_request();
                         if message.to_ascii_lowercase().contains("metadata") {
-                            self.notify(message);
+                            self.handle_failed_switch_save(message);
                         } else {
-                            self.notify(format!("Metadata save failed: {}", message));
+                            self.handle_failed_switch_save(format!(
+                                "Metadata save failed: {}",
+                                message
+                            ));
                         }
                     }
                     CoreErrorSource::SaveContent if self.save_in_flight => {
@@ -611,8 +613,7 @@ impl LocalPasteApp {
                         }
                         self.save_in_flight = false;
                         self.save_request_revision = None;
-                        self.clear_pending_selection_request();
-                        self.notify(message);
+                        self.handle_failed_switch_save(message);
                     }
                     _ => self.notify(message),
                 }
