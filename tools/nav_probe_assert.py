@@ -497,8 +497,10 @@ def validate_manifest_selection(
     expected = {scenario_id for scenario_id in known_windows
                 if not ctrl_only or scenario_id.startswith("ctrl_")}
     if only:
-        for scenario_id in sorted(only - known_windows):
-            failures.append(f"manifest.only references unknown Windows scenario {scenario_id!r}")
+        for scenario_id in sorted(only - expected):
+            failures.append(
+                f"manifest.only references unknown Windows scenario for this selection: {scenario_id!r}"
+            )
         expected &= only
     if not expected:
         failures.append("manifest selection matched no Windows spec scenarios")
@@ -592,6 +594,9 @@ def self_test_manifest_selection(spec: dict[str, Any]) -> list[str]:
             ("unexpected scenario", unexpected, False, None, f"unexpected {extra}"),
             ("unexpected scenario in strict proof", unexpected, True, 1, f"unexpected {extra}"),
         ])
+        wrong_filter = synthetic_windows_manifest([ctrl_ids[0]], 1, ctrl_only=True,
+                                                 only=[ctrl_ids[0], extra])
+        cases.append(("non-ctrl id in ctrl-only filter", wrong_filter, False, None, extra))
     for description, manifest, strict, minimum, expected in cases:
         errors = validate_manifest_selection(
             manifest, spec, require_full_windows_ctrl=strict, min_repeat_count=minimum
