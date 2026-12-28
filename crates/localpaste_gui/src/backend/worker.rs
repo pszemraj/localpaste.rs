@@ -4,6 +4,9 @@ mod backup;
 mod folder;
 mod paste;
 mod query;
+mod search_worker;
+
+use search_worker::{SearchConsumer, SearchRequest, SearchWorker};
 
 use crate::backend::{CoreCmd, CoreErrorSource, CoreEvent, DELETE_UNDO_LIMIT};
 use chrono::Utc;
@@ -25,9 +28,45 @@ pub struct BackendHandle {
     pub cmd_tx: Sender<CoreCmd>,
     pub evt_rx: Receiver<CoreEvent>,
     worker_join: Option<thread::JoinHandle<()>>,
+    query_clock: query::QueryClock,
 }
 
 impl BackendHandle {
+    /// Subscribe to generation-tagged query outcomes and obtain the API write counter.
+    ///
+    /// # Returns
+    /// A counter the embedded API can advance after a successful mutation.
+    pub fn query_generation(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        self.query_clock.subscribe()
+    }
+
+    /// Wake a suspended GUI when the backend publishes a list or search reply.
+    pub fn attach_query_repaint_context(&self, context: &eframe::egui::Context) {
+        self.query_clock.attach_repaint_context(context);
+    }
+
+    /// Returns the current generation for validating a received query outcome.
+    ///
+    /// # Returns
+    /// The current query generation counter.
+    pub fn current_query_generation(&self) -> u64 {
+        self.query_clock.current()
+    }
+
+    /// Cancel a search when the sidebar's query was cleared.
+    pub fn cancel_sidebar_search(&self) {
+        if self.worker_join.is_some() {
+            let _ = self.cmd_tx.send(CoreCmd::CancelSidebarSearch);
+        }
+    }
+
+    /// Cancel a search when the picker closed or its query was cleared.
+    pub fn cancel_picker_search(&self) {
+        if self.worker_join.is_some() {
+            let _ = self.cmd_tx.send(CoreCmd::CancelPickerSearch);
+        }
+    }
+
     /// Ask the backend worker to stop after draining queued commands.
     ///
     /// # Arguments
@@ -124,6 +163,7 @@ impl BackendHandle {
             cmd_tx,
             evt_rx,
             worker_join: None,
+            query_clock: query::QueryClock::default(),
         }
     }
 }
@@ -135,7 +175,6 @@ struct WorkerState {
     locks: Arc<PasteLockManager>,
     lock_owner_id: LockOwnerId,
     perf_log_enabled: bool,
-    search_case_sensitive: bool,
     query_cache: query::QueryCache,
     delete_undo_seq: u64,
     deleted_paste_order: VecDeque<String>,
@@ -259,7 +298,7 @@ fn send_error(evt_tx: &Sender<CoreEvent>, source: CoreErrorSource, message: Stri
     let _ = evt_tx.send(CoreEvent::Error { source, message });
 }
 
-fn dispatch_command(state: &mut WorkerState, cmd: CoreCmd) -> bool {
+fn dispatch_command(state: &mut WorkerState, search: &SearchWorker, cmd: CoreCmd) -> bool {
     match cmd {
         CoreCmd::ListPastes { folder_id } => {
             query::handle_list_pastes(state, folder_id);
@@ -273,9 +312,8 @@ fn dispatch_command(state: &mut WorkerState, cmd: CoreCmd) -> bool {
             folder_id,
             language,
         } => {
-            query::handle_search(
-                state,
-                query::SearchRoute::Standard {
+            search.submit(SearchRequest {
+                route: query::SearchRoute::Standard {
                     collection,
                     folder_id,
                     language,
@@ -283,7 +321,7 @@ fn dispatch_command(state: &mut WorkerState, cmd: CoreCmd) -> bool {
                 query,
                 limit,
                 scope,
-            );
+            });
             true
         }
         CoreCmd::SearchPalette {
@@ -291,7 +329,20 @@ fn dispatch_command(state: &mut WorkerState, cmd: CoreCmd) -> bool {
             limit,
             scope,
         } => {
-            query::handle_search(state, query::SearchRoute::Palette, query, limit, scope);
+            search.submit(SearchRequest {
+                route: query::SearchRoute::Palette,
+                query,
+                limit,
+                scope,
+            });
+            true
+        }
+        CoreCmd::CancelSidebarSearch => {
+            search.cancel(SearchConsumer::Sidebar);
+            true
+        }
+        CoreCmd::CancelPickerSearch => {
+            search.cancel(SearchConsumer::Picker);
             true
         }
         CoreCmd::GetPaste {
@@ -507,9 +558,38 @@ pub fn spawn_backend_with_locks_and_owner(
     locks: Arc<PasteLockManager>,
     lock_owner_id: LockOwnerId,
 ) -> BackendHandle {
-    let (cmd_tx, cmd_rx) = unbounded();
+    let query_clock = query::QueryClock::default();
     let (evt_tx, evt_rx) = unbounded();
+    let search = SearchWorker::from_db(
+        db.share().expect("share database for search"),
+        evt_tx.clone(),
+        query_clock.clone(),
+        env_flag_enabled("LOCALPASTE_BACKEND_PERF_LOG"),
+        env_flag_enabled("LOCALPASTE_SEARCH_CASE_SENSITIVE"),
+    );
+    spawn_interactive_backend(
+        db,
+        max_paste_size,
+        locks,
+        lock_owner_id,
+        search,
+        query_clock,
+        (evt_tx, evt_rx),
+    )
+}
 
+fn spawn_interactive_backend(
+    db: Database,
+    max_paste_size: usize,
+    locks: Arc<PasteLockManager>,
+    lock_owner_id: LockOwnerId,
+    search: SearchWorker,
+    query_clock: query::QueryClock,
+    events: (Sender<CoreEvent>, Receiver<CoreEvent>),
+) -> BackendHandle {
+    let (evt_tx, evt_rx) = events;
+    let (cmd_tx, cmd_rx) = unbounded();
+    let worker_clock = query_clock.clone();
     let worker_join = thread::Builder::new()
         .name("localpaste-gui-backend".to_string())
         .spawn(move || {
@@ -521,8 +601,7 @@ pub fn spawn_backend_with_locks_and_owner(
                 locks,
                 lock_owner_id,
                 perf_log_enabled: env_flag_enabled("LOCALPASTE_BACKEND_PERF_LOG"),
-                search_case_sensitive: env_flag_enabled("LOCALPASTE_SEARCH_CASE_SENSITIVE"),
-                query_cache: query::QueryCache::default(),
+                query_cache: query::QueryCache::new(worker_clock),
                 delete_undo_seq: 0,
                 deleted_paste_order: VecDeque::new(),
                 deleted_paste_undo: HashMap::new(),
@@ -531,7 +610,7 @@ pub fn spawn_backend_with_locks_and_owner(
             loop {
                 match recv_command_or_prune_deleted_paste_undo(&cmd_rx, &mut state) {
                     Ok(Some(cmd)) => {
-                        if !dispatch_command(&mut state, cmd) {
+                        if !dispatch_command(&mut state, &search, cmd) {
                             break;
                         }
                     }
@@ -547,330 +626,9 @@ pub fn spawn_backend_with_locks_and_owner(
         cmd_tx,
         evt_rx,
         worker_join: Some(worker_join),
+        query_clock,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use localpaste_core::models::paste::Paste;
-    use tempfile::TempDir;
-
-    struct TestWorkerState {
-        _dir: TempDir,
-        state: WorkerState,
-        evt_rx: Receiver<CoreEvent>,
-    }
-
-    fn make_state() -> TestWorkerState {
-        let dir = TempDir::new().expect("temp dir");
-        let db_path = dir.path().join("db");
-        let db = Database::new(db_path.to_str().expect("db path")).expect("db");
-        let (evt_tx, evt_rx) = unbounded();
-        TestWorkerState {
-            _dir: dir,
-            state: WorkerState {
-                db,
-                evt_tx,
-                max_paste_size: 10 * 1024 * 1024,
-                locks: Arc::new(PasteLockManager::default()),
-                lock_owner_id: LockOwnerId::new("test-worker".to_string()),
-                perf_log_enabled: false,
-                search_case_sensitive: false,
-                query_cache: query::QueryCache::default(),
-                delete_undo_seq: 0,
-                deleted_paste_order: VecDeque::new(),
-                deleted_paste_undo: HashMap::new(),
-                persistent_delete_undo_startup_discarded: true,
-            },
-            evt_rx,
-        }
-    }
-
-    fn stage_persisted_deleted_paste(
-        worker: &mut TestWorkerState,
-        id: &str,
-        expires_at_ms: i64,
-    ) -> String {
-        let mut paste = Paste::new("content".to_string(), "deleted".to_string());
-        paste.id = id.to_string();
-        worker
-            .state
-            .db
-            .pastes
-            .create(&paste)
-            .expect("seed deleted paste");
-        let token = worker.state.next_deleted_paste_undo_token();
-        {
-            let guard = TransactionOps::acquire_folder_txn_guard(&worker.state.db).expect("guard");
-            let deleted = TransactionOps::delete_paste_with_folder_staged_undo_locked(
-                &worker.state.db,
-                &guard,
-                id,
-                token.as_str(),
-                expires_at_ms,
-            )
-            .expect("stage deleted paste");
-            assert!(deleted, "paste should exist");
-        }
-        token
-    }
-
-    fn stage_deleted_paste(worker: &mut TestWorkerState, id: &str) -> String {
-        let expires_at = Instant::now() + DELETE_UNDO_TTL;
-        let expires_at_ms = Utc::now().timestamp_millis() + DELETE_UNDO_TTL.as_millis() as i64;
-        let token = stage_persisted_deleted_paste(worker, id, expires_at_ms);
-        worker
-            .state
-            .register_deleted_paste_undo(token.clone(), expires_at);
-        token
-    }
-
-    #[test]
-    fn deleted_paste_undo_token_is_consumed_after_success() {
-        let mut worker = make_state();
-        let token = stage_deleted_paste(&mut worker, "alpha");
-
-        assert!(worker.state.pending_deleted_paste_token(&token));
-        worker.state.discard_deleted_paste_undo(&token);
-        assert!(
-            !worker.state.pending_deleted_paste_token(&token),
-            "a consumed undo token must not restore the same tombstone twice"
-        );
-    }
-
-    #[test]
-    fn duplicate_deleted_paste_restore_reports_nonretryable_expiration() {
-        let mut worker = make_state();
-        let token = stage_deleted_paste(&mut worker, "alpha");
-
-        paste::handle_restore_deleted_paste(&mut worker.state, token.clone());
-        assert!(matches!(
-            worker
-                .evt_rx
-                .recv_timeout(Duration::from_millis(200))
-                .expect("restore event"),
-            CoreEvent::PasteRestored { .. }
-        ));
-
-        paste::handle_restore_deleted_paste(&mut worker.state, token.clone());
-        match worker
-            .evt_rx
-            .recv_timeout(Duration::from_millis(200))
-            .expect("duplicate restore event")
-        {
-            CoreEvent::PasteRestoreFailed {
-                undo_token,
-                retryable,
-                ..
-            } => {
-                assert_eq!(undo_token, token);
-                assert!(!retryable);
-            }
-            other => panic!("expected duplicate restore failure, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn deleted_paste_undo_rejects_expired_token() {
-        let mut worker = make_state();
-        let token = stage_deleted_paste(&mut worker, "alpha");
-        worker
-            .state
-            .deleted_paste_undo
-            .get_mut(token.as_str())
-            .expect("registered undo")
-            .expires_at = Instant::now() - Duration::from_secs(1);
-
-        assert!(
-            !worker.state.pending_deleted_paste_token(&token),
-            "expired undo token should be pruned before restore"
-        );
-        assert!(!worker.state.deleted_paste_undo.contains_key(&token));
-        assert!(!worker.state.deleted_paste_order.contains(&token));
-        assert!(
-            TransactionOps::restore_deleted_paste_by_token(&worker.state.db, &token)
-                .expect("restore lookup")
-                .is_none(),
-            "expired memory token should discard the staged tombstone"
-        );
-    }
-
-    #[test]
-    fn delete_undo_overflow_discards_oldest_persisted_token() {
-        let mut worker = make_state();
-        let mut tokens = Vec::new();
-        for idx in 0..=DELETE_UNDO_LIMIT {
-            tokens.push(stage_deleted_paste(
-                &mut worker,
-                format!("paste-{idx}").as_str(),
-            ));
-        }
-
-        let oldest = tokens.first().expect("oldest token");
-        let newest = tokens.last().expect("newest token");
-        assert!(!worker.state.deleted_paste_undo.contains_key(oldest));
-        assert!(!worker.state.deleted_paste_order.contains(oldest));
-        assert_eq!(worker.state.deleted_paste_order.len(), DELETE_UNDO_LIMIT);
-        assert!(
-            TransactionOps::restore_deleted_paste_by_token(&worker.state.db, oldest)
-                .expect("oldest restore lookup")
-                .is_none(),
-            "overflow pruning should discard the oldest persisted tombstone"
-        );
-        match worker
-            .evt_rx
-            .recv_timeout(Duration::from_millis(200))
-            .expect("overflow eviction event")
-        {
-            CoreEvent::PasteUndoEvicted { undo_token } => assert_eq!(undo_token, *oldest),
-            other => panic!("expected PasteUndoEvicted event, got {:?}", other),
-        }
-
-        assert!(worker.state.deleted_paste_undo.contains_key(newest));
-        assert!(worker.state.deleted_paste_order.contains(newest));
-        assert!(
-            TransactionOps::restore_deleted_paste_by_token(&worker.state.db, newest)
-                .expect("newest restore lookup")
-                .is_some(),
-            "overflow pruning must preserve live newest undo tombstones"
-        );
-    }
-
-    #[test]
-    fn expired_restore_emits_nonretryable_restore_failure() {
-        let mut worker = make_state();
-        let token = stage_deleted_paste(&mut worker, "alpha");
-        worker
-            .state
-            .deleted_paste_undo
-            .get_mut(token.as_str())
-            .expect("registered undo")
-            .expires_at = Instant::now() - Duration::from_secs(1);
-
-        paste::handle_restore_deleted_paste(&mut worker.state, token.clone());
-
-        match worker
-            .evt_rx
-            .recv_timeout(Duration::from_millis(200))
-            .expect("restore failure event")
-        {
-            CoreEvent::PasteRestoreFailed {
-                undo_token,
-                message,
-                retryable,
-            } => {
-                assert_eq!(undo_token, token);
-                assert_eq!(message, "Undo delete expired.");
-                assert!(!retryable);
-            }
-            other => panic!("expected restore failure event, got {:?}", other),
-        }
-        assert!(!worker.state.deleted_paste_undo.contains_key(&token));
-    }
-
-    #[test]
-    fn deleted_paste_undo_is_pruned_after_idle_timeout() {
-        let mut worker = make_state();
-        let token = stage_deleted_paste(&mut worker, "alpha");
-        worker
-            .state
-            .deleted_paste_undo
-            .get_mut(token.as_str())
-            .expect("registered undo")
-            .expires_at = Instant::now() + Duration::from_millis(10);
-
-        let (_cmd_tx, cmd_rx) = unbounded();
-        let result = recv_command_or_prune_deleted_paste_undo(&cmd_rx, &mut worker.state)
-            .expect("idle timeout should prune instead of disconnecting");
-
-        assert!(
-            result.is_none(),
-            "idle timeout should not synthesize a backend command"
-        );
-        assert!(!worker.state.deleted_paste_undo.contains_key(&token));
-        assert!(!worker.state.deleted_paste_order.contains(&token));
-        assert!(
-            TransactionOps::restore_deleted_paste_by_token(&worker.state.db, &token)
-                .expect("restore lookup")
-                .is_none(),
-            "idle pruning should discard the staged tombstone"
-        );
-    }
-
-    #[test]
-    fn persistent_delete_undo_is_discarded_before_blocking_on_startup() {
-        let mut worker = make_state();
-        worker.state.persistent_delete_undo_startup_discarded = false;
-        let expired_token =
-            stage_persisted_deleted_paste(&mut worker, "alpha", Utc::now().timestamp_millis() - 1);
-        let live_token = stage_persisted_deleted_paste(
-            &mut worker,
-            "beta",
-            Utc::now().timestamp_millis() + DELETE_UNDO_TTL.as_millis() as i64,
-        );
-        let (cmd_tx, cmd_rx) = unbounded();
-        drop(cmd_tx);
-
-        match recv_command_or_prune_deleted_paste_undo(&cmd_rx, &mut worker.state) {
-            Err(RecvTimeoutError::Disconnected) => {}
-            other => panic!("expected disconnected command channel, got {:?}", other),
-        }
-
-        assert!(worker.state.deleted_paste_undo.is_empty());
-        assert!(worker.state.deleted_paste_order.is_empty());
-        assert!(
-            TransactionOps::restore_deleted_paste_by_token(&worker.state.db, &expired_token)
-                .expect("expired restore lookup")
-                .is_none(),
-            "startup discard should remove expired persisted tombstones without an in-memory token"
-        );
-        assert!(
-            TransactionOps::restore_deleted_paste_by_token(&worker.state.db, &live_token)
-                .expect("live restore lookup")
-                .is_none(),
-            "startup discard should remove live persisted tombstones that cannot be rehydrated"
-        );
-    }
-
-    #[test]
-    fn failed_restore_keeps_deleted_paste_undo_retryable() {
-        let mut worker = make_state();
-        let token = stage_deleted_paste(&mut worker, "alpha");
-        let mut existing = Paste::new("live content".to_string(), "live".to_string());
-        existing.id = "alpha".to_string();
-        worker
-            .state
-            .db
-            .pastes
-            .create(&existing)
-            .expect("seed conflicting paste");
-
-        paste::handle_restore_deleted_paste(&mut worker.state, token.clone());
-
-        match worker
-            .evt_rx
-            .recv_timeout(Duration::from_millis(200))
-            .expect("restore error event")
-        {
-            CoreEvent::PasteRestoreFailed {
-                undo_token,
-                message,
-                retryable,
-            } => {
-                assert_eq!(undo_token, token);
-                assert!(retryable);
-                assert!(
-                    message.contains("already exists"),
-                    "expected collision error, got: {}",
-                    message
-                );
-            }
-            other => panic!("expected restore error event, got {:?}", other),
-        }
-        assert!(
-            worker.state.pending_deleted_paste_token(&token),
-            "failed restore must preserve the undo token for retry"
-        );
-    }
-}
+mod tests;

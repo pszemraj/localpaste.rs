@@ -8,10 +8,14 @@ impl LocalPasteApp {
         if self.search_query == query {
             return;
         }
-        self.search_query = query;
-        if self.search_error.take().is_some() {
+        // A canceled request has no reply to clear this key. Editing back to
+        // the same text during debounce must dispatch a replacement.
+        if !self.search_last_sent.is_empty() {
+            self.backend.cancel_sidebar_search();
             self.search_last_sent.clear();
         }
+        self.search_query = query;
+        self.search_error = None;
         self.picker_selection_pin = None;
         self.search_last_input_at = Some(Instant::now());
     }
@@ -28,6 +32,9 @@ impl LocalPasteApp {
 
     /// Clears stale picker results and selection while callers choose dispatch timing.
     pub(in crate::app) fn reset_paste_picker_results(&mut self) {
+        if self.palette_search_pending {
+            self.backend.cancel_picker_search();
+        }
         self.reset_paste_picker_selection();
         self.palette_search_last_sent.clear();
         self.palette_search_results.clear();

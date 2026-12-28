@@ -62,6 +62,7 @@ impl LocalPasteApp {
     /// - `ctx`: Context used only for clipboard observation and repaint scheduling.
     pub(super) fn poll_background_work(&mut self, ctx: &egui::Context) {
         self.reconcile_native_clipboard(ctx);
+        self.poll_api_refresh();
         let now = Instant::now();
         if self
             .status
@@ -261,6 +262,15 @@ impl LocalPasteApp {
         }
         self.on_version_event(&event);
         match event {
+            CoreEvent::QueryAt { generation, event } => {
+                let current = self.backend.current_query_generation();
+                if generation == current {
+                    self.apply_event(*event);
+                } else if self.refreshed_query_generation != Some(current) {
+                    // A local save can also supersede a reply already queued for the UI.
+                    self.api_refresh.notify();
+                }
+            }
             CoreEvent::DatabaseBackupFinished { result } => self.finish_database_backup(result),
             CoreEvent::PasteList { items } => {
                 self.query_perf.list_results_applied =
@@ -271,8 +281,11 @@ impl LocalPasteApp {
                 }
                 self.all_pastes = items;
                 if self.search_query.trim().is_empty() {
+                    let retain_draft = self.keep_sidebar_draft_after_refresh();
                     self.recompute_visible_pastes();
-                    self.ensure_selection_after_list_update();
+                    if !retain_draft {
+                        self.ensure_selection_after_list_update();
+                    }
                 } else {
                     // External API/CLI writes arrive via list refresh, not local save events.
                     // Results also match bodies, which the list does not carry, so force one
@@ -404,9 +417,12 @@ impl LocalPasteApp {
                     self.query_perf.search_last_roundtrip_ms =
                         Some(sent_at.elapsed().as_secs_f32() * 1000.0);
                 }
+                let retain_draft = self.keep_sidebar_draft_after_refresh();
                 self.pastes = self.filter_by_collection(&items).into();
                 self.note_sidebar_rows_filter();
-                self.ensure_selection_after_list_update();
+                if !retain_draft {
+                    self.ensure_selection_after_list_update();
+                }
             }
             CoreEvent::SearchFailed {
                 collection,

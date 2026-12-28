@@ -372,6 +372,7 @@ pub fn run() -> eframe::Result<()> {
             let mut app = app;
             app.ensure_style(&cc.egui_ctx);
             app.attach_highlight_repaint_context(&cc.egui_ctx);
+            app.attach_api_repaint_context(&cc.egui_ctx);
             app.restore_gui_storage(cc.storage);
             Ok(Box::new(app))
         }),

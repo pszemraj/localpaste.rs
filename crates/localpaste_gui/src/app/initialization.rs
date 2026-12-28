@@ -35,8 +35,6 @@ impl LocalPasteApp {
         if allow_public {
             warn!("Public access enabled - server will accept requests from any origin");
         }
-        let server = EmbeddedServer::start(state, allow_public)?;
-
         let lock_owner_id = crate::lock_owner::next_lock_owner_id("gui");
         let backend = spawn_backend_with_locks_and_owner(
             db,
@@ -44,6 +42,14 @@ impl LocalPasteApp {
             locks.clone(),
             lock_owner_id.clone(),
         );
+        let api_refresh = Arc::new(api_refresh::ApiRefresh::default());
+        let notify = api_refresh.clone();
+        let query_generation = backend.query_generation();
+        let server =
+            EmbeddedServer::start_with_mutation_callback(state, allow_public, move || {
+                query_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                notify.notify();
+            })?;
         let highlight_worker = spawn_highlight_worker();
 
         let mut app = Self::from_resources(
@@ -55,6 +61,7 @@ impl LocalPasteApp {
             lock_owner_id,
             server,
         );
+        app.api_refresh = api_refresh;
         app.perf_log_enabled = env_flag_enabled("LOCALPASTE_EDITOR_PERF_LOG");
         app.editor_input_trace_enabled = env_flag_enabled("LOCALPASTE_EDITOR_INPUT_TRACE");
         app.highlight_trace_enabled = env_flag_enabled("LOCALPASTE_HIGHLIGHT_TRACE");
@@ -200,6 +207,8 @@ impl LocalPasteApp {
             window_shown_once: false,
             window_checked: false,
             last_refresh_at: Instant::now(),
+            api_refresh: Arc::new(api_refresh::ApiRefresh::default()),
+            refreshed_query_generation: None,
             backend_event_poll_until: None,
             query_perf: QueryPerfCounters::default(),
             perf_log_enabled: false,

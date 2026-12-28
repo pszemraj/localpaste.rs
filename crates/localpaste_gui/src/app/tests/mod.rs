@@ -513,6 +513,7 @@ fn recv_cmd(rx: &Receiver<CoreCmd>) -> CoreCmd {
     }
 }
 
+mod api_refresh;
 mod backend_dispatch;
 mod collections_and_search;
 mod command_palette;

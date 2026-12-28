@@ -13,7 +13,6 @@
 - [~] Reduce the fallback `base.lines.clone()` in `queue_highlight_patch` for very large files while preserving the displayed render until its replacement is ready.
 - [ ] Investigate worker-side highlight diffing that avoids full line-hash scans for every request (especially tiny edits), while preserving patch correctness and stale-result dropping semantics.
 - [ ] Revisit backend query-cache invalidation strategy with metadata-aware generations/in-place cache patching where correctness permits.
-- [ ] Replace the GUI's 30s refresh poll with invalidation for embedded-API writes; GUI backend mutations already refresh immediately through events.
 - [ ] Add a synthetic same-frame focus-loss + `Ctrl+Delete` regression once the per-frame input pipeline is extracted, so the paste-delete shortcut and editor word-delete ownership stay covered under simultaneous pointer/key input.
 - [ ] Decide whether legacy process-list diagnostics in `Database::new` should be retained alongside owner-lock probing or retired.
 - [ ] Make dev validation deterministic under concurrent local runs (ephemeral smoke-test port selection and isolated `CARGO_TARGET_DIR`).

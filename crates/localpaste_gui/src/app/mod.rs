@@ -1,5 +1,6 @@
 //! Native egui app skeleton for the LocalPaste rewrite.
 
+mod api_refresh;
 mod database_backup;
 mod deferred_saves;
 mod delete_flow;
@@ -213,6 +214,8 @@ pub(crate) struct LocalPasteApp {
     window_shown_once: bool,
     window_checked: bool,
     last_refresh_at: Instant,
+    api_refresh: Arc<api_refresh::ApiRefresh>,
+    refreshed_query_generation: Option<u64>,
     backend_event_poll_until: Option<Instant>,
     query_perf: QueryPerfCounters,
     perf_log_enabled: bool,

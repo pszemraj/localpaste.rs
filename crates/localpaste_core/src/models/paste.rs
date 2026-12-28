@@ -115,6 +115,8 @@ pub struct ScopedSearchFilter<'a> {
     pub scope: SearchScope,
     /// Additional metadata constraint applied before body reads and ranking.
     pub predicate: &'a dyn Fn(&PasteMeta) -> bool,
+    /// Stop scanning at the next row and discard partial matches when true.
+    pub canceled: &'a dyn Fn() -> bool,
 }
 
 /// Query parameters for listing pastes.

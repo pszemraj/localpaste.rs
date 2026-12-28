@@ -18,7 +18,9 @@ Perf runs require an isolated `DB_PATH`; shared writers invalidate the measureme
 
 ## Headless Checks
 
-The [headless list/search test](../../crates/localpaste_gui/tests/headless_workflows.rs) (`list_and_search_latency_stay_within_reasonable_headless_budget`) checks result shape and requires command submission to finish within five seconds. Its timers stop before receiving worker results; it does not measure backend round-trip latency or GUI frame performance. Use the manual frame budgets above for responsiveness checks.
+The headless list and search check measures from command submission through receipt of the matching worker response. It validates the worker's round-trip latency on 1,500 generated pastes. Frame-level rendering is covered by the manual checks below. [Headless list and search test](../../crates/localpaste_gui/tests/headless_workflows.rs)
+
+The backend scheduling tests hold a search open while loading a paste. They also check that each consumer replaces its own pending search, that closing a search surface suppresses its stale reply, and that an invalidation during a search restarts the current query. [Backend worker tests](../../crates/localpaste_gui/src/backend/worker/tests.rs)
 
 For list Markdown containing repeated inline code, run the real-parser scaling probe:
 

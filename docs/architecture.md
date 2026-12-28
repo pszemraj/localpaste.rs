@@ -30,6 +30,9 @@ LocalPaste is a local-first paste manager: one core library shared by several fr
 flowchart LR
     GUI["localpaste-gui"] -->|"commands/events"| GUIB["GUI backend worker"]
     GUI -->|"embedded API"| ES["EmbeddedServer (axum)"]
+    ES -->|"committed change"| GUI
+    GUIB -->|"latest queries"| SEARCH["Sidebar and picker workers"]
+    SEARCH --> CORE
     CLI["lpaste"] -->|"HTTP"| ES
     CLI -->|"HTTP"| HS["localpaste (headless server)"]
     TOOLS["generate-test-data / check-loc / check-ast-dupes"] --> CORE["localpaste_core"]
@@ -127,7 +130,7 @@ The core [detects and normalizes languages](language-detection.md#detection-flow
 
 ## 9) GUI Save Pipeline
 
-The GUI uses a command/event backend worker so UI rendering stays non-blocking.
+The GUI backend runs selection and writes independently of searches. The sidebar and picker each have a read-only worker with room for one pending query. New input replaces that query and cancels the previous scan at the next row. Both workers and the list cache observe a shared counter. Each committed embedded API mutation advances the counter and requests a repaint. The GUI coalesces notifications, refreshes the list and open searches, and discards obsolete replies.
 
 Key properties:
 

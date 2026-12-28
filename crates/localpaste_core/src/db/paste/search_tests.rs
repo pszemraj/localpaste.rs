@@ -165,10 +165,43 @@ fn caller_filter_runs_before_body_load_and_top_k() {
                 ScopedSearchFilter {
                     scope,
                     predicate: &included_language,
+                    canceled: &|| false,
                 },
             )
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, target.id);
     }
+}
+
+#[test]
+fn canceled_search_stops_visiting_metadata_and_discards_partial_matches() {
+    let dir = TempDir::new().unwrap();
+    let db = crate::test_support::open_test_database(dir.path().to_str().unwrap());
+    for name in ["first", "second", "third"] {
+        db.pastes
+            .create(&Paste::new("needle".into(), name.into()))
+            .unwrap();
+    }
+    let visited = std::cell::Cell::new(0);
+    let hits = db
+        .pastes
+        .search_scoped_filtered_with_options(
+            "needle",
+            10,
+            None,
+            None,
+            SearchOptions::default(),
+            ScopedSearchFilter {
+                scope: SearchScope::Body,
+                predicate: &|_| {
+                    visited.set(visited.get() + 1);
+                    true
+                },
+                canceled: &|| visited.get() >= 1,
+            },
+        )
+        .unwrap();
+    assert!(hits.is_empty());
+    assert_eq!(visited.get(), 1);
 }

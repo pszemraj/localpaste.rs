@@ -149,6 +149,7 @@ impl PasteDb {
             ScopedSearchFilter {
                 scope,
                 predicate: &include_all,
+                canceled: &|| false,
             },
         )
     }
@@ -165,10 +166,10 @@ impl PasteDb {
     /// - `folder_id`: Optional folder restriction.
     /// - `language`: Optional canonical language restriction.
     /// - `options`: Case-sensitivity policy.
-    /// - `filter`: Field scope and additional metadata predicate.
+    /// - `filter`: Field scope, metadata predicate and cancellation check.
     ///
     /// # Returns
-    /// Ranked metadata rows from the complete store that satisfy all filters.
+    /// Ranked metadata rows that satisfy all filters, or no rows if canceled.
     ///
     /// # Errors
     /// Returns storage or row-deserialization errors.
@@ -203,6 +204,9 @@ impl PasteDb {
         };
         let mut results = Vec::new();
         for row in metas.iter()? {
+            if (filter.canceled)() {
+                return Ok(Vec::new());
+            }
             let (key, value) = row?;
             let meta = deserialize_meta(value.value())?;
             if !meta_matches_filters(&meta, folder_id.as_deref(), language_filter.as_deref())

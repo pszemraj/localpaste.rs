@@ -35,6 +35,10 @@ pub enum CoreCmd {
         query: String,
         limit: usize,
     },
+    /// Cancel the sidebar's queued or running search.
+    CancelSidebarSearch,
+    /// Cancel the paste picker's queued or running search.
+    CancelPickerSearch,
     /// Load a single paste by id for display in the editor pane.
     GetPaste { id: String, selection_epoch: u64 },
     /// Load a paste body for a picker copy action without changing editor selection.
@@ -121,6 +125,11 @@ pub enum CoreCmd {
 pub enum CoreEvent {
     /// Completed database backup with its published path or failure message.
     DatabaseBackupFinished { result: Result<String, String> },
+    /// A query outcome with the database generation it read.
+    QueryAt {
+        generation: u64,
+        event: Box<CoreEvent>,
+    },
     /// Response containing the current paste list snapshot.
     PasteList { items: Vec<PasteSummary> },
     /// Response containing ranked search results.

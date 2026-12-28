@@ -96,6 +96,29 @@ fn backend_command_dispatch_arms_bounded_event_polling() {
 }
 
 #[test]
+fn sidebar_resends_canceled_search_when_edit_is_undone_during_debounce() {
+    let mut harness = make_app();
+    let app = &mut harness.app;
+    app.set_search_query("abc".into());
+    app.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+    app.maybe_dispatch_search();
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::SearchPastes { .. }
+    ));
+
+    // Cancellation suppresses the first reply. The new request must not wait for it.
+    app.set_search_query("abcd".into());
+    app.set_search_query("abc".into());
+    app.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+    app.maybe_dispatch_search();
+    assert!(matches!(
+        harness.cmd_rx.try_recv(),
+        Ok(CoreCmd::SearchPastes { query, .. }) if query == "abc"
+    ));
+}
+
+#[test]
 fn sidebar_search_resends_a_query_whose_reply_arrived_while_it_was_edited() {
     for failed in [false, true] {
         let mut harness = make_app();
