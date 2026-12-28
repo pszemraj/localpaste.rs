@@ -1,9 +1,7 @@
 //! UI-facing feedback helpers for status, toasts, and export completion.
 //!
-//! Feedback has two levels. Routine confirmations and progress messages
-//! (`set_status`) appear only in the status bar. Failures, warnings, and
-//! refused actions (`notify`), and messages carrying an action such as the
-//! delete Undo (`notify_with_action`), also raise a toast.
+//! Routine confirmations and progress updates appear in the status bar.
+//! Alerts and actions such as Undo also raise a toast.
 
 use super::{
     LocalPasteApp, StatusMessage, ToastAction, ToastMessage, DELETE_UNDO_LIMIT, STATUS_TTL,
@@ -18,24 +16,6 @@ impl LocalPasteApp {
         self.show_status(text.into(), false);
     }
 
-    /// Reports a failure, warning, or refused action in the status bar and a toast.
-    pub(super) fn notify(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        self.show_status(text.clone(), true);
-        self.push_toast(text, None);
-    }
-
-    /// Reports a message in the status bar and a toast that offers `action`.
-    ///
-    /// # Arguments
-    /// - `text`: User-facing status/toast message.
-    /// - `action`: Toast action rendered alongside the message.
-    pub(super) fn notify_with_action(&mut self, text: impl Into<String>, action: ToastAction) {
-        let text = text.into();
-        self.show_status(text.clone(), true);
-        self.push_toast(text, Some(action));
-    }
-
     fn show_status(&mut self, text: String, alert: bool) {
         self.status = Some(StatusMessage {
             text,
@@ -44,7 +24,14 @@ impl LocalPasteApp {
         });
     }
 
-    fn push_toast(&mut self, text: String, action: Option<ToastAction>) {
+    /// Publishes an alert in the status bar and toast queue.
+    ///
+    /// # Arguments
+    /// - `text`: User-facing message.
+    /// - `action`: Optional action displayed next to the toast message.
+    pub(super) fn notify(&mut self, text: impl Into<String>, action: Option<ToastAction>) {
+        let text = text.into();
+        self.show_status(text.clone(), true);
         let now = Instant::now();
         let ttl = if action.is_some() {
             UNDO_DELETE_TOAST_TTL
@@ -57,12 +44,30 @@ impl LocalPasteApp {
                 return;
             }
         }
+        // Undo toasts can exceed the ordinary cap while their backend tokens are live.
+        if action.is_some() {
+            let oldest_at_limit = self
+                .toasts
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, toast)| toast.action.is_some())
+                .nth(DELETE_UNDO_LIMIT - 1)
+                .map(|(index, _)| index);
+            if let Some(index) = oldest_at_limit {
+                self.toasts.remove(index);
+            }
+        }
         self.toasts.push_back(ToastMessage {
             text,
             expires_at: now + ttl,
             action,
         });
-        self.prune_toast_overflow();
+        if self.toasts.len() > TOAST_LIMIT {
+            if let Some(index) = self.toasts.iter().position(|toast| toast.action.is_none()) {
+                self.toasts.remove(index);
+            }
+        }
     }
 
     /// Removes every toast whose expiration has passed.
@@ -86,37 +91,6 @@ impl LocalPasteApp {
     /// Earliest toast expiration, or `None` when no toasts are queued.
     pub(super) fn next_toast_expiration(&self) -> Option<Instant> {
         self.toasts.iter().map(|toast| toast.expires_at).min()
-    }
-
-    fn prune_toast_overflow(&mut self) {
-        // Undo toasts mirror the backend's bounded live-token queue, so they are
-        // allowed to exceed the ordinary status-toast cap.
-        while self.undo_delete_toast_count() > DELETE_UNDO_LIMIT {
-            let Some(index) = self.oldest_undo_delete_toast_index() else {
-                break;
-            };
-            self.toasts.remove(index);
-        }
-
-        while self.toasts.len() > TOAST_LIMIT {
-            let Some(index) = self.toasts.iter().position(|toast| toast.action.is_none()) else {
-                break;
-            };
-            self.toasts.remove(index);
-        }
-    }
-
-    fn undo_delete_toast_count(&self) -> usize {
-        self.toasts
-            .iter()
-            .filter(|toast| matches!(&toast.action, Some(ToastAction::UndoDelete { .. })))
-            .count()
-    }
-
-    fn oldest_undo_delete_toast_index(&self) -> Option<usize> {
-        self.toasts
-            .iter()
-            .position(|toast| matches!(&toast.action, Some(ToastAction::UndoDelete { .. })))
     }
 
     /// Requests restoration of a recently deleted paste from an undo token.
@@ -156,7 +130,7 @@ impl LocalPasteApp {
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.export_result_rx = None;
-                    self.notify("Export failed: worker disconnected.");
+                    self.notify("Export failed: worker disconnected.", None);
                     return;
                 }
             }
@@ -173,7 +147,7 @@ impl LocalPasteApp {
                 ));
             }
             Err(err) => {
-                self.notify(format!("Export failed: {}", err));
+                self.notify(format!("Export failed: {}", err), None);
             }
         }
     }

@@ -173,7 +173,7 @@ impl LocalPasteApp {
             right_text,
         }) {
             self.version_ui.diff = Default::default();
-            self.notify("Diff preview failed: backend unavailable.");
+            self.notify("Diff preview failed: backend unavailable.", None);
             return false;
         }
         self.version_ui.diff.key = Some(lhs_cache_key);

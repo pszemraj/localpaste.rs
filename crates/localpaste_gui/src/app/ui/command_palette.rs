@@ -419,7 +419,7 @@ impl LocalPasteApp {
             request_id: self.palette_copy_request_id,
         }) {
             self.pending_copy_action = None;
-            self.notify("Load paste for copy failed: backend unavailable.");
+            self.notify("Load paste for copy failed: backend unavailable.", None);
             return;
         }
         self.set_status("Loading paste for copy...");
@@ -447,7 +447,7 @@ impl LocalPasteApp {
             .take_pending_palette_copy_for(id.as_str(), request_id)
             .is_some()
         {
-            self.notify("Paste is no longer available to copy.");
+            self.notify("Paste is no longer available to copy.", None);
         }
     }
 
@@ -467,7 +467,7 @@ impl LocalPasteApp {
             .take_pending_palette_copy_for(id.as_str(), request_id)
             .is_some()
         {
-            self.notify(message);
+            self.notify(message, None);
         }
     }
 

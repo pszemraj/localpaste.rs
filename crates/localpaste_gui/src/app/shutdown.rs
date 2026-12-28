@@ -19,7 +19,10 @@ impl LocalPasteApp {
     pub(super) fn finish_deferred_close(&mut self, ctx: &egui::Context) {
         if self.backup_pending && ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.notify("Database backup in progress. Close again once it finishes.");
+            self.notify(
+                "Database backup in progress. Close again once it finishes.",
+                None,
+            );
             return;
         }
         let pending_input = self.restore_transition_active()
@@ -45,7 +48,7 @@ impl LocalPasteApp {
                     "Close canceled: waiting for restore to finish."
                 } else {
                     "Close canceled: waiting for pending editor input. Try again after the paste loads."
-                });
+                }, None);
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.request_repaint_after(Duration::from_millis(25));

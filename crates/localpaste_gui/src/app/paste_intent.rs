@@ -353,12 +353,12 @@ impl LocalPasteApp {
                 self.create_new_paste_with_content(text);
                 return true;
             }
-            self.notify("Clipboard was empty.");
+            self.notify("Clipboard was empty.", None);
             return false;
         }
         if requested_at.elapsed() >= PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT {
             self.cancel_paste_as_new_intent();
-            self.notify("Paste-as-new clipboard request timed out; try again.");
+            self.notify("Paste-as-new clipboard request timed out; try again.", None);
         }
         false
     }
@@ -415,7 +415,7 @@ impl LocalPasteApp {
             return true;
         }
         // A shortcut that does nothing visible would read as a broken paste.
-        self.notify("Clipboard holds only whitespace; no paste created.");
+        self.notify("Clipboard holds only whitespace; no paste created.", None);
         false
     }
 

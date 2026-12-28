@@ -60,7 +60,7 @@ impl LocalPasteApp {
         self.palette_search_last_input_at = None;
         self.palette_search_error = Some(message.clone());
         if self.status.as_ref().map(|status| status.text.as_str()) != Some(message.as_str()) {
-            self.notify(message);
+            self.notify(message, None);
         }
     }
 
@@ -275,7 +275,7 @@ impl LocalPasteApp {
                 if self.status.as_ref().map(|status| status.text.as_str())
                     != Some(SEARCH_UNAVAILABLE)
                 {
-                    self.notify(SEARCH_UNAVAILABLE);
+                    self.notify(SEARCH_UNAVAILABLE, None);
                 }
             }
             (SearchSurface::Picker, false) => {
@@ -315,7 +315,7 @@ impl LocalPasteApp {
         self.search_last_input_at = None;
         self.query_perf.search_last_sent_at = None;
         self.search_error = Some(message.clone());
-        self.notify(message);
+        self.notify(message, None);
     }
 
     /// Forgets the last sent sidebar query when its reply arrives while the query

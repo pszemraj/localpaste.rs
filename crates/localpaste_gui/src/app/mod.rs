@@ -448,7 +448,7 @@ impl LocalPasteApp {
                     "failed to acquire paste lock '{}' for GUI owner: {}",
                     id, err
                 );
-                self.notify("Lock acquire failed; close and reopen the paste.");
+                self.notify("Lock acquire failed; close and reopen the paste.", None);
                 false
             }
         }
@@ -464,7 +464,10 @@ impl LocalPasteApp {
                 id, err
             );
             if notify_on_failure {
-                self.notify("Lock release failed; restart app if edits remain blocked.");
+                self.notify(
+                    "Lock release failed; restart app if edits remain blocked.",
+                    None,
+                );
             }
         }
     }

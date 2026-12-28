@@ -192,7 +192,7 @@ impl LocalPasteApp {
         if self.dispatch_backend_cmd(command) {
             return true;
         }
-        self.notify(error_message);
+        self.notify(error_message, None);
         false
     }
 
@@ -207,7 +207,7 @@ impl LocalPasteApp {
             .is_some()
         {
             self.deferred_close_started_at = None;
-            self.notify("Restore failed: backend unavailable.");
+            self.notify("Restore failed: backend unavailable.", None);
         }
         if self.backup_pending {
             self.finish_database_backup(Err("backend unavailable".into()));
@@ -224,13 +224,13 @@ impl LocalPasteApp {
         let picker_copy_pending = self.pending_copy_action.take().is_some();
         if !self.pending_undo_restore_tokens.is_empty() {
             self.pending_undo_restore_tokens.clear();
-            self.notify("Undo delete canceled: backend unavailable.");
+            self.notify("Undo delete canceled: backend unavailable.", None);
         } else if picker_delete_pending {
-            self.notify("Delete canceled: backend unavailable.");
+            self.notify("Delete canceled: backend unavailable.", None);
         } else if picker_copy_pending {
-            self.notify("Paste copy canceled: backend unavailable.");
+            self.notify("Paste copy canceled: backend unavailable.", None);
         } else if picker_search_pending {
-            self.notify("Paste picker search canceled: backend unavailable.");
+            self.notify("Paste picker search canceled: backend unavailable.", None);
         }
     }
 
@@ -242,7 +242,7 @@ impl LocalPasteApp {
         self.save_status = SaveStatus::Dirty;
         self.save_request_revision = None;
         self.last_edit_at = Some(Instant::now());
-        self.notify(format!("{mode} failed: backend unavailable."));
+        self.notify(format!("{mode} failed: backend unavailable."), None);
         false
     }
 
@@ -487,11 +487,10 @@ impl LocalPasteApp {
                     (false, true) => "Paste deleted; list refreshed.",
                     (false, false) => "Paste deleted; list refreshed. Undo unavailable.",
                 };
-                if let Some(undo_token) = undo_token {
-                    self.notify_with_action(message, ToastAction::UndoDelete { undo_token });
-                } else {
-                    self.notify(message);
-                }
+                self.notify(
+                    message,
+                    undo_token.map(|undo_token| ToastAction::UndoDelete { undo_token }),
+                );
                 self.request_refresh();
             }
             CoreEvent::PasteDeleteFailed { id, message } => {
@@ -499,7 +498,7 @@ impl LocalPasteApp {
                 if self.pending_delete_id.as_deref() == Some(id.as_str()) {
                     self.cancel_pending_delete();
                 }
-                self.notify(message);
+                self.notify(message, None);
             }
             CoreEvent::PasteRestored { paste, undo_token } => {
                 let paste_id = paste.id.clone();
@@ -537,7 +536,7 @@ impl LocalPasteApp {
                 if !retryable {
                     self.remove_undo_toast(&undo_token);
                 }
-                self.notify(message);
+                self.notify(message, None);
             }
             CoreEvent::PasteUndoEvicted { undo_token } => {
                 self.pending_undo_restore_tokens.remove(&undo_token);
@@ -552,10 +551,10 @@ impl LocalPasteApp {
                 if self.selected_id.as_deref() == Some(id.as_str()) {
                     self.clear_selection();
                     if !restored {
-                        self.notify("Selected paste was deleted; list refreshed.");
+                        self.notify("Selected paste was deleted; list refreshed.", None);
                     }
                 } else {
-                    self.notify("Paste was deleted; list refreshed.");
+                    self.notify("Paste was deleted; list refreshed.", None);
                 }
                 self.request_refresh();
             }
@@ -567,10 +566,10 @@ impl LocalPasteApp {
                 self.clear_picker_selection_context_for(id.as_str());
                 if self.selected_id.as_deref() == Some(id.as_str()) {
                     self.clear_selection();
-                    self.notify("Selected paste was deleted; list refreshed.");
+                    self.notify("Selected paste was deleted; list refreshed.", None);
                 } else if diff_target_was_active {
                     self.version_ui.clear_diff_target_state();
-                    self.notify("Comparison paste was deleted; list refreshed.");
+                    self.notify("Comparison paste was deleted; list refreshed.", None);
                 }
                 self.request_refresh();
             }
@@ -578,7 +577,7 @@ impl LocalPasteApp {
                 let _ = self.take_picker_delete_transition(&id, PickerDeleteOutcome::Replacement);
                 self.clear_picker_selection_context_for(id.as_str());
                 self.clear_selection();
-                self.notify(message);
+                self.notify(message, None);
             }
             CoreEvent::PasteVersionsLoaded { .. }
             | CoreEvent::PasteVersionLoaded { .. }
@@ -600,7 +599,7 @@ impl LocalPasteApp {
                 match source {
                     CoreErrorSource::ListPastes => {
                         self.finish_list_refresh();
-                        self.notify(message);
+                        self.notify(message, None);
                     }
                     CoreErrorSource::CreatePaste(request_id) => {
                         if self.pending_editor_open.as_ref().is_some_and(|opening| {
@@ -609,7 +608,7 @@ impl LocalPasteApp {
                             self.pending_editor_open = None;
                             self.deferred_close_started_at = None;
                         }
-                        self.notify(message);
+                        self.notify(message, None);
                     }
                     CoreErrorSource::SaveMetadata if self.metadata_save_in_flight => {
                         if let Some(id) = self.pending_delete_id.clone() {
@@ -642,7 +641,7 @@ impl LocalPasteApp {
                         self.save_request_revision = None;
                         self.handle_failed_switch_save(message);
                     }
-                    _ => self.notify(message),
+                    _ => self.notify(message, None),
                 }
             }
         }
@@ -657,7 +656,7 @@ impl LocalPasteApp {
             return;
         }
         if !self.dispatch_backend_cmd(CoreCmd::ListPastes { folder_id: None }) {
-            self.notify("List failed: backend unavailable.");
+            self.notify("List failed: backend unavailable.", None);
             return;
         }
         self.query_perf.list_requests_sent = self.query_perf.list_requests_sent.saturating_add(1);
@@ -796,7 +795,7 @@ impl LocalPasteApp {
             folder_id: None,
             tags,
         }) {
-            self.notify("Metadata save failed: backend unavailable.");
+            self.notify("Metadata save failed: backend unavailable.", None);
             return;
         }
         self.metadata_save_in_flight = true;
@@ -806,11 +805,11 @@ impl LocalPasteApp {
     /// Starts asynchronous export of the selected paste to a user-chosen file path.
     pub(super) fn export_selected_paste(&mut self) {
         let Some(paste_id) = self.selected_paste.as_ref().map(|paste| paste.id.clone()) else {
-            self.notify("Nothing selected to export.");
+            self.notify("Nothing selected to export.", None);
             return;
         };
         if self.export_result_rx.is_some() {
-            self.notify("Export already in progress.");
+            self.notify("Export already in progress.", None);
             return;
         }
         let extension = language_extension(self.edit_language.as_deref());

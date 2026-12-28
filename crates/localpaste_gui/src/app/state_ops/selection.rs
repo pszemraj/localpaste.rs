@@ -27,7 +27,7 @@ impl LocalPasteApp {
             match &opening.target {
                 EditorOpenTarget::Creating(_) => {
                     // Creation will initiate its own switch when the row arrives.
-                    self.notify(message);
+                    self.notify(message, None);
                     return;
                 }
                 EditorOpenTarget::Created(id) | EditorOpenTarget::AwaitingSaveRetry(id)
@@ -37,14 +37,14 @@ impl LocalPasteApp {
                     // Wait for another edit or explicit Save before retrying.
                     self.last_edit_at = None;
                     self.deferred_close_started_at = None;
-                    self.notify(format!("{message} Save the current paste to resume the new one. Escape cancels the switch."));
+                    self.notify(format!("{message} Save the current paste to resume the new one. Escape cancels the switch."), None);
                     return;
                 }
                 _ => {}
             }
         }
         self.clear_pending_selection_request();
-        self.notify(message);
+        self.notify(message, None);
     }
 
     /// Checks whether a new editor is awaiting its id.
@@ -100,7 +100,10 @@ impl LocalPasteApp {
             if !paste_listed {
                 self.pin_queued_selection(paste_id);
             }
-            self.notify("Created new paste; it opens once you close History or Diff.");
+            self.notify(
+                "Created new paste; it opens once you close History or Diff.",
+                None,
+            );
             return;
         }
         // The API can edit the new row between its commit and this reply.
@@ -297,7 +300,7 @@ impl LocalPasteApp {
             selection_epoch: self.active_buffer_epoch,
         }) {
             self.clear_selection();
-            self.notify("Get paste failed: backend unavailable.");
+            self.notify("Get paste failed: backend unavailable.", None);
             return false;
         }
         true

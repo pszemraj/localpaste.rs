@@ -120,7 +120,7 @@ impl LocalPasteApp {
         if self.selected_id.is_some() {
             return true;
         }
-        self.notify("Nothing selected.");
+        self.notify("Nothing selected.", None);
         false
     }
 
@@ -133,11 +133,11 @@ impl LocalPasteApp {
             return false;
         }
         if self.restore_transition_active() {
-            self.notify(RESTORE_TRANSITION_BLOCKED_STATUS);
+            self.notify(RESTORE_TRANSITION_BLOCKED_STATUS, None);
             return false;
         }
         if self.version_overlay_open() {
-            self.notify(VERSION_OVERLAY_REENTRY_BLOCKED_STATUS);
+            self.notify(VERSION_OVERLAY_REENTRY_BLOCKED_STATUS, None);
             return false;
         }
         self.clear_pending_selection_request();
@@ -263,7 +263,7 @@ impl LocalPasteApp {
             id,
             limit: self.version_history_limit,
         }) {
-            self.notify("List versions failed: backend unavailable.");
+            self.notify("List versions failed: backend unavailable.", None);
         }
     }
 
@@ -274,7 +274,7 @@ impl LocalPasteApp {
         self.version_ui.history_loading_snapshot_id = Some(version_id_ms);
         if !self.dispatch_backend_cmd(CoreCmd::GetPasteVersion { id, version_id_ms }) {
             self.version_ui.clear_history_snapshot_state();
-            self.notify("Load version failed: backend unavailable.");
+            self.notify("Load version failed: backend unavailable.", None);
         }
     }
 
@@ -291,7 +291,7 @@ impl LocalPasteApp {
             version_id_ms: meta.version_id_ms,
             name: None,
         }) {
-            self.notify("Duplicate version failed: backend unavailable.");
+            self.notify("Duplicate version failed: backend unavailable.", None);
             return;
         }
         self.set_status("Duplicating historical version...");
@@ -397,7 +397,7 @@ impl LocalPasteApp {
 
     fn set_blocked_status(&mut self, reason: &'static str) {
         if self.status.as_ref().map(|status| status.text.as_str()) != Some(reason) {
-            self.notify(reason);
+            self.notify(reason, None);
         }
     }
 
@@ -436,7 +436,7 @@ impl LocalPasteApp {
     /// untouched until the transaction succeeds.
     pub(super) fn restore_selected_history_version(&mut self) {
         if let Some(reason) = self.restore_block_reason() {
-            self.notify(reason);
+            self.notify(reason, None);
             return;
         }
         let (Some(id), Some(version_id_ms)) = (
@@ -458,7 +458,7 @@ impl LocalPasteApp {
             version_id_ms,
             draft,
         }) {
-            self.notify("Restore failed: backend unavailable.");
+            self.notify("Restore failed: backend unavailable.", None);
             return;
         }
         self.version_ui.begin_history_restore_for(id);
@@ -473,7 +473,7 @@ impl LocalPasteApp {
         self.version_ui.diff_loading_target = true;
         if !self.dispatch_backend_cmd(CoreCmd::GetDiffTargetPaste { id }) {
             self.version_ui.clear_diff_target_state();
-            self.notify("Diff load failed: backend unavailable.");
+            self.notify("Diff load failed: backend unavailable.", None);
         }
     }
 
@@ -599,7 +599,7 @@ impl LocalPasteApp {
                     return;
                 }
                 self.version_ui.clear_history_snapshot_state();
-                self.notify(message.clone());
+                self.notify(message.clone(), None);
             }
             CoreEvent::PasteVersionRestored { paste } => {
                 let paste_id = paste.id.clone();
@@ -633,7 +633,7 @@ impl LocalPasteApp {
                     return;
                 }
                 self.version_ui.clear_diff_target_state();
-                self.notify(message.clone());
+                self.notify(message.clone(), None);
             }
             CoreEvent::PasteMissing { id } if self.is_active_diff_target_request(id) => {
                 self.version_ui.clear_diff_target_state();
@@ -643,7 +643,7 @@ impl LocalPasteApp {
             {
                 self.version_ui.clear_history_restore_transition();
                 self.deferred_close_started_at = None;
-                self.notify(message.clone());
+                self.notify(message.clone(), None);
             }
             _ => {}
         }

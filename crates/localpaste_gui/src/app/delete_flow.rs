@@ -82,7 +82,7 @@ impl LocalPasteApp {
 
     /// Reports the shared status while the selected-picker delete is settling.
     pub(super) fn set_picker_delete_transition_blocked_status(&mut self) {
-        self.notify(PICKER_DELETE_TRANSITION_BLOCKED_STATUS);
+        self.notify(PICKER_DELETE_TRANSITION_BLOCKED_STATUS, None);
     }
 
     /// Ends a picker delete transition when the outcome matches its target.
@@ -164,7 +164,10 @@ impl LocalPasteApp {
         if !self.dispatch_deferred_saves() {
             self.pending_delete_id = None;
             let _ = self.take_picker_delete_transition(&id, PickerDeleteOutcome::Delete);
-            self.notify("Delete canceled because current paste could not be saved.");
+            self.notify(
+                "Delete canceled because current paste could not be saved.",
+                None,
+            );
             return false;
         }
 
@@ -187,7 +190,7 @@ impl LocalPasteApp {
         if self.selected_id.as_deref() != Some(paste_id.as_str()) {
             self.pending_delete_id = None;
             let _ = self.take_picker_delete_transition(&paste_id, PickerDeleteOutcome::Delete);
-            self.notify("Delete canceled because the selected paste changed.");
+            self.notify("Delete canceled because the selected paste changed.", None);
             return;
         }
         if self.delete_requires_selected_flush(paste_id.as_str()) {

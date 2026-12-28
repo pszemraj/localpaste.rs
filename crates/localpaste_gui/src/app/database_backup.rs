@@ -7,15 +7,18 @@ impl LocalPasteApp {
     /// Queues a backup once the editor has saved the current draft.
     pub(super) fn request_database_backup(&mut self) {
         if self.backup_pending {
-            self.notify("Database backup is already in progress.");
+            self.notify("Database backup is already in progress.", None);
         } else if self.restore_transition_active()
             || self.save_in_flight
             || self.metadata_save_in_flight
             || self.save_status == SaveStatus::Saving
         {
-            self.notify("Wait for the current save or restore to finish before backing up.");
+            self.notify(
+                "Wait for the current save or restore to finish before backing up.",
+                None,
+            );
         } else if self.save_status == SaveStatus::Dirty || self.metadata_dirty {
-            self.notify("Save your changes before backing up the database.");
+            self.notify("Save your changes before backing up the database.", None);
         } else if self.send_backend_cmd_or_status(
             CoreCmd::BackupDatabase {
                 db_path: self.db_path.clone(),
@@ -34,8 +37,8 @@ impl LocalPasteApp {
         }
         match result {
             Ok(path) if !path.is_empty() => self.set_status(format!("Backup saved to {path}")),
-            Ok(_) => self.notify("Backup failed: database file is missing."),
-            Err(error) => self.notify(format!("Backup failed: {error}")),
+            Ok(_) => self.notify("Backup failed: database file is missing.", None),
+            Err(error) => self.notify(format!("Backup failed: {error}"), None),
         }
     }
 
