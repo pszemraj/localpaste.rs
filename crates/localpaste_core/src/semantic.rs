@@ -106,7 +106,7 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
             PasteKind::Other
         }
     } else {
-        classify_kind(content, language)
+        classify_kind(content, sample, language)
     };
     if sample.trim().is_empty() {
         return DerivedMeta {
@@ -136,7 +136,11 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
     }
 }
 
-fn sample_prefix(content: &str) -> &str {
+/// Takes the leading, line-bounded sample used for semantic probes.
+///
+/// # Returns
+/// A borrowed prefix limited by the semantic byte and line budgets.
+pub(crate) fn sample_prefix(content: &str) -> &str {
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return trimmed;
@@ -155,7 +159,7 @@ fn sample_prefix(content: &str) -> &str {
             }
         }
     }
-    &prefix[..line_end]
+    prefix.get(..line_end).unwrap_or(prefix)
 }
 
 /// Whether a stored language explicitly identifies a prose/document format.
@@ -195,8 +199,7 @@ pub(crate) fn javascript_keyword_prose(content: &str) -> bool {
         })
 }
 
-fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
-    let sample = sample_prefix(content);
+fn classify_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKind {
     let lang = canonicalize(language.unwrap_or_default().trim());
 
     // Detection locks inferred labels too. Positive note structure corrects the
@@ -214,7 +217,7 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
         if let Some((info, body)) = crate::detection::standalone_fenced_block(content) {
             let inner_language = canonicalize(info);
             if inner_language == "text" {
-                return match classify_kind(body, Some("text")) {
+                return match classify_kind(body, sample_prefix(body), Some("text")) {
                     PasteKind::Log => PasteKind::Log,
                     _ => PasteKind::Document,
                 };
@@ -222,7 +225,7 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
             if !is_document_language(Some(&inner_language)) {
                 let detected = inner_language
                     .is_empty()
-                    .then(|| crate::detection::detect_heuristically(body))
+                    .then(|| crate::detection::detect_heuristically(body, false))
                     .flatten();
                 // A Markdown body contains literal markup, including inner
                 // fences; unwrapping those again changes its meaning and makes
@@ -232,6 +235,7 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
                 }
                 return match classify_kind(
                     body,
+                    sample_prefix(body),
                     detected.as_deref().or(Some(inner_language.as_str())),
                 ) {
                     PasteKind::Document if inner_language.is_empty() => PasteKind::Document,
@@ -242,7 +246,7 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
             }
         }
         if let Some(technical_language) = markdown_technical_language(sample) {
-            return classify_kind(sample, Some(technical_language));
+            return classify_kind(sample, sample.trim(), Some(technical_language));
         }
     }
 
@@ -337,13 +341,13 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
 /// Recognize a wholly technical body carrying an incidental Markdown label.
 ///
 /// # Arguments
-/// - `content`: Paste content to inspect within the normal semantic sample.
+/// - `sample`: Already bounded semantic sample of the paste.
 ///
 /// # Returns
 /// A shell, log, Python, or generic text label for complete technical bodies, without
 /// reclassifying documentary prose, links, or embedded fenced examples.
-pub(crate) fn markdown_technical_language(content: &str) -> Option<&'static str> {
-    let sample = sample_prefix(content);
+pub(crate) fn markdown_technical_language(sample: &str) -> Option<&'static str> {
+    let sample = sample.trim();
     if commands::looks_like_shell_command_sequence(sample)
         || makefile_body_language(sample).is_some()
     {
@@ -358,7 +362,7 @@ pub(crate) fn markdown_technical_language(content: &str) -> Option<&'static str>
     if logs::looks_like_crash_output(sample) {
         return Some("log");
     }
-    if crate::detection::looks_like_python_source(sample) {
+    if crate::detection::looks_like_python_source(sample, false) {
         return Some("python");
     }
     let mut log_lines = 0;

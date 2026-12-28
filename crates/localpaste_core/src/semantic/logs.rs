@@ -477,7 +477,7 @@ pub(crate) fn looks_like_crash_output(content: &str) -> bool {
 /// line ([`crate::detection::looks_like_python_source`]) or a Rust item
 /// definition such as `fn main() {` or `impl Server {`.
 fn is_source_line(line: &str) -> bool {
-    crate::detection::looks_like_python_source(line)
+    crate::detection::looks_like_python_source(line, false)
         || super::definitions::extract_definition_handle_from_line(line, Some("rust")).is_some()
 }
 

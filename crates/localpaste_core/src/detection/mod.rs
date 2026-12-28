@@ -67,13 +67,13 @@ pub fn auto_detect_language(content: &str) -> Option<String> {
 /// # Returns
 /// Canonicalized language label when detection succeeds, otherwise `None`.
 pub fn detect_language(content: &str) -> Option<String> {
-    if markdown_fence_override_applies(content) {
+    if standalone_fenced_block(content).is_some() {
         return Some("markdown".to_string());
     }
     if let Some(language) = heuristic::shebang_language(content) {
         return Some(language.to_string());
     }
-    if python::compound_body(content) && heuristic::looks_like_python_source(content) {
+    if heuristic::looks_like_python_source(content, true) {
         return Some("python".to_string());
     }
     // Magika reports many short Rust functions as generic text, and some (a
@@ -106,15 +106,19 @@ pub fn detect_language(content: &str) -> Option<String> {
         }
     }
 
-    detect_heuristically(content)
+    detect_heuristically(content, true)
 }
 
 /// Detect structural language hints without statistical inference or a model lock.
 ///
+/// # Arguments
+/// - `content`: Paste body to inspect.
+/// - `overrides_checked`: Whether the direct detector already ran its structural overrides.
+///
 /// # Returns
 /// A canonical language hint suitable for synchronous metadata derivation.
-pub(crate) fn detect_heuristically(content: &str) -> Option<String> {
-    heuristic::detect(content)
+pub(crate) fn detect_heuristically(content: &str, overrides_checked: bool) -> Option<String> {
+    heuristic::detect(content, overrides_checked)
         .map(|label| canonical::canonicalize(&label))
         .filter(|label| !label.is_empty() && label != "text")
 }
@@ -140,10 +144,6 @@ pub(crate) fn model_step_call_count() -> usize {
 struct MarkdownFence {
     marker: char,
     len: usize,
-}
-
-fn markdown_fence_override_applies(content: &str) -> bool {
-    standalone_fenced_block(content).is_some()
 }
 
 /// Extract the info word and body when the entire paste is one fenced block.
@@ -207,9 +207,6 @@ fn refine_magika_label(label: &str, content: &str) -> Option<String> {
         return None;
     }
 
-    if markdown_fence_override_applies(content) {
-        return Some("markdown".to_string());
-    }
     if label == "makefile" && python::compound_body(content) {
         return Some("python".to_string());
     }
@@ -222,7 +219,9 @@ fn refine_magika_label(label: &str, content: &str) -> Option<String> {
         return None;
     }
     if label == "markdown" {
-        if let Some(technical) = crate::semantic::markdown_technical_language(content) {
+        if let Some(technical) =
+            crate::semantic::markdown_technical_language(crate::semantic::sample_prefix(content))
+        {
             return (technical != "text").then(|| technical.to_string());
         }
     }

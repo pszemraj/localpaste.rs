@@ -92,7 +92,7 @@ pub(crate) fn makefile_body_language(content: &str) -> Option<&'static str> {
     let documentary = documentary_target || (markdown_heading && capitalized_targets);
     if in_definition || continuation {
         None
-    } else if !saw_directive && crate::detection::looks_like_python_source(sample) {
+    } else if !saw_directive && crate::detection::looks_like_python_source(sample, false) {
         // Source anchors resolve ambiguous recipes, while a closed Make define
         // or another distinctive directive may itself contain Python source.
         None

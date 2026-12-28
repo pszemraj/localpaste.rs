@@ -41,7 +41,7 @@ fn non_python_compound_shapes_keep_their_language() {
     ] {
         for body in [source.to_owned(), source.replace('\n', "\r\n")] {
             assert!(!python::compound_body(&body), "{body}");
-            assert_ne!(heuristic::detect(&body).as_deref(), Some("python"), "{body}");
+            assert_ne!(heuristic::detect(&body, false).as_deref(), Some("python"), "{body}");
             assert_eq!(refine_magika_label(label, &body).as_deref(), Some(label));
             assert_ne!(detect_language(&body).as_deref(), Some("python"), "{body}");
             #[cfg(feature = "magika")]
@@ -73,7 +73,7 @@ fn unknown_make_tools_and_documentary_command_examples_stay_distinct() {
             assert_eq!(language.as_deref(), Some("makefile"), "{body}");
             assert_eq!(derive(&body, language.as_deref()).kind, PasteKind::Config);
             assert!(matches!(
-                heuristic::detect(&body).as_deref(),
+                heuristic::detect(&body, false).as_deref(),
                 Some("makefile" | "shell")
             ));
         }
@@ -202,7 +202,7 @@ fn sentences_opening_with_def_or_class_are_not_python_definitions() {
         "def not coming tonight:\n    return your books\n    return your notes",
     ] {
         for body in [note.to_owned(), format!("{note}\n")] {
-            assert!(!heuristic::looks_like_python_source(&body), "{body}");
+            assert!(!heuristic::looks_like_python_source(&body, false), "{body}");
             assert_ne!(detect_language(&body).as_deref(), Some("python"), "{body}");
             let paste = Paste::new(body.clone(), "note".into());
             assert_eq!(
@@ -230,7 +230,10 @@ fn sentences_opening_with_def_or_class_are_not_python_definitions() {
         "class Box[T](Base):",
         "class Config(",
     ] {
-        assert!(heuristic::looks_like_python_source(source), "{source}");
+        assert!(
+            heuristic::looks_like_python_source(source, false),
+            "{source}"
+        );
     }
     for source in [
         "def helper (value):\n    doubled_result = value * 2\n    return doubled_result",
@@ -292,7 +295,7 @@ fn tabbed_python_source_is_not_a_makefile_target() {
         for body in [source.to_string(), source.replace('\n', "\r\n")] {
             assert_eq!(detect_language(&body).as_deref(), Some("python"), "{body}");
             assert_eq!(
-                heuristic::detect(&body).as_deref(),
+                heuristic::detect(&body, false).as_deref(),
                 Some("python"),
                 "{body}"
             );
@@ -371,7 +374,7 @@ fn makefile_constructs_and_lowercase_notes_keep_their_meaning() {
                 "{body}"
             );
             assert!(!matches!(
-                heuristic::detect(&body).as_deref(),
+                heuristic::detect(&body, false).as_deref(),
                 Some("shell" | "javascript")
             ));
             if body.starts_with('#') {

@@ -39,7 +39,7 @@ fn review_regression_commented_python_and_unlabeled_fences() {
         "from totals import total, discount\n# Calculate remaining\ntotal - discount",
     ] {
         for source in [source.to_owned(), source.replace('\n', "\r\n")] {
-            assert_eq!(heuristic::detect(&source).as_deref(), Some("python"), "{source}");
+            assert_eq!(heuristic::detect(&source, false).as_deref(), Some("python"), "{source}");
             assert_eq!(refine_magika_label("markdown", &source).as_deref(), Some("python"));
             assert_eq!(detect_language(&source).as_deref(), Some("python"), "{source}");
             assert_eq!(derive(&source, Some("python")).kind, PasteKind::Code);
@@ -97,7 +97,7 @@ fn review_regression_shell_control_flow_and_python_tracebacks() {
         ("Traceback (most recent call last):\n  File \"demo.py\", line 1, in <module>\n    fetch()\n> requests.exceptions.HTTPError: failed request", "log", PasteKind::Log),
     ] {
         for content in [content.to_owned(), content.replace('\n', "\r\n")] {
-            assert_eq!(heuristic::detect(&content).as_deref(), Some(language), "{content}");
+            assert_eq!(heuristic::detect(&content, false).as_deref(), Some(language), "{content}");
             assert_eq!(refine_magika_label("markdown", &content).as_deref(), Some(language));
             assert_eq!(detect_language(&content).as_deref(), Some(language), "{content}");
             assert_eq!(derive(&content, Some(language)).kind, kind);
@@ -144,7 +144,7 @@ fn review_regression_prose_imports_and_command_wrappers_stay_documents() {
         "# Python notes\nfrom pathlib import Path\n[Reference][1]\n\n[1]: https://example.com/docs",
     ].into_iter().flat_map(|content| [content.to_owned(), content.replace('\n', "\r\n")]) {
         assert!(!looks_like_shell_command_sequence(&content), "{content}");
-        assert!(!matches!(heuristic::detect(&content).as_deref(), Some("shell" | "python")), "{content}");
+        assert!(!matches!(heuristic::detect(&content, false).as_deref(), Some("shell" | "python")), "{content}");
         let language = detect_language(&content);
         assert_eq!(derive(&content, language.as_deref()).kind, crate::test_support::kind_unless_short(&content, language.as_deref(), PasteKind::Document), "{content}: {language:?}");
     }
@@ -201,7 +201,10 @@ fn comment_prefixed_commands_and_log_wrappers_avoid_markdown_locks() {
             refine_magika_label("markdown", &content).as_deref(),
             Some("python")
         );
-        assert_eq!(heuristic::detect(&content).as_deref(), Some("python"));
+        assert_eq!(
+            heuristic::detect(&content, false).as_deref(),
+            Some("python")
+        );
     }
     for (content, language) in [
         ("# install\npip install foo", "shell"),
@@ -233,7 +236,7 @@ fn comment_prefixed_commands_and_log_wrappers_avoid_markdown_locks() {
         for content in [content.to_owned(), content.replace('\n', "\r\n")] {
             assert_eq!(refine_magika_label("markdown", &content), None, "{content}");
             assert_ne!(
-                heuristic::detect(&content).as_deref(),
+                heuristic::detect(&content, false).as_deref(),
                 Some("markdown"),
                 "{content}"
             );
@@ -256,7 +259,10 @@ fn comment_prefixed_commands_and_log_wrappers_avoid_markdown_locks() {
             refine_magika_label("markdown", content).as_deref(),
             Some("markdown")
         );
-        assert_eq!(heuristic::detect(content).as_deref(), Some("markdown"));
+        assert_eq!(
+            heuristic::detect(content, false).as_deref(),
+            Some("markdown")
+        );
     }
 }
 
@@ -270,7 +276,7 @@ fn shell_sequence_sampling_drops_only_a_cut_final_line() {
                 format!("git push origin main{ending}").repeat(2)
             );
             assert_eq!(
-                heuristic::detect(&long_row).as_deref(),
+                heuristic::detect(&long_row, false).as_deref(),
                 Some("shell"),
                 "offset {offset} {ending:?}"
             );
@@ -578,7 +584,7 @@ fn json_lines_keep_format_identity_through_detection_and_export() {
         large_records.as_str(),
         two_large_records.as_str(),
     ] {
-        assert_eq!(heuristic::detect(content).as_deref(), Some("jsonl"));
+        assert_eq!(heuristic::detect(content, false).as_deref(), Some("jsonl"));
         for label in ["json", "jsonl"] {
             assert_eq!(
                 refine_magika_label(label, content).as_deref(),
@@ -594,7 +600,7 @@ fn json_lines_keep_format_identity_through_detection_and_export() {
         );
     }
     assert_eq!(
-        heuristic::detect("{\n\"name\":\"Ada\"\n}").as_deref(),
+        heuristic::detect("{\n\"name\":\"Ada\"\n}", false).as_deref(),
         Some("json")
     );
     for malformed in [
@@ -602,7 +608,10 @@ fn json_lines_keep_format_identity_through_detection_and_export() {
         "{\"name\":\"Ada\"}\n42",
         "{\"name\":\"Ada\"}\nnot a record",
     ] {
-        assert_ne!(heuristic::detect(malformed).as_deref(), Some("jsonl"));
+        assert_ne!(
+            heuristic::detect(malformed, false).as_deref(),
+            Some("jsonl")
+        );
     }
     for content in [
         large_records.replace('\n', "\r\n"),
@@ -698,7 +707,7 @@ impl Display for AppError {
         write!(f, "panic: {self}")
     }
 }"#;
-    assert_eq!(heuristic::detect(content).as_deref(), Some("rust"));
+    assert_eq!(heuristic::detect(content, false).as_deref(), Some("rust"));
     assert_eq!(detect_language(content).as_deref(), Some("rust"));
     assert_eq!(
         crate::semantic::derive(content, Some("rust")).kind,
@@ -808,7 +817,7 @@ fn magika_refinement_rejects_weak_yaml_shape() {
     );
     assert_eq!(refine_magika_label("yaml", "status report: done\n"), None);
     assert_eq!(
-        refine_magika_label("yaml", "```json\n{\"k\":1}\n```\n"),
+        detect_language("```json\n{\"k\":1}\n```\n"),
         Some("markdown".to_string())
     );
 }
