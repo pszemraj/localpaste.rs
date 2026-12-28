@@ -34,7 +34,7 @@ mod move_store {
         tables::{PASTES, REDB_FILE_NAME},
     };
     use redb::ReadableDatabase;
-    use std::{fs, path::Path};
+    use std::{fs, io::ErrorKind, path::Path, sync::Arc};
     use tempfile::TempPath;
 
     fn storage(err: impl std::fmt::Display) -> AppError {
@@ -55,7 +55,7 @@ mod move_store {
         let old = Path::new(&config.db_path);
         let original = old.join(REDB_FILE_NAME);
         let recovery = old.join(RECOVERY);
-        let old_guard = lock::acquire_owner_lock_for_lifetime(&config.db_path)?;
+        let old_guard = Arc::new(lock::acquire_owner_lock_for_lifetime(&config.db_path)?);
         // Another writer could have finished migrating since discovery.
         let selected = default_db_path().map_err(AppError::StorageMessage)?;
         if selected != config.db_path {
@@ -87,7 +87,16 @@ mod move_store {
         if let Err(err) = fs::create_dir_all(&target) {
             return fallback(storage(err));
         }
-        let guard = lock::acquire_owner_lock_for_lifetime(&target_path)?;
+        let guard = match lock::acquire_owner_lock_for_lifetime(&target_path) {
+            Ok(guard) => Arc::new(guard),
+            Err(err) => {
+                // A writer could hold any existing lock file. Fall back only if
+                // creating the lock failed and we can confirm there is no file.
+                let lock_absent = fs::symlink_metadata(lock::owner_lock_path(&target_path))
+                    .is_err_and(|lookup| lookup.kind() == ErrorKind::NotFound);
+                return if lock_absent { fallback(err) } else { Err(err) };
+            }
+        };
         if has_store(&target).map_err(storage)? {
             return Err(storage(
                 "Destination already contains a database. Set DB_PATH to choose a store.",
@@ -96,16 +105,31 @@ mod move_store {
         if let Err(err) = stage_copy(&original, &target) {
             return fallback(err);
         }
-        let db = Database::open_locked(&target_path, guard)?;
-        fs::File::open(&target)
-            .and_then(|file| file.sync_all())
-            .map_err(storage)?;
-        fs::rename(&original, &recovery).map_err(|err| {
-            storage(format!(
-                "Could not retire '{}': {err}. Both stores exist. Set DB_PATH to choose one.",
-                original.display()
-            ))
-        })?;
+        let finish = || -> Result<Database, AppError> {
+            let db = Database::open_locked(&target_path, Arc::clone(&guard))?;
+            fs::File::open(&target)
+                .and_then(|file| file.sync_all())
+                .map_err(storage)?;
+            fs::rename(&original, &recovery).map_err(|err| {
+                storage(format!("Could not retire '{}': {err}", original.display()))
+            })?;
+            Ok(db)
+        };
+        let db = match finish() {
+            Ok(db) => db,
+            Err(err) => {
+                // Both owner locks remain held, and stage_copy published this
+                // file without replacing any existing database.
+                let published = target.join(REDB_FILE_NAME);
+                fs::remove_file(&published).map_err(|cleanup_err| {
+                    AppError::StorageMessage(format!(
+                        "{err}. Could not remove migration copy '{}': {cleanup_err}. Set DB_PATH to choose a store.",
+                        published.display()
+                    ))
+                })?;
+                return Err(err);
+            }
+        };
         tracing::info!(
             "Moved default store to '{target_path}'. Recovery copy: '{}'",
             recovery.display()
@@ -147,7 +171,7 @@ mod tests {
         models::paste::{Paste, UpdatePasteRequest},
         test_support::with_db_init_test_lock,
     };
-    use std::{fs, path::Path};
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
     fn with_cache_store(run: impl FnOnce(&Path, &Path, &str)) {
         let _env = env_lock().lock().unwrap();
@@ -196,6 +220,16 @@ mod tests {
                 .content,
             "initial"
         );
+    }
+
+    fn with_read_only_directory<T>(path: &Path, run: impl FnOnce() -> T) -> Option<T> {
+        let original_permissions = fs::metadata(path).unwrap().permissions();
+        let read_only = fs::Permissions::from_mode(original_permissions.mode() & !0o222);
+        fs::set_permissions(path, read_only).unwrap();
+        // A privileged test runner can still create files in this directory.
+        let result = tempfile::tempfile_in(path).is_err().then(run);
+        fs::set_permissions(path, original_permissions).unwrap();
+        result
     }
 
     #[test]
@@ -281,6 +315,43 @@ mod tests {
             assert_eq!(Path::new(&config.db_path), old);
             assert_eq!(fs::read(new).unwrap(), b"occupied");
             assert!(!old.join("data.redb.before-migration").exists());
+        });
+    }
+
+    #[test]
+    fn read_only_empty_destination_preserves_source() {
+        with_cache_store(|old, new, id| {
+            fs::create_dir_all(new).unwrap();
+            let mut config = Config::from_env().unwrap();
+            let Some(opened) = with_read_only_directory(new, || config.open_database()) else {
+                return;
+            };
+            check_saved(&opened.unwrap(), id);
+            assert_eq!(Path::new(&config.db_path), old);
+            assert!(!new.join("data.redb").exists());
+            assert_eq!(Config::from_env().unwrap().db_path, config.db_path);
+        });
+    }
+
+    #[test]
+    fn failed_source_retirement_removes_published_copy_and_allows_retry() {
+        with_cache_store(|old, new, id| {
+            let mut config = Config::from_env().unwrap();
+            let Some(opened) = with_read_only_directory(old, || config.open_database()) else {
+                return;
+            };
+            let failure = opened.err().expect("read-only source cannot be retired");
+            assert!(
+                failure.to_string().contains("Could not retire"),
+                "{failure}"
+            );
+            assert!(!new.join("data.redb").exists());
+            assert!(old.join("data.redb").exists());
+            assert!(!old.join("data.redb.before-migration").exists());
+            let mut retry = Config::from_env().unwrap();
+            assert_eq!(Path::new(&retry.db_path), old);
+            check_saved(&retry.open_database().unwrap(), id);
+            assert_eq!(Path::new(&retry.db_path), new);
         });
     }
 
