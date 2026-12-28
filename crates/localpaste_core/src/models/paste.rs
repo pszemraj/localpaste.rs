@@ -43,6 +43,17 @@ pub struct PasteMeta {
     pub derived: DerivedMeta,
 }
 
+/// Unsaved editor state to preserve when restoring a historical snapshot.
+/// Names and tags belong to the paste itself, not to historical versions.
+#[derive(Debug)]
+pub struct RestoreDraft {
+    pub content: String,
+    pub language: Option<String>,
+    pub language_is_manual: bool,
+    pub name: Option<String>,
+    pub tags: Option<Vec<String>>,
+}
+
 /// Request payload for creating a paste.
 #[derive(Debug, Deserialize)]
 pub struct CreatePasteRequest {

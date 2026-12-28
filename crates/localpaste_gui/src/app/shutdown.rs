@@ -17,7 +17,8 @@ impl LocalPasteApp {
     /// Live replay preserves widget ownership and delivers clipboard output before
     /// saving a cut. A stalled load cancels closing without discarding its input.
     pub(super) fn finish_deferred_close(&mut self, ctx: &egui::Context) {
-        let pending_input = !self.deferred_discovery_events.is_empty()
+        let pending_input = self.restore_transition_active()
+            || !self.deferred_discovery_events.is_empty()
             || self.deferred_editor_input_awaits_load()
             || self
                 .pending_picker_open
@@ -35,7 +36,11 @@ impl LocalPasteApp {
                 .get_or_insert_with(Instant::now);
             if started.elapsed() >= SHUTDOWN_SAVE_FLUSH_TIMEOUT {
                 self.deferred_close_started_at = None;
-                self.notify("Close canceled: waiting for pending editor input. Try again after the paste loads.");
+                self.notify(if self.restore_transition_active() {
+                    "Close canceled: waiting for restore to finish."
+                } else {
+                    "Close canceled: waiting for pending editor input. Try again after the paste loads."
+                });
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.request_repaint_after(Duration::from_millis(25));
@@ -59,7 +64,10 @@ impl LocalPasteApp {
         // legitimately leave the editor dirty again when newer local edits exist.
         while Instant::now() < deadline {
             self.apply_deferred_editor_input_for_shutdown(&ctx);
-            if self.save_status == SaveStatus::Dirty && !self.save_in_flight {
+            if !self.restore_transition_active()
+                && self.save_status == SaveStatus::Dirty
+                && !self.save_in_flight
+            {
                 self.save_now();
                 if self.save_status == SaveStatus::Dirty
                     && !self.save_in_flight
@@ -70,7 +78,10 @@ impl LocalPasteApp {
                 }
             }
 
-            if self.metadata_dirty && !self.metadata_save_in_flight {
+            if !self.restore_transition_active()
+                && self.metadata_dirty
+                && !self.metadata_save_in_flight
+            {
                 self.save_metadata_now();
                 if self.metadata_dirty
                     && !self.metadata_save_in_flight
@@ -81,7 +92,8 @@ impl LocalPasteApp {
                 }
             }
 
-            let awaiting_load = self.deferred_editor_input_awaits_load();
+            let awaiting_load =
+                self.restore_transition_active() || self.deferred_editor_input_awaits_load();
             let settled = !self.save_in_flight
                 && !self.metadata_save_in_flight
                 && self.save_status != SaveStatus::Dirty
@@ -139,12 +151,12 @@ impl LocalPasteApp {
     /// Applies editor input that a frame would have applied once its paste loaded.
     ///
     /// Overlays no longer own the keyboard once the app exits, so only a
-    /// version reset, which replaces the buffer, holds the input back.
+    /// version restore, which replaces the buffer, holds the input back.
     /// A queued append predates any input the picker retains for the same
     /// paste, because the picker retains `Ctrl/Cmd+Shift+V` itself, so the
     /// append applies first, as it does in a frame.
     fn apply_deferred_editor_input_for_shutdown(&mut self, ctx: &egui::Context) {
-        if self.reset_transition_active() || self.history_reset_flush_active() {
+        if self.restore_transition_active() {
             return;
         }
         if self.pending_editor_paste_target_loaded() {

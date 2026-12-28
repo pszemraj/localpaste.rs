@@ -664,9 +664,9 @@ fn keyboard_overlay_open_excludes_properties_drawer_but_includes_modal_overlays(
     assert!(harness.app.keyboard_overlay_open());
     harness.app.version_ui.diff_modal_open = false;
 
-    harness.app.version_ui.history_reset_confirm_open = true;
+    harness.app.version_ui.history_restore_confirm_open = true;
     assert!(harness.app.keyboard_overlay_open());
-    harness.app.version_ui.history_reset_confirm_open = false;
+    harness.app.version_ui.history_restore_confirm_open = false;
 
     harness.app.command_palette_open = true;
     assert!(harness.app.keyboard_overlay_open());
@@ -775,7 +775,7 @@ fn opening_version_overlay_cancels_pending_selection_switch_before_save_ack() {
 }
 
 #[test]
-fn version_overlay_allows_content_and_metadata_persistence_dispatches() {
+fn diff_allows_autosave_and_history_allows_explicit_saves() {
     enum SaveCase {
         Autosave,
         ManualContent,
@@ -788,7 +788,8 @@ fn version_overlay_allows_content_and_metadata_persistence_dispatches() {
         SaveCase::Metadata,
     ] {
         let mut harness = make_app();
-        harness.app.version_ui.history_modal_open = true;
+        harness.app.version_ui.diff_modal_open = matches!(case, SaveCase::Autosave);
+        harness.app.version_ui.history_modal_open = !harness.app.version_ui.diff_modal_open;
 
         match case {
             SaveCase::Autosave => {

@@ -184,7 +184,7 @@ pub(super) mod editor_panel;
 pub(super) mod editor_panel_virtual;
 /// Editor toolbar: metadata fields, tag chips, and paste actions.
 pub(super) mod editor_toolbar;
-/// Detached version-history modal for historical snapshots/reset.
+/// Detached version-history modal for historical snapshots/restore.
 pub(super) mod history_modal;
 /// Separate paste discovery and result actions.
 pub(super) mod paste_picker;

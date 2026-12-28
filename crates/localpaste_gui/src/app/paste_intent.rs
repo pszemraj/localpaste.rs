@@ -343,7 +343,7 @@ impl LocalPasteApp {
             return false;
         }
         if self.mutation_shortcut_block_reason().is_some() || self.keyboard_overlay_open() {
-            // Overlay ownership and reset fences also cancel older clipboard
+            // Overlay ownership and restore fences also cancel older clipboard
             // intents whose payload arrives after the overlay opens.
             self.cancel_paste_as_new_intent();
             return false;

@@ -323,6 +323,45 @@ pub async fn get_paste_version(
     Ok(Json(snapshot))
 }
 
+/// Restore a snapshot and archive the outgoing head under normal retention.
+///
+/// # Arguments
+/// - `state`: Application state.
+/// - `id`: Paste identifier from the path.
+/// - `version_id_ms`: Target version id from the path.
+///
+/// # Returns
+/// Updated canonical paste row as JSON.
+///
+/// # Errors
+/// Returns an error if paste/version does not exist, is locked, or restore fails.
+pub async fn restore_paste_version(
+    State(state): State<AppState>,
+    Path((id, version_id_ms)): Path<(String, u64)>,
+) -> Result<Json<Paste>, HttpError> {
+    with_version_mutation(&state, &id, || {
+        state
+            .db
+            .pastes
+            .restore_version(&id, version_id_ms, state.config.max_paste_size, None)
+    })
+}
+
+/// Apply either history operation under the same edit lock as other API writes.
+fn with_version_mutation(
+    state: &AppState,
+    id: &str,
+    apply: impl FnOnce() -> Result<Option<Paste>, AppError>,
+) -> Result<Json<Paste>, HttpError> {
+    let _mutation_guard = crate::locks::acquire_paste_mutation_guard(
+        state.locks.as_ref(),
+        id,
+        "Paste is currently open for editing.",
+        None,
+    )?;
+    Ok(Json(apply()?.ok_or(AppError::NotFound)?))
+}
+
 /// Reset current paste content to a historical version and prune newer versions.
 ///
 /// # Arguments
@@ -339,18 +378,12 @@ pub async fn reset_hard_paste_version(
     State(state): State<AppState>,
     Path((id, version_id_ms)): Path<(String, u64)>,
 ) -> Result<Json<Paste>, HttpError> {
-    let _mutation_guard = crate::locks::acquire_paste_mutation_guard(
-        state.locks.as_ref(),
-        id.as_str(),
-        "Paste is currently open for editing.",
-        None,
-    )?;
-    let paste = state
-        .db
-        .pastes
-        .reset_hard_to_version(id.as_str(), version_id_ms, state.config.max_paste_size)?
-        .ok_or(AppError::NotFound)?;
-    Ok(Json(paste))
+    with_version_mutation(&state, &id, || {
+        state
+            .db
+            .pastes
+            .reset_hard_to_version(&id, version_id_ms, state.config.max_paste_size)
+    })
 }
 
 /// Duplicate a historical version into a new paste.

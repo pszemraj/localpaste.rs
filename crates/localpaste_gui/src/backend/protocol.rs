@@ -47,11 +47,7 @@ pub enum CoreCmd {
     /// Persist updated content for an existing paste using a rope snapshot.
     ///
     /// This keeps rope->string materialization off the UI thread.
-    UpdatePasteVirtual {
-        id: String,
-        content: Rope,
-        protected_version_id_ms: Option<u64>,
-    },
+    UpdatePasteVirtual { id: String, content: Rope },
     /// Persist metadata changes for an existing paste.
     UpdatePasteMeta {
         id: String,
@@ -69,14 +65,11 @@ pub enum CoreCmd {
     ListPasteVersions { id: String, limit: usize },
     /// Load one historical version snapshot.
     GetPasteVersion { id: String, version_id_ms: u64 },
-    /// Reset current paste content to a historical version.
-    ///
-    /// `preserve_current_head` archives the outgoing head as a recovery snapshot
-    /// before the selected historical version becomes current.
-    ResetPasteHardToVersion {
+    /// Restore a version and atomically archive the saved body and optional draft.
+    RestoreVersion {
         id: String,
         version_id_ms: u64,
-        preserve_current_head: bool,
+        draft: Option<localpaste_core::models::paste::RestoreDraft>,
     },
     /// Duplicate a paste from a historical version snapshot.
     DuplicatePasteVersion {
@@ -184,8 +177,10 @@ pub enum CoreEvent {
     PasteCreated { paste: Paste },
     /// Response confirming a paste was updated.
     PasteSaved { paste: Paste },
-    /// Response confirming a paste was reset to a historical version.
-    PasteResetToVersion { paste: Paste },
+    /// Response confirming a paste was restored to a historical version.
+    PasteVersionRestored { paste: Paste },
+    /// Failed restore, scoped to its subject so the draft stays editable.
+    PasteVersionRestoreFailed { id: String, message: String },
     /// Response confirming a paste's metadata was updated.
     PasteMetaSaved { paste: Paste },
     /// Response confirming a paste was deleted.

@@ -1,7 +1,7 @@
 //! Helper functions shared by paste storage operations.
 
 use crate::db::versioning::{
-    decode_version_meta_list, encode_version_meta_list, prune_version_meta_to_limit_preserving,
+    decode_version_meta_list, encode_version_meta_list, prune_version_meta_to_limit,
 };
 use crate::detection::auto_detect_language;
 use crate::error::AppError;
@@ -133,7 +133,6 @@ pub(crate) fn discard_paste_versions_for_delete(
 /// - `paste_id`: Paste id whose version rows should be pruned.
 /// - `version_items`: Newest-first version metadata rows to prune in place.
 /// - `retention_limit`: Maximum number of newest snapshots to retain.
-/// - `protected_version_id_ms`: Optional version id that must survive pruning.
 ///
 /// # Returns
 /// `Ok(())` after pruned content rows are removed and metadata is persisted.
@@ -146,13 +145,8 @@ pub(crate) fn prune_and_persist_version_meta(
     paste_id: &str,
     version_items: &mut Vec<VersionMeta>,
     retention_limit: usize,
-    protected_version_id_ms: Option<u64>,
 ) -> Result<(), AppError> {
-    for pruned in prune_version_meta_to_limit_preserving(
-        version_items,
-        retention_limit,
-        protected_version_id_ms,
-    ) {
+    for pruned in prune_version_meta_to_limit(version_items, retention_limit) {
         let _ = versions_content.remove((paste_id, pruned.version_id_ms))?;
     }
     let encoded_versions = encode_version_meta_list(version_items)?;
@@ -632,21 +626,6 @@ pub(super) fn contains_search(haystack: &str, query: &str, case_sensitive: bool)
     } else {
         contains_case_insensitive(haystack, query)
     }
-}
-
-/// Returns `true` when a paste's current folder assignment matches expectation.
-///
-/// # Arguments
-/// - `current_folder_id`: Current folder id on the paste.
-/// - `expected_folder_id`: Expected folder id for the operation.
-///
-/// # Returns
-/// `true` when both optional folder ids are equal.
-pub(super) fn folder_matches_expected(
-    current_folder_id: Option<&str>,
-    expected_folder_id: Option<&str>,
-) -> bool {
-    current_folder_id == expected_folder_id
 }
 
 /// Deserializes a [`Paste`] row, with compatibility for legacy serialized rows.

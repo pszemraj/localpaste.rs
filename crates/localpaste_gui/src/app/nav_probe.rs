@@ -302,8 +302,8 @@ impl LocalPasteApp {
         self.command_palette_open = false;
         self.properties_drawer_open = false;
         self.version_ui.history_modal_open = false;
-        self.version_ui.history_reset_confirm_open = false;
-        self.version_ui.history_reset_confirm_target = None;
+        self.version_ui.history_restore_confirm_open = false;
+        self.version_ui.history_restore_confirm_target = None;
         self.version_ui.diff_modal_open = false;
         self.version_ui.diff_query.clear();
         self.version_ui.diff_target_id = None;

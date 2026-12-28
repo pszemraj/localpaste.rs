@@ -44,7 +44,9 @@ Retained history and delete-undo data (not reconstructible from the active paste
 
 A content-changing write archives the outgoing content as a snapshot in the same transaction, except when it matches the latest snapshot or the latest snapshot is younger than `LOCALPASTE_VERSION_INTERVAL_SECS`. The first change to a paste always records one. Retention pruning removes the oldest snapshot metadata and content rows in the same transaction. A write also prunes a history that exceeds a lowered `LOCALPASTE_VERSION_RETENTION_LIMIT`, even when it records no new snapshot. Both settings are listed in [security.md](security.md#environment-variables).
 
-A hard reset to a snapshot removes the snapshots newer than it. The GUI first keeps the replaced content as a snapshot so it stays recoverable; the API's `reset-hard` endpoint does not.
+**Restore this version** in History, `lpaste restore` and the API's `restore` endpoint replace the body and language settings while keeping the paste's identity, title, tags and folder. Restore archives the outgoing saved state and any distinct editor draft, even within the snapshot interval. It keeps the selected and intervening snapshots and applies normal retention once, newest first. With a limit of one, only the latest recovery snapshot survives. The entire restore commits together.
+
+**Hard reset** is destructive and available only through the CLI and API. It removes the selected snapshot and all newer snapshots from history and keeps no recovery copy of the outgoing paste.
 
 ### Delete Undo Staging
 

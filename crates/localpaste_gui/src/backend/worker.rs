@@ -312,12 +312,8 @@ fn dispatch_command(state: &mut WorkerState, cmd: CoreCmd) -> bool {
             paste::handle_create_paste(state, content);
             true
         }
-        CoreCmd::UpdatePasteVirtual {
-            id,
-            content,
-            protected_version_id_ms,
-        } => {
-            paste::handle_update_paste_virtual(state, id, content, protected_version_id_ms);
+        CoreCmd::UpdatePasteVirtual { id, content } => {
+            paste::handle_update_paste_virtual(state, id, content);
             true
         }
         CoreCmd::UpdatePasteMeta {
@@ -355,17 +351,12 @@ fn dispatch_command(state: &mut WorkerState, cmd: CoreCmd) -> bool {
             paste::handle_get_paste_version(state, id, version_id_ms);
             true
         }
-        CoreCmd::ResetPasteHardToVersion {
+        CoreCmd::RestoreVersion {
             id,
             version_id_ms,
-            preserve_current_head,
+            draft,
         } => {
-            paste::handle_reset_paste_hard_to_version(
-                state,
-                id,
-                version_id_ms,
-                preserve_current_head,
-            );
+            paste::handle_restore_version(state, id, version_id_ms, draft);
             true
         }
         CoreCmd::DuplicatePasteVersion {

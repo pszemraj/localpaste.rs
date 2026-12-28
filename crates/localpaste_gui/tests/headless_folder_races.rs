@@ -50,7 +50,6 @@ fn backend_virtual_update_and_api_delete_race_keeps_consistent_visibility() {
         .send(CoreCmd::UpdatePasteVirtual {
             id: paste_id.clone(),
             content: Rope::from_str("race-virtual-update"),
-            protected_version_id_ms: None,
         })
         .expect("send virtual update");
 

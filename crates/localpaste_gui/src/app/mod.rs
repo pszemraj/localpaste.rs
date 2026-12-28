@@ -666,7 +666,7 @@ impl eframe::App for LocalPasteApp {
                 self.last_interaction_at = Some(Instant::now());
             }
             // These fallback shortcuts bypass the primary event-to-command path, so they
-            // must honor the same modal/reset fence as the main virtual-editor extractor.
+            // must honor the same modal/restore fence as the main virtual-editor extractor.
             if input.events.iter().any(|event| {
                 matches!(event, egui::Event::Copy)
                     || matches!(event, egui::Event::Key {

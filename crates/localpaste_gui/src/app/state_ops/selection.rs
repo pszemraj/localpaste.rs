@@ -13,7 +13,7 @@ impl LocalPasteApp {
             return false;
         }
         // Detached version workflows own the current subject paste; switching away would
-        // invalidate the open modal context and, during reset, release the held lock too early.
+        // invalidate the open modal context and, during restore, release the held lock too early.
         if self.selection_transition_block_reason().is_some() {
             self.set_selection_transition_blocked_status();
             return false;

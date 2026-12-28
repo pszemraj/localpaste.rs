@@ -25,8 +25,8 @@ use redb::{ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetada
 use std::sync::Arc;
 
 use self::helpers::{
-    deserialize_meta, finalize_meta_search_results, folder_matches_expected, meta_matches_filters,
-    push_ranked_meta_top_k, score_meta_match, score_paste_match,
+    deserialize_meta, finalize_meta_search_results, meta_matches_filters, push_ranked_meta_top_k,
+    score_meta_match, score_paste_match,
 };
 
 pub(crate) use self::helpers::discard_paste_versions_for_delete;
@@ -252,41 +252,6 @@ impl PasteDb {
     /// # Errors
     /// Returns an error when storage access or serialization fails.
     pub fn update(&self, id: &str, update: UpdatePasteRequest) -> Result<Option<Paste>, AppError> {
-        self.update_inner(id, None, update, None)
-    }
-
-    /// Update a paste while preserving one historical version during retention pruning.
-    ///
-    /// Normal updates should call [`Self::update`]. This opt-in path exists for
-    /// save-before-reset workflows where the user already confirmed a reset
-    /// target and the current save may otherwise prune that target first.
-    ///
-    /// # Arguments
-    /// - `id`: Paste id to update.
-    /// - `update`: Update payload.
-    /// - `protected_version_id_ms`: Historical version id that must survive this update.
-    ///
-    /// # Returns
-    /// `Ok(Some(paste))` when updated, `Ok(None)` when missing.
-    ///
-    /// # Errors
-    /// Returns an error when storage access or serialization fails.
-    pub fn update_preserving_version(
-        &self,
-        id: &str,
-        update: UpdatePasteRequest,
-        protected_version_id_ms: u64,
-    ) -> Result<Option<Paste>, AppError> {
-        self.update_inner(id, None, update, Some(protected_version_id_ms))
-    }
-
-    fn update_inner(
-        &self,
-        id: &str,
-        expected_folder: Option<Option<&str>>,
-        update: UpdatePasteRequest,
-        protected_version_id_ms: Option<u64>,
-    ) -> Result<Option<Paste>, AppError> {
         Self::reject_direct_folder_operation(
             update.folder_id.is_some(),
             "Direct folder updates via PasteDb::update are not allowed; use TransactionOps::move_paste_between_folders",
@@ -304,15 +269,8 @@ impl PasteDb {
                 return Ok(None);
             };
             let mut paste = deserialize_paste(old_guard.value())?;
-            let old_folder = paste.folder_id.clone();
             let old_recency_key = reverse_timestamp_key(paste.updated_at);
             drop(old_guard);
-
-            if let Some(expected) = expected_folder {
-                if !folder_matches_expected(old_folder.as_deref(), expected) {
-                    return Ok(None);
-                }
-            }
 
             let old_content = paste.content.clone();
             let old_language = paste.language.clone();
@@ -353,7 +311,6 @@ impl PasteDb {
                     id,
                     &mut version_items,
                     self.version_retention_limit(),
-                    protected_version_id_ms,
                 )?;
             }
 

@@ -31,7 +31,6 @@
 - [ ] Add low-cost semantic drift detection for `pastes_meta` rows (without full content deserialization in list/search hot paths), e.g. metadata hash/version marker validation at write/reconcile time.
 - [ ] Migrate remaining test-only delete-undo bundle/capped coverage to the persisted staged-token restore APIs, then remove the `#[cfg(test)]` bundle helpers if they no longer protect distinct invariants.
 - [ ] Add a muted second sidebar metadata line when a derived handle exists.
-- [ ] Split history-reset worker failures out from generic `CoreErrorSource::SaveContent` so reset-specific UI transitions and error reporting do not rely on shared save-content handling.
 - [ ] Evaluate code-editor-style smart Home behavior for the virtual editor (first non-whitespace <-> column 0) without regressing platform-native line/document key bindings.
 - [ ] Decide whether sidebar recency grouping should keep the current rolling seven-day `This Week` behavior, switch to local-calendar week semantics, or rename the bucket to `Last 7 Days`.
 - [ ] Define the virtual editor accessibility contract and decide whether to publish a read-only AccessKit text node with caret/selection metadata, or document bespoke editor screen-reader support as out of scope for the current local-tool UX.
@@ -39,6 +38,7 @@
 - [ ] Make backup creation crash-safe via temp-directory staging + atomic rename, and define cleanup rules for interrupted backup artifacts.
 - [ ] Add schema-repair backup retention/rotation so repeated upgrades cannot accumulate unbounded snapshots in the DB directory.
 - [ ] Add structured output mode (`--output json`) for `check-ast-dupes` with stable category/severity/score fields and policy-aware `--fail-on-findings` handling.
+- [ ] Keep the two short version handlers in `localpaste_server/src/handlers/paste.rs` separate while Restore and hard reset have distinct routes. The AST audit matches the Axum wrappers. Both already share locking and error handling in `with_version_mutation`. Revisit if more version writes are added.
 - [ ] Revisit `check-ast-dupes --include-tests` duplicate/near-miss navigation and discovery input pairs only if a measured cleanup reduces LOC or clarifies behavior: `localpaste_gui/src/app/tests/{keyboard_navigation_audit,discovery_input_order}.rs` covers distinct cursor, event-order, and IME transitions that should stay explicit unless a better structure preserves the invariants. Shared frame/setup code accounts for the discovery-test findings.
 - [ ] Keep the test-inclusive AST similarities in `localpaste_gui/src/app/tests/editor_find.rs` (body-match selection versus metadata-only query) and `localpaste_core/src/detection/classification_tests.rs` (tabbed notes versus sentence-case lists) explicit until consolidation preserves their distinct assertions with less setup. These are fixture similarities, with no shared production implementation to consolidate.
 - [ ] Add local doc/help contract checks (verify key `--help` sections and command examples stay synchronized with behavior).

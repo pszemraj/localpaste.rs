@@ -661,7 +661,6 @@ impl TransactionOps {
                     paste_id,
                     &mut version_items,
                     version_retention_limit,
-                    None,
                 )?;
             }
 

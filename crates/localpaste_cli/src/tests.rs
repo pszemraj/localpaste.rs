@@ -512,6 +512,14 @@ fn cli_parses_diff_equal_and_reset_commands() {
         _ => panic!("expected equal command"),
     }
 
+    let restore = Cli::try_parse_from(["lpaste", "restore", "abc", "123"]).unwrap();
+    assert!(matches!(
+        restore.command,
+        Commands::Restore {
+            version_id_ms: 123,
+            ..
+        }
+    ));
     let reset = Cli::try_parse_from(["lpaste", "reset-hard", "abc", "123", "--yes"])
         .expect("cli should parse reset-hard");
     match reset.command {

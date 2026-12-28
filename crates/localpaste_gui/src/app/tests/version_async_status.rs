@@ -19,7 +19,7 @@ fn version_modal_failure_cleanup_is_scoped_to_the_matching_request() {
             language_is_manual: false,
             content: "text".to_string(),
         });
-    harness.app.version_ui.history_reset_in_flight_paste_id = Some("alpha".to_string());
+    harness.app.version_ui.history_restore_in_flight_paste_id = Some("alpha".to_string());
 
     harness.app.apply_event(CoreEvent::DiffTargetLoadFailed {
         id: "beta".to_string(),
@@ -63,12 +63,19 @@ fn version_modal_failure_cleanup_is_scoped_to_the_matching_request() {
 
     harness.app.apply_event(CoreEvent::Error {
         source: crate::backend::CoreErrorSource::SaveContent,
-        message: "reset failed".to_string(),
+        message: "unrelated save failed".to_string(),
     });
+    assert!(harness.app.restore_transition_active());
+    harness
+        .app
+        .apply_event(CoreEvent::PasteVersionRestoreFailed {
+            id: "alpha".to_string(),
+            message: "restore failed".to_string(),
+        });
     assert!(harness
         .app
         .version_ui
-        .history_reset_in_flight_paste_id
+        .history_restore_in_flight_paste_id
         .is_none());
 }
 

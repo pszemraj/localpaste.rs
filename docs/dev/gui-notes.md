@@ -170,7 +170,7 @@ Routine confirmations and progress, such as `Copied paste content.` or `Saving c
 
 The app has a single dark palette. It selects the dark theme before installing custom fonts and spacing, so a light system theme cannot replace it, and editor geometry uses the resolved font if the named Editor text style is missing.
 
-Every floating window (the command palette, paste picker, shortcut help, History, Diff, and the reset confirmation) shows its title bar through one helper, `ModalWindowExt::show_modal` in [`ui/mod.rs`](../../crates/localpaste_gui/src/app/ui/mod.rs): the topmost window's title bar is filled with `COLOR_MODAL_CHROME`, no window can be collapsed, and windows that close by mouse keep their close button. The chrome applies only to the title bar; window content keeps the app's widget colors.
+Every floating window (the command palette, paste picker, shortcut help, History, Diff, and the restore confirmation) shows its title bar through one helper, `ModalWindowExt::show_modal` in [`ui/mod.rs`](../../crates/localpaste_gui/src/app/ui/mod.rs): the topmost window's title bar is filled with `COLOR_MODAL_CHROME`, no window can be collapsed, and windows that close by mouse keep their close button. The chrome applies only to the title bar; window content keeps the app's widget colors.
 
 Startup reopens the paste that was open when the app last closed, along with the smart and language filters. If that paste no longer exists, for example after `lpaste delete` while the app was closed, the selection clears without a deletion message; a paste deleted while open still reports it.
 
@@ -195,17 +195,17 @@ GUI state belongs to the database it was saved with: the open paste and filters 
   - `Current working copy` is index `0` and previews the live editor contents (captioned `Current editor contents`, saved or not),
   - stored snapshots are normally older-only entries; each row reads like `3 min ago | 705 B | rust` (a date once the version is a week old) and shows its local save time on hover, and the selected snapshot is captioned with the same age, its local save time, and its size, such as `Saved 3 min ago · Oct 10, 2026, 6:12 PM · 705 B`,
   - `Duplicate as New Paste` copies the selected snapshot into a new paste,
-  - reset saves a dirty draft first, then restores the selected snapshot while keeping the outgoing head recoverable ([Version History Storage](../storage.md#version-history-storage)).
-- History, Diff, and reset-confirm windows fence background mutations:
+  - **Restore this version** asks for confirmation and archives the saved body and any distinct working copy in the same transaction that restores the chosen snapshot ([Version History Storage](../storage.md#version-history-storage)).
+- History, Diff, and restore confirmation windows fence background mutations:
   - create/delete/paste-into-editor and other destructive workflow shortcuts are blocked while a version window is open; the reason ("Close History or Diff to create, edit, or delete pastes.") appears in the status bar when one is attempted, beside the open paste's id under the editor toolbar, and on hover over the disabled sidebar New and Delete buttons. None of these add a row, so the page behind History and Diff never moves when they open or close,
-  - autosave and explicit save still persist already-dirty content/metadata while a version window is open,
+  - History pauses autosave until closed, including during confirmation. Explicit Save and closing the app still save the draft. Diff leaves autosave running,
   - selection changes and automatic reselection are blocked while a version window is open; a refused sidebar selection preserves the picker-opened document and its pending input and reports "Close History or Diff to switch pastes.",
-  - the selected paste stays pinned during a queued hard reset,
-  - the selected paste is temporarily read-only until reset success/error arrives.
+  - the selected paste stays pinned during a restore,
+  - the selected paste is temporarily read-only until the restore succeeds or fails. A close request waits for the result. A failed restore leaves the draft open.
 - Diff preview generation runs on the backend worker against frozen left/right text snapshots; the UI only renders cached results.
 - Removed and added rows in the line diff sit on full-width red and green tints (`COLOR_DIFF_REMOVED_BG`, `COLOR_DIFF_ADDED_BG` in [ui-palette.md](ui-palette.md)) that cover the row gap, so a run of changes reads as one band.
 - Each diff row is one unwrapped line: a line wider than the preview ends in an ellipsis instead of wrapping or scrolling sideways, and only its first `MAX_RENDER_CHARS_PER_LINE` characters are laid out. When the two sides together exceed `MAX_DIFF_INPUT_BYTES`, or the diff has more than `MAX_INLINE_DIFF_LINES` rows, the window shows a capped-preview message with the sizes instead of rows.
-- Reset and snapshot loading clear their in-flight UI state only for matching version-load/reset failures so unrelated backend errors cannot tear down the modal context.
+- Restore and snapshot loading clear their in-flight UI state only for matching version-load/restore failures so unrelated backend errors cannot tear down the modal context.
 
 ## Language/Highlight QA (Magika + Fallback)
 
@@ -319,7 +319,7 @@ Run this end-to-end pass when a change touches GUI interaction or state logic.
     - Open `Diff` from the toolbar, pick a candidate, pick a different one, then close and reopen it: the window opens at full height and never moves or resizes. Open `History` and select an older version: same.
     - Open `History`, navigate with `Older/Newer`, duplicate a historical snapshot, and verify a new paste is created.
     - With Documents active, open a Code paste from the picker, then History or Diff. Move or resize the window to expose a sidebar row, click it, then press Escape. The refused click must leave the Code paste open.
-    - Trigger reset-to-version and verify current paste updates to the selected snapshot.
+    - Edit the body, open History before autosave, and choose **Restore this version**. Cancel once with Escape, then confirm. Check the selected text and language, reopen History, and verify the previous saved version and draft are recoverable after restarting.
 17. Persistence check:
     - Close GUI and relaunch with the same `DB_PATH`; verify seeded/edited content persists.
 

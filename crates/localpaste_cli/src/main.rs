@@ -151,7 +151,14 @@ enum Commands {
         #[arg(long)]
         right_version: Option<u64>,
     },
-    /// Reset a paste to a stored historical version and discard newer history.
+    /// Restore a version, keeping the outgoing paste and history subject to retention.
+    Restore {
+        /// Paste id to restore.
+        id: String,
+        /// Historical version timestamp id in milliseconds.
+        version_id_ms: u64,
+    },
+    /// Discard the outgoing paste and remove the target and newer snapshots from history.
     ResetHard {
         /// Paste id to reset.
         id: String,
@@ -215,7 +222,8 @@ enum ApiCommand {
         left_version: Option<u64>,
         right_version: Option<u64>,
     },
-    ResetHard {
+    ApplyVersion {
+        hard_reset: bool,
         id: String,
         version_id_ms: u64,
     },
@@ -285,9 +293,18 @@ fn classify_command(command: Commands) -> Result<ApiCommand, Shell> {
             left_version,
             right_version,
         }),
+        Commands::Restore { id, version_id_ms } => Ok(ApiCommand::ApplyVersion {
+            id,
+            version_id_ms,
+            hard_reset: false,
+        }),
         Commands::ResetHard {
             id, version_id_ms, ..
-        } => Ok(ApiCommand::ResetHard { id, version_id_ms }),
+        } => Ok(ApiCommand::ApplyVersion {
+            id,
+            version_id_ms,
+            hard_reset: true,
+        }),
         Commands::DuplicateVersion {
             id,
             version_id_ms,
@@ -716,35 +733,43 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             std::process::exit(if equal.equal { 0 } else { 1 });
         }
-        ApiCommand::ResetHard { id, version_id_ms } => {
+        ApiCommand::ApplyVersion {
+            id,
+            version_id_ms,
+            hard_reset,
+        } => {
+            let (action, label, verb) = if hard_reset {
+                ("reset-hard", "Reset hard", "Reset")
+            } else {
+                ("restore", "Restore", "Restored")
+            };
             let version_segment = version_id_ms.to_string();
             let endpoint = api_url_or_exit(
                 &server,
-                "Reset hard",
+                label,
                 &[
                     "api",
                     "paste",
                     id.as_str(),
                     "versions",
                     version_segment.as_str(),
-                    "reset-hard",
+                    action,
                 ],
             );
             let request_start = Instant::now();
-            let res =
-                send_or_exit(client.post(endpoint), "Reset hard", source, server.as_str()).await;
+            let res = send_or_exit(client.post(endpoint), label, source, server.as_str()).await;
             let request_elapsed = request_start.elapsed();
-            let res = ensure_success_or_exit(res, "Reset hard").await;
+            let res = ensure_success_or_exit(res, label).await;
 
             let parse_start = Instant::now();
             let paste: Value = res.json().await?;
             let parse_elapsed = parse_start.elapsed();
-            log_timing_parts(timing, "reset-hard", request_elapsed, Some(parse_elapsed));
+            log_timing_parts(timing, action, request_elapsed, Some(parse_elapsed));
 
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&paste)?)?;
             } else {
-                writeln!(out, "Reset paste {} to version {}.", id, version_id_ms)?;
+                writeln!(out, "{verb} paste {} to version {}.", id, version_id_ms)?;
             }
         }
         ApiCommand::DuplicateVersion {

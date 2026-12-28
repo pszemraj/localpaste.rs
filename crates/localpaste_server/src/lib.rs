@@ -227,6 +227,10 @@ fn create_app_with_cors(state: AppState, allow_public_access: bool, listener_por
             get(handlers::paste::get_paste_version),
         )
         .route(
+            "/api/paste/:id/versions/:version_id_ms/restore",
+            post(handlers::paste::restore_paste_version),
+        )
+        .route(
             "/api/paste/:id/versions/:version_id_ms/reset-hard",
             post(handlers::paste::reset_hard_paste_version),
         )

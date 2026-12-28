@@ -149,13 +149,7 @@ pub(super) fn handle_create_paste(state: &mut WorkerState, content: String) {
     }
 }
 
-fn apply_content_update(
-    state: &mut WorkerState,
-    id: String,
-    content: String,
-    protected_version_id_ms: Option<u64>,
-    log_label: &str,
-) {
+fn apply_content_update(state: &mut WorkerState, id: String, content: String, log_label: &str) {
     if let Some(message) = paste_content_size_error(content.len(), state.max_paste_size) {
         send_error(&state.evt_tx, CoreErrorSource::SaveContent, message);
         return;
@@ -184,14 +178,7 @@ fn apply_content_update(
             return;
         }
     };
-    let update_result = if let Some(protected_version_id_ms) = protected_version_id_ms {
-        state
-            .db
-            .pastes
-            .update_preserving_version(&id, update, protected_version_id_ms)
-    } else {
-        state.db.pastes.update(&id, update)
-    };
+    let update_result = state.db.pastes.update(&id, update);
     match update_result {
         Ok(Some(paste)) => {
             state.query_cache.invalidate();
@@ -218,12 +205,7 @@ fn apply_content_update(
 /// - `state`: Worker state containing db, locks, and event channel handles.
 /// - `id`: Target paste id.
 /// - `content`: Replacement content stored as a rope buffer.
-pub(super) fn handle_update_paste_virtual(
-    state: &mut WorkerState,
-    id: String,
-    content: Rope,
-    protected_version_id_ms: Option<u64>,
-) {
+pub(super) fn handle_update_paste_virtual(state: &mut WorkerState, id: String, content: Rope) {
     if let Some(message) = paste_content_size_error(content.len_bytes(), state.max_paste_size) {
         send_error(&state.evt_tx, CoreErrorSource::SaveContent, message);
         return;
@@ -232,7 +214,6 @@ pub(super) fn handle_update_paste_virtual(
         state,
         id,
         content.to_string(),
-        protected_version_id_ms,
         "backend virtual update failed",
     );
 }
@@ -559,84 +540,45 @@ pub(super) fn handle_get_paste_version(state: &mut WorkerState, id: String, vers
     }
 }
 
-/// Resets current paste content to a historical version.
+/// Restore a historical snapshot under the editor's existing lock.
 ///
 /// # Arguments
-/// - `state`: Worker state containing db, locks, and event channel handles.
-/// - `id`: Target paste id.
-/// - `version_id_ms`: Historical version id used as reset target.
-pub(super) fn handle_reset_paste_hard_to_version(
+/// - `state`: Database and backend event channel.
+/// - `id`: Paste being edited.
+/// - `version_id_ms`: Confirmed snapshot.
+/// - `draft`: Editor changes to preserve before replacing the head.
+pub(super) fn handle_restore_version(
     state: &mut WorkerState,
     id: String,
     version_id_ms: u64,
-    preserve_current_head: bool,
+    draft: Option<paste::RestoreDraft>,
 ) {
-    let reset_result = {
-        let _mutation_guard = match localpaste_server::locks::acquire_paste_mutation_guard(
-            state.locks.as_ref(),
-            id.as_str(),
-            "Paste is currently open for editing.",
-            Some(&state.lock_owner_id),
-        ) {
-            Ok(guard) => guard,
-            Err(err) => {
-                send_error(
-                    &state.evt_tx,
-                    CoreErrorSource::SaveContent,
-                    format!("Reset hard failed: {}", err),
-                );
-                return;
-            }
-        };
-        if preserve_current_head {
-            state
-                .db
-                .pastes
-                .reset_hard_to_version_preserving_current_head(
-                    id.as_str(),
-                    version_id_ms,
-                    state.max_paste_size,
-                )
-        } else {
-            state
-                .db
-                .pastes
-                .reset_hard_to_version(id.as_str(), version_id_ms, state.max_paste_size)
-        }
-    };
+    let result = localpaste_server::locks::acquire_paste_mutation_guard(
+        state.locks.as_ref(),
+        &id,
+        "Paste is currently open for editing.",
+        Some(&state.lock_owner_id),
+    )
+    .and_then(|_guard| {
+        state
+            .db
+            .pastes
+            .restore_version(&id, version_id_ms, state.max_paste_size, draft)?
+            .ok_or(AppError::NotFound)
+    });
 
-    match reset_result {
-        Ok(Some(paste)) => {
+    match result {
+        Ok(paste) => {
             state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteResetToVersion { paste });
-            // This is the user's configured retained history depth, not the
-            // default page size. Without paging, the recovery workflow must keep
-            // every retained snapshot reachable after a reset refresh.
+            let _ = state.evt_tx.send(CoreEvent::PasteVersionRestored { paste });
             let limit = state.db.paste_version_retention_limit();
             handle_list_paste_versions(state, id, limit);
         }
-        Ok(None) => match state.db.pastes.get(id.as_str()) {
-            Ok(Some(_)) => send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveContent,
-                format!("Reset hard failed: version {} not found.", version_id_ms),
-            ),
-            Ok(None) => {
-                let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
-            }
-            Err(err) => send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveContent,
-                format!("Reset hard failed: {}", err),
-            ),
-        },
         Err(err) => {
-            error!("backend reset hard failed: {}", err);
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveContent,
-                format!("Reset hard failed: {}", err),
-            );
+            let _ = state.evt_tx.send(CoreEvent::PasteVersionRestoreFailed {
+                id,
+                message: format!("Restore failed: {err}"),
+            });
         }
     }
 }

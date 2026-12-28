@@ -148,7 +148,7 @@ fn authoritative_paste_events_resort_sidebar_by_updated_at_matrix() {
     enum SaveEventKind {
         Metadata,
         Content,
-        Reset,
+        Restore,
     }
 
     let older = Utc::now() - chrono::Duration::minutes(10);
@@ -158,7 +158,7 @@ fn authoritative_paste_events_resort_sidebar_by_updated_at_matrix() {
     for event in [
         SaveEventKind::Metadata,
         SaveEventKind::Content,
-        SaveEventKind::Reset,
+        SaveEventKind::Restore,
     ] {
         let mut harness = make_app();
         let mut alpha = test_summary("alpha", "Alpha", None, 7);
@@ -184,10 +184,11 @@ fn authoritative_paste_events_resort_sidebar_by_updated_at_matrix() {
                     .app
                     .apply_event(CoreEvent::PasteSaved { paste: updated });
             }
-            SaveEventKind::Reset => {
+            SaveEventKind::Restore => {
+                harness.app.version_ui.history_restore_in_flight_paste_id = Some("alpha".into());
                 harness
                     .app
-                    .apply_event(CoreEvent::PasteResetToVersion { paste: updated });
+                    .apply_event(CoreEvent::PasteVersionRestored { paste: updated });
             }
         }
 

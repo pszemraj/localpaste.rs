@@ -151,8 +151,8 @@ impl LocalPasteApp {
             self.set_mutation_shortcut_blocked_status();
             return false;
         }
-        if self.history_reset_pending_for(id.as_str()) {
-            self.set_reset_transition_blocked_status();
+        if self.history_restore_pending_for(id.as_str()) {
+            self.set_restore_transition_blocked_status();
             return false;
         }
         if self.delete_requires_selected_flush(id.as_str()) {

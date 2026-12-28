@@ -6,7 +6,7 @@ use crossbeam_channel::TryRecvError;
 const REENTRY_STATUS: &str = "Close History or Diff before opening another one.";
 const MUTATION_STATUS: &str = "Close History or Diff to create, edit, or delete pastes.";
 const CREATE_DEFERRED_STATUS: &str = "Created new paste; it opens once you close History or Diff.";
-const RESET_STATUS: &str = "Reset in progress; editor is temporarily read-only.";
+const RESTORE_STATUS: &str = "Restore in progress. The editor is temporarily read-only.";
 
 #[test]
 fn history_modal_rejects_opening_diff_modal_while_it_owns_version_workflow() {
@@ -216,23 +216,23 @@ fn diff_modal_rejects_opening_history_modal_while_it_owns_version_workflow() {
 }
 
 #[test]
-fn history_reset_confirm_rejects_opening_diff_modal() {
+fn history_restore_confirm_rejects_opening_diff_modal() {
     let mut harness = make_app();
     harness.app.version_ui.history_modal_open = true;
-    harness.app.version_ui.history_reset_confirm_open = true;
-    harness.app.version_ui.history_reset_confirm_target = Some(42);
+    harness.app.version_ui.history_restore_confirm_open = true;
+    harness.app.version_ui.history_restore_confirm_target = Some(42);
 
     harness.app.open_diff_modal();
 
     assert!(harness.app.version_ui.history_modal_open);
-    assert!(harness.app.version_ui.history_reset_confirm_open);
+    assert!(harness.app.version_ui.history_restore_confirm_open);
     assert_eq!(
-        harness.app.version_ui.history_reset_confirm_target,
+        harness.app.version_ui.history_restore_confirm_target,
         Some(42)
     );
     assert!(
         !harness.app.version_ui.diff_modal_open,
-        "history reset confirm should keep exclusive modal ownership"
+        "history restore confirm should keep exclusive modal ownership"
     );
     assert_eq!(
         harness
@@ -289,16 +289,16 @@ fn paste_created_during_version_overlay_defers_selection_until_overlay_closes() 
 }
 
 #[test]
-fn reset_in_flight_rejects_opening_version_overlays_after_history_closes() {
+fn restore_in_flight_rejects_opening_version_overlays_after_history_closes() {
     let mut harness = make_app();
     harness.app.version_ui.history_modal_open = true;
-    harness.app.version_ui.history_reset_in_flight_paste_id = Some("alpha".to_string());
+    harness.app.version_ui.history_restore_in_flight_paste_id = Some("alpha".to_string());
 
     harness.app.close_history_modal();
     assert!(harness
         .app
         .version_ui
-        .history_reset_in_flight_paste_id
+        .history_restore_in_flight_paste_id
         .is_some());
 
     harness.app.open_diff_modal();
@@ -309,7 +309,7 @@ fn reset_in_flight_rejects_opening_version_overlays_after_history_closes() {
             .status
             .as_ref()
             .map(|status| status.text.as_str()),
-        Some(RESET_STATUS)
+        Some(RESTORE_STATUS)
     );
 
     harness.app.open_history_modal();
@@ -320,7 +320,7 @@ fn reset_in_flight_rejects_opening_version_overlays_after_history_closes() {
             .status
             .as_ref()
             .map(|status| status.text.as_str()),
-        Some(RESET_STATUS)
+        Some(RESTORE_STATUS)
     );
     assert!(matches!(
         harness.cmd_rx.try_recv(),

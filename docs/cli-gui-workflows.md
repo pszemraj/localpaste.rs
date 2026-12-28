@@ -79,19 +79,25 @@ lpaste diff "<left-id>" "<right-id>"
 lpaste diff "<paste-id>" "<paste-id>" --left-version "<older-version-id-ms>" --right-version "<newer-version-id-ms>"
 ```
 
-Duplicate a stored historical version into a new paste instead of resetting the current one:
+Restore a snapshot in place while keeping the outgoing version and existing history, subject to [retention](storage.md#version-history-storage). Select a different paste in the GUI first to release its edit lock.
+
+```bash
+lpaste restore "<paste-id>" "<version-id-ms>"
+```
+
+To keep the current paste untouched, duplicate the snapshot instead:
 
 ```bash
 lpaste duplicate-version "<paste-id>" "<version-id-ms>" --name "recovered-snapshot"
 ```
 
-Reset a paste to a stored historical version:
+To deliberately discard history, use hard reset.
 
 ```bash
 lpaste reset-hard "<paste-id>" "<version-id-ms>" --yes
 ```
 
-`reset-hard` is destructive: it rewrites the paste to the chosen snapshot, discards newer history, and keeps no copy of the replaced content ([Version History Storage](storage.md#version-history-storage)).
+`reset-hard` is destructive: it rewrites the paste to the chosen snapshot, removes that snapshot and all newer snapshots from history, and keeps no copy of the replaced content ([Version History Storage](storage.md#version-history-storage)).
 
 ## Scripted export of recent pastes
 

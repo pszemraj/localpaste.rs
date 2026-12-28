@@ -192,6 +192,15 @@ impl LocalPasteApp {
 
     /// Clears UI state that can only complete via backend events after the event channel closes.
     pub(super) fn handle_backend_event_channel_disconnected(&mut self) {
+        if self
+            .version_ui
+            .history_restore_in_flight_paste_id
+            .take()
+            .is_some()
+        {
+            self.deferred_close_started_at = None;
+            self.notify("Restore failed: backend unavailable.");
+        }
         self.pending_picker_open = None;
         self.pending_picker_selection_pin = None;
         let picker_delete_pending = self.picker_delete_transition_active();
@@ -230,12 +239,10 @@ impl LocalPasteApp {
         self.save_request_revision = Some(self.active_revision());
         self.save_in_flight = true;
         self.save_status = SaveStatus::Saving;
-        let protected_version_id_ms = self.protected_history_reset_version_for(id.as_str());
 
         let command = CoreCmd::UpdatePasteVirtual {
             id,
             content: self.virtual_editor_buffer.rope().clone(),
-            protected_version_id_ms,
         };
 
         self.send_update_paste_or_mark_failed(command, mode)
@@ -377,7 +384,6 @@ impl LocalPasteApp {
                 if self.search_query.trim().is_empty() {
                     self.recompute_visible_pastes();
                 }
-                self.maybe_continue_queued_history_reset();
                 self.maybe_continue_pending_delete();
                 self.try_apply_pending_selection();
                 if self.search_query.trim().is_empty() {
@@ -407,7 +413,6 @@ impl LocalPasteApp {
                     self.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
                 }
                 self.ensure_selection_after_list_update();
-                self.maybe_continue_queued_history_reset();
                 self.maybe_continue_pending_delete();
                 self.try_apply_pending_selection();
             }
@@ -579,7 +584,8 @@ impl LocalPasteApp {
             CoreEvent::PasteVersionsLoaded { .. }
             | CoreEvent::PasteVersionLoaded { .. }
             | CoreEvent::PasteVersionLoadFailed { .. }
-            | CoreEvent::PasteResetToVersion { .. }
+            | CoreEvent::PasteVersionRestored { .. }
+            | CoreEvent::PasteVersionRestoreFailed { .. }
             | CoreEvent::DiffTargetLoaded { .. }
             | CoreEvent::DiffTargetLoadFailed { .. }
             | CoreEvent::FoldersLoaded { items: _ }
@@ -597,7 +603,6 @@ impl LocalPasteApp {
                         if let Some(id) = self.pending_delete_id.clone() {
                             self.clear_picker_delete_transition_for_deleted(id.as_str());
                         }
-                        self.cancel_queued_history_reset();
                         self.cancel_pending_delete();
                         self.metadata_dirty = true;
                         self.metadata_save_in_flight = false;
@@ -613,7 +618,6 @@ impl LocalPasteApp {
                         if let Some(id) = self.pending_delete_id.clone() {
                             self.clear_picker_delete_transition_for_deleted(id.as_str());
                         }
-                        self.cancel_queued_history_reset();
                         self.cancel_pending_delete();
                         if self.save_status == SaveStatus::Saving {
                             self.save_status = SaveStatus::Dirty;
@@ -660,9 +664,9 @@ impl LocalPasteApp {
 
     /// Marks current editor content dirty and arms autosave timing.
     pub(super) fn mark_dirty(&mut self) {
-        // Reset is authoritative once queued; the selected paste must stop accepting
+        // Restore is authoritative once queued; the selected paste must stop accepting
         // local dirty-state transitions until the backend replies.
-        if self.reset_transition_active() || self.history_reset_flush_active() {
+        if self.restore_transition_active() {
             return;
         }
         if self.selected_id.is_some() {
@@ -673,7 +677,8 @@ impl LocalPasteApp {
 
     /// Dispatches autosave once dirty content has been idle past the autosave delay.
     pub(super) fn maybe_autosave(&mut self) {
-        if self.nav_probe_seed_active() {
+        // Keep both the last saved body and the working copy available to Restore.
+        if self.version_ui.history_modal_open || self.nav_probe_seed_active() {
             return;
         }
         if self.save_block_reason().is_some() {

@@ -7,11 +7,11 @@ impl LocalPasteApp {
     /// Returns whether a detached version-history or diff window currently owns the workflow.
     ///
     /// # Returns
-    /// `true` when History, Diff, or reset confirmation is open.
+    /// `true` when History, Diff, or restore confirmation is open.
     pub(super) fn version_overlay_open(&self) -> bool {
         self.version_ui.history_modal_open
             || self.version_ui.diff_modal_open
-            || self.version_ui.history_reset_confirm_open
+            || self.version_ui.history_restore_confirm_open
     }
 
     /// Returns whether a modal keyboard overlay should block background editor routing.

@@ -619,7 +619,7 @@ fn delete_shortcut_guard_preserves_editor_delete_ownership_and_global_unfocused_
     for focused in [false, true] {
         let (mut harness, _event_tx) = make_app_with_event_tx();
         let ctx = egui::Context::default();
-        harness.app.version_ui.history_reset_in_flight_paste_id = Some("alpha".into());
+        harness.app.version_ui.history_restore_in_flight_paste_id = Some("alpha".into());
         run_full_update(&mut harness.app, &ctx, vec![]);
         if focused {
             ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(SEARCH_INPUT_ID)));

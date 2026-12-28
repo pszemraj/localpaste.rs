@@ -270,7 +270,7 @@ fn backend_computes_detached_diff_preview_from_frozen_text_snapshots() {
 }
 
 #[test]
-fn backend_reset_refreshes_versions_with_full_history_window_limit() {
+fn backend_restore_refreshes_versions_with_full_history_window_limit() {
     let TestDb { _dir: _guard, db } = {
         let _env_lock = env_lock().lock().expect("env lock");
         let _retention_guard = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "250");
@@ -320,15 +320,15 @@ fn backend_reset_refreshes_versions_with_full_history_window_limit() {
     let backend = spawn_backend(db, 10 * 1024 * 1024);
     backend
         .cmd_tx
-        .send(CoreCmd::ResetPasteHardToVersion {
+        .send(CoreCmd::RestoreVersion {
             id: paste_id.clone(),
             version_id_ms: 250,
-            preserve_current_head: false,
+            draft: None,
         })
-        .expect("send reset");
+        .expect("send restore");
 
     match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteResetToVersion { paste } => assert_eq!(paste.id, paste_id),
+        CoreEvent::PasteVersionRestored { paste } => assert_eq!(paste.id, paste_id),
         other => panic!("unexpected event: {:?}", other),
     }
 
@@ -337,8 +337,8 @@ fn backend_reset_refreshes_versions_with_full_history_window_limit() {
             assert_eq!(id, paste_id);
             assert_eq!(
                 items.len(),
-                249,
-                "reset refresh should expose full retained history"
+                250,
+                "restore refresh should expose full retained history"
             );
         }
         other => panic!("unexpected event: {:?}", other),
@@ -379,7 +379,6 @@ fn backend_creates_updates_and_deletes_paste() {
             .send(CoreCmd::UpdatePasteVirtual {
                 id: created_id.clone(),
                 content: Rope::from_str(content),
-                protected_version_id_ms: None,
             })
             .expect("send update");
         match recv_event(&backend.evt_rx) {
@@ -473,7 +472,6 @@ fn backend_virtual_update_persists_content() {
         .send(CoreCmd::UpdatePasteVirtual {
             id: created_id.clone(),
             content: Rope::from_str("virtual-updated"),
-            protected_version_id_ms: None,
         })
         .expect("send virtual update");
     match recv_event(&backend.evt_rx) {
@@ -523,7 +521,6 @@ fn backend_rejects_oversize_create_and_update() {
         .send(CoreCmd::UpdatePasteVirtual {
             id: created_id.clone(),
             content: Rope::from_str("123456789"),
-            protected_version_id_ms: None,
         })
         .expect("send oversize update");
     match recv_event(&backend.evt_rx) {
@@ -539,7 +536,6 @@ fn backend_rejects_oversize_create_and_update() {
         .send(CoreCmd::UpdatePasteVirtual {
             id: created_id.clone(),
             content: Rope::from_str("123456789"),
-            protected_version_id_ms: None,
         })
         .expect("send oversize virtual update");
     match recv_event(&backend.evt_rx) {

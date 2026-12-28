@@ -63,7 +63,6 @@ fn backend_shutdown_drains_queued_update_and_persists_across_reopen() {
         .send(CoreCmd::UpdatePasteVirtual {
             id: paste_id.clone(),
             content: Rope::from_str("after-close"),
-            protected_version_id_ms: None,
         })
         .expect("send update before shutdown");
 
@@ -331,7 +330,6 @@ fn backend_update_paths_reject_foreign_lock_holder_and_preserve_paste() {
         .send(CoreCmd::UpdatePasteVirtual {
             id: paste_id.clone(),
             content: Rope::from_str("mutated-body"),
-            protected_version_id_ms: None,
         })
         .expect("send content update");
     match recv_event(&backend.evt_rx) {

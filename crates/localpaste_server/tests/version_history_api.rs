@@ -199,6 +199,13 @@ async fn test_version_mutations_reject_historical_snapshots_exceeding_current_si
             Some("Paste size exceeds maximum of 4 bytes")
         );
 
+        let restore = server
+            .post(&format!(
+                "/api/paste/{paste_id}/versions/{version_id}/restore"
+            ))
+            .await;
+        assert_eq!(restore.status_code(), StatusCode::BAD_REQUEST);
+
         let reset_response = server
             .post(&format!(
                 "/api/paste/{}/versions/{}/reset-hard",
@@ -234,4 +241,53 @@ async fn test_version_mutations_reject_historical_snapshots_exceeding_current_si
             "failed duplicate must not create an oversized paste row"
         );
     }
+}
+
+#[tokio::test]
+async fn restore_preserves_history_and_respects_edit_locks() {
+    let (server, locks) = setup_test_server();
+    let paste: serde_json::Value = server
+        .post("/api/paste")
+        .json(&json!({"content":"A"}))
+        .await
+        .json();
+    let id = paste["id"].as_str().unwrap();
+    let path = format!("/api/paste/{id}");
+    let versions = format!("{path}/versions");
+    assert_eq!(
+        server
+            .put(&path)
+            .json(&json!({"content":"B"}))
+            .await
+            .status_code(),
+        StatusCode::OK
+    );
+    let rows: Vec<serde_json::Value> = server.get(&versions).await.json();
+    let target = &rows[0]["version_id_ms"];
+    let restore = format!("{versions}/{target}/restore");
+    let owner = localpaste_server::LockOwnerId::new("editor");
+    locks.acquire(id, &owner).unwrap();
+    assert_eq!(
+        server.post(&restore).await.status_code(),
+        StatusCode::LOCKED
+    );
+    locks.release(id, &owner).unwrap();
+    assert_eq!(
+        server
+            .post(&format!("{versions}/0/restore"))
+            .await
+            .status_code(),
+        StatusCode::NOT_FOUND
+    );
+    let restored: serde_json::Value = server.post(&restore).await.json();
+    assert_eq!(restored["content"], "A");
+    assert_eq!(restored["id"], id);
+    let after: Vec<serde_json::Value> = server.get(&versions).await.json();
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[1], rows[0]);
+    let head: serde_json::Value = server
+        .get(&format!("{versions}/{}", after[0]["version_id_ms"]))
+        .await
+        .json();
+    assert_eq!(head["content"], "B");
 }
