@@ -13,7 +13,7 @@ use super::{
 };
 use clap::{CommandFactory, Parser};
 use localpaste_core::config::api_addr_file_path_from_env_or_default;
-use localpaste_core::diff::{unified_diff_lines, DiffResponse, EqualResponse};
+use localpaste_core::diff::{DiffResponse, EqualResponse};
 use localpaste_core::env::{env_lock, EnvGuard};
 use localpaste_core::{
     DEFAULT_CLI_SERVER_URL, DEFAULT_PORT, LOCALPASTE_SERVER_HEADER, LOCALPASTE_SERVER_VALUE,
@@ -294,10 +294,7 @@ fn json_output_helpers_preserve_payload_shape() {
 
 #[test]
 fn cli_diff_output_stays_line_oriented_without_trailing_newlines() {
-    let diff = DiffResponse {
-        equal: false,
-        unified: unified_diff_lines("old", "new"),
-    };
+    let diff = DiffResponse::from_text("old", "new");
     assert_eq!(
         format_diff_output(&diff, false).expect("diff output"),
         "-old\n+new"
@@ -306,10 +303,7 @@ fn cli_diff_output_stays_line_oriented_without_trailing_newlines() {
 
 #[test]
 fn cli_diff_output_normalizes_embedded_line_endings() {
-    let diff = DiffResponse {
-        equal: false,
-        unified: unified_diff_lines("old\n", "new\n"),
-    };
+    let diff = DiffResponse::from_text("old\n", "new\n");
     assert_eq!(
         format_diff_output(&diff, false).expect("diff output"),
         "-old\n+new"

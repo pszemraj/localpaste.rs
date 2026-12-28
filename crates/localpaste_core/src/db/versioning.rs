@@ -75,17 +75,20 @@ pub(crate) fn next_version_meta_for_content(
 /// Decode serialized version metadata list bytes.
 ///
 /// # Arguments
-/// - `bytes`: Serialized `Vec<VersionMeta>` bytes, or `None` when absent.
+/// - `row`: Stored metadata for a paste or an undo token.
 ///
 /// # Returns
-/// Decoded metadata rows, or an empty vector when `bytes` is `None`.
+/// Decoded metadata rows, or an empty vector when the row is absent.
 ///
 /// # Errors
 /// Returns an error when bytes are malformed/incompatible.
-pub(crate) fn decode_version_meta_list(bytes: Option<&[u8]>) -> Result<Vec<VersionMeta>, AppError> {
-    let Some(bytes) = bytes else {
+pub(crate) fn decode_version_meta_list(
+    row: Option<redb::AccessGuard<'_, &'static [u8]>>,
+) -> Result<Vec<VersionMeta>, AppError> {
+    let Some(row) = row else {
         return Ok(Vec::new());
     };
+    let bytes = row.value();
     if let Ok(items) = bincode::deserialize::<Vec<VersionMeta>>(bytes) {
         return Ok(items);
     }

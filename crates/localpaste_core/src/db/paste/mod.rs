@@ -20,7 +20,7 @@ use crate::{
     naming,
     validation::ensure_paste_content_size,
 };
-use redb::{ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use std::sync::Arc;
 
 use self::helpers::{
@@ -365,14 +365,6 @@ impl PasteDb {
         Ok(true)
     }
 
-    fn normalized_version_limit(limit: Option<usize>) -> usize {
-        match limit {
-            Some(0) => 0,
-            Some(value) => value.min(MAX_VERSION_LIST_LIMIT),
-            None => DEFAULT_VERSION_LIST_LIMIT,
-        }
-    }
-
     /// List persisted historical versions for a paste, newest first.
     ///
     /// # Arguments
@@ -389,7 +381,9 @@ impl PasteDb {
         paste_id: &str,
         limit: Option<usize>,
     ) -> Result<Option<Vec<VersionMeta>>, AppError> {
-        let limit = Self::normalized_version_limit(limit);
+        let limit = limit
+            .unwrap_or(DEFAULT_VERSION_LIST_LIMIT)
+            .min(MAX_VERSION_LIST_LIMIT);
 
         let read_txn = self.db.begin_read()?;
         let pastes = read_txn.open_table(PASTES)?;
@@ -399,13 +393,8 @@ impl PasteDb {
         if limit == 0 {
             return Ok(Some(Vec::new()));
         }
-        let versions_meta = read_txn.open_table(PASTE_VERSIONS_META)?;
-        let items = decode_version_meta_list(
-            versions_meta
-                .get(paste_id)?
-                .as_ref()
-                .map(|value| value.value()),
-        )?;
+        let items =
+            decode_version_meta_list(read_txn.open_table(PASTE_VERSIONS_META)?.get(paste_id)?)?;
         Ok(Some(items.into_iter().take(limit).collect()))
     }
 
@@ -426,39 +415,27 @@ impl PasteDb {
         version_id_ms: u64,
     ) -> Result<Option<VersionSnapshot>, AppError> {
         let read_txn = self.db.begin_read()?;
-        self.get_version_in_txn(&read_txn, paste_id, version_id_ms)
-    }
-
-    fn get_version_in_txn(
-        &self,
-        read_txn: &ReadTransaction,
-        paste_id: &str,
-        version_id_ms: u64,
-    ) -> Result<Option<VersionSnapshot>, AppError> {
         let pastes = read_txn.open_table(PASTES)?;
         if pastes.get(paste_id)?.is_none() {
             return Ok(None);
         }
 
-        let versions_meta = read_txn.open_table(PASTE_VERSIONS_META)?;
-        let version_items = decode_version_meta_list(
-            versions_meta
-                .get(paste_id)?
-                .as_ref()
-                .map(|value| value.value()),
-        )?;
-        let Some(meta) = version_items
-            .into_iter()
-            .find(|item| item.version_id_ms == version_id_ms)
+        let Some(meta) =
+            decode_version_meta_list(read_txn.open_table(PASTE_VERSIONS_META)?.get(paste_id)?)?
+                .into_iter()
+                .find(|item| item.version_id_ms == version_id_ms)
         else {
             return Ok(None);
         };
 
-        let versions_content = read_txn.open_table(PASTE_VERSIONS_CONTENT)?;
-        let Some(content_guard) = versions_content.get((paste_id, version_id_ms))? else {
+        let Some(content) = read_version_content(
+            &read_txn.open_table(PASTE_VERSIONS_CONTENT)?,
+            paste_id,
+            version_id_ms,
+        )?
+        else {
             return Ok(None);
         };
-        let content: String = bincode::deserialize(content_guard.value())?;
         Ok(Some(VersionSnapshot {
             paste_id: paste_id.to_string(),
             version_id_ms: meta.version_id_ms,
@@ -666,6 +643,17 @@ impl PasteDb {
 
         Ok(metas)
     }
+}
+
+fn read_version_content(
+    contents: &impl ReadableTable<(&'static str, u64), &'static [u8]>,
+    paste_id: &str,
+    version_id_ms: u64,
+) -> Result<Option<String>, AppError> {
+    contents
+        .get((paste_id, version_id_ms))?
+        .map(|value| bincode::deserialize(value.value()).map_err(AppError::from))
+        .transpose()
 }
 
 #[cfg(test)]

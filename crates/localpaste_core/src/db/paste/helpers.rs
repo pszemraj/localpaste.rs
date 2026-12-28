@@ -95,8 +95,7 @@ impl<'txn, 'id> PasteVersionHistory<'txn, 'id> {
     pub(super) fn open(txn: &'txn redb::WriteTransaction, id: &'id str) -> Result<Self, AppError> {
         let table = txn.open_table(PASTE_VERSIONS_META)?;
         let contents = txn.open_table(PASTE_VERSIONS_CONTENT)?;
-        let versions =
-            decode_version_meta_list(table.get(id)?.as_ref().map(|value| value.value()))?;
+        let versions = decode_version_meta_list(table.get(id)?)?;
         Ok(Self {
             table,
             contents,

@@ -5,7 +5,7 @@ use crate::backend::{CoreErrorSource, CoreEvent};
 use chrono::{Duration as ChronoDuration, Utc};
 use localpaste_core::{
     db::TransactionOps,
-    diff::{unified_diff_lines, DiffResponse},
+    diff::DiffResponse,
     error::AppError,
     folder_ops::map_missing_folder_for_optional_request,
     models::paste::{self, UpdatePasteRequest},
@@ -642,15 +642,7 @@ pub(super) fn handle_compute_diff_preview(
     left_text: String,
     right_text: String,
 ) {
-    let equal = left_text == right_text;
-    let diff = DiffResponse {
-        equal,
-        unified: if equal {
-            Vec::new()
-        } else {
-            unified_diff_lines(left_text.as_str(), right_text.as_str())
-        },
-    };
+    let diff = DiffResponse::from_text(&left_text, &right_text);
     let _ = state
         .evt_tx
         .send(CoreEvent::DiffPreviewComputed { request_id, diff });

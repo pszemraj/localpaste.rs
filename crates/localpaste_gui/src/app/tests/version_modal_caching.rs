@@ -148,10 +148,7 @@ fn diff_preview_cache_queues_worker_request_and_reuses_it_until_inputs_change() 
 
     harness.app.apply_event(CoreEvent::DiffPreviewComputed {
         request_id,
-        diff: localpaste_core::diff::DiffResponse {
-            equal: false,
-            unified: localpaste_core::diff::unified_diff_lines("content", "beta-content"),
-        },
+        diff: localpaste_core::diff::DiffResponse::from_text("content", "beta-content"),
     });
     assert!(matches!(
         harness.app.version_ui.diff.preview.as_ref(),
@@ -209,10 +206,7 @@ fn diff_preview_cache_waits_for_in_flight_worker_before_queueing_latest_revision
 
     harness.app.apply_event(CoreEvent::DiffPreviewComputed {
         request_id,
-        diff: localpaste_core::diff::DiffResponse {
-            equal: false,
-            unified: localpaste_core::diff::unified_diff_lines("content", "beta-content"),
-        },
+        diff: localpaste_core::diff::DiffResponse::from_text("content", "beta-content"),
     });
     assert!(harness.app.sync_diff_preview_cache());
     match recv_cmd(&harness.cmd_rx) {
@@ -255,10 +249,7 @@ fn diff_preview_cache_invalidates_when_rhs_content_changes_without_metadata_chan
     };
     harness.app.apply_event(CoreEvent::DiffPreviewComputed {
         request_id,
-        diff: localpaste_core::diff::DiffResponse {
-            equal: false,
-            unified: localpaste_core::diff::unified_diff_lines("content", "beta-one"),
-        },
+        diff: localpaste_core::diff::DiffResponse::from_text("content", "beta-one"),
     });
 
     let mut rhs_same_metadata = Paste::new("beta-two".to_string(), "Beta".to_string());

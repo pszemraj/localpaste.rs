@@ -24,8 +24,7 @@ fn move_version_history(
     to_id: &str,
     missing_version: impl Fn(u64) -> AppError,
 ) -> Result<(), AppError> {
-    let versions =
-        decode_version_meta_list(from_meta.get(from_id)?.as_ref().map(|value| value.value()))?;
+    let versions = decode_version_meta_list(from_meta.get(from_id)?)?;
     for version in &versions {
         let id = version.version_id_ms;
         let content = from_content
@@ -57,7 +56,7 @@ impl<'txn> StagedDeletes<'txn> {
     fn discard(&mut self, token: &str) -> Result<bool, AppError> {
         let removed = self.records.remove(token)?.is_some();
         if let Some(meta) = self.meta.remove(token)? {
-            if let Err(err) = decode_version_meta_list(Some(meta.value())) {
+            if let Err(err) = decode_version_meta_list(Some(meta)) {
                 tracing::warn!(
                     undo_token = token,
                     "discarding unreadable staged delete-undo version metadata: {err}"

@@ -41,13 +41,8 @@ impl PasteDb {
         if read_txn.open_table(PASTES)?.get(paste_id)?.is_none() {
             return Ok(None);
         }
-        let versions_meta = read_txn.open_table(PASTE_VERSIONS_META)?;
-        let versions = decode_version_meta_list(
-            versions_meta
-                .get(paste_id)?
-                .as_ref()
-                .map(|value| value.value()),
-        )?;
+        let versions =
+            decode_version_meta_list(read_txn.open_table(PASTE_VERSIONS_META)?.get(paste_id)?)?;
         let Some((index, target)) = versions
             .iter()
             .enumerate()
@@ -148,11 +143,11 @@ impl PasteDb {
             };
             let target_meta = target_meta.clone();
 
-            let Some(content_guard) = history.contents.get((paste_id, version_id_ms))? else {
+            let Some(target_content) =
+                super::read_version_content(&history.contents, paste_id, version_id_ms)?
+            else {
                 return Ok(None);
             };
-            let target_content: String = bincode::deserialize(content_guard.value())?;
-            drop(content_guard);
             ensure_paste_content_size(&target_content, max_paste_size)?;
 
             let restored_at = Utc::now();

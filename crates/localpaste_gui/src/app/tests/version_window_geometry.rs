@@ -61,13 +61,10 @@ fn compare_with(harness: &mut TestHarness, ctx: &egui::Context, viewport: [f32; 
         .expect("a loaded comparison target should request its diff preview");
     harness.app.apply_event(CoreEvent::DiffPreviewComputed {
         request_id,
-        diff: localpaste_core::diff::DiffResponse {
-            equal: false,
-            unified: localpaste_core::diff::unified_diff_lines(
-                "content",
-                &format!("content\n{}", "changed line\n".repeat(80)),
-            ),
-        },
+        diff: localpaste_core::diff::DiffResponse::from_text(
+            "content",
+            &format!("content\n{}", "changed line\n".repeat(80)),
+        ),
     });
 }
 

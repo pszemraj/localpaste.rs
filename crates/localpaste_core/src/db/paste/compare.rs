@@ -4,13 +4,10 @@ use super::{deserialize_paste, PasteDb};
 use crate::{
     db::{
         paste::helpers::deserialize_meta,
-        tables::{PASTES, PASTES_META, PASTE_VERSIONS_META},
+        tables::{PASTES, PASTES_META, PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META},
         versioning::decode_version_meta_list,
     },
-    diff::{
-        ensure_diff_input_within_limit, unified_diff_lines, DiffRef, DiffRequest, DiffResponse,
-        EqualResponse,
-    },
+    diff::{ensure_diff_input_within_limit, DiffRef, DiffRequest, DiffResponse, EqualResponse},
     error::AppError,
 };
 use redb::{ReadTransaction, ReadableDatabase};
@@ -21,48 +18,6 @@ enum ResolvedCompareInputs {
 }
 
 impl PasteDb {
-    fn resolve_diff_ref_content_in_txn(
-        &self,
-        read_txn: &ReadTransaction,
-        reference: &DiffRef,
-    ) -> Result<Option<String>, AppError> {
-        if let Some(version_id_ms) = reference.version_id_ms {
-            return Ok(self
-                .get_version_in_txn(read_txn, reference.paste_id.as_str(), version_id_ms)?
-                .map(|snapshot| snapshot.content));
-        }
-
-        let pastes = read_txn.open_table(PASTES)?;
-        match pastes.get(reference.paste_id.as_str())? {
-            Some(value) => Ok(Some(deserialize_paste(value.value())?.content)),
-            None => Ok(None),
-        }
-    }
-
-    fn resolve_diff_ref_len_in_txn(
-        &self,
-        read_txn: &ReadTransaction,
-        reference: &DiffRef,
-    ) -> Result<Option<usize>, AppError> {
-        if let Some(version_id_ms) = reference.version_id_ms {
-            let versions_meta = read_txn.open_table(PASTE_VERSIONS_META)?;
-            let Some(encoded) = versions_meta.get(reference.paste_id.as_str())? else {
-                return Ok(None);
-            };
-            let version_items = decode_version_meta_list(Some(encoded.value()))?;
-            return Ok(version_items
-                .into_iter()
-                .find(|item| item.version_id_ms == version_id_ms)
-                .map(|item| item.len));
-        }
-
-        let metas = read_txn.open_table(PASTES_META)?;
-        match metas.get(reference.paste_id.as_str())? {
-            Some(value) => Ok(Some(deserialize_meta(value.value())?.content_len)),
-            None => Ok(None),
-        }
-    }
-
     /// Compute a diff within an existing read snapshot.
     ///
     /// # Arguments
@@ -79,7 +34,7 @@ impl PasteDb {
         read_txn: &ReadTransaction,
         request: &DiffRequest,
     ) -> Result<Option<DiffResponse>, AppError> {
-        let Some(compare_inputs) = self.resolve_compare_inputs_in_txn(read_txn, request)? else {
+        let Some(compare_inputs) = Self::resolve_compare_inputs_in_txn(read_txn, request)? else {
             return Ok(None);
         };
         let response = match compare_inputs {
@@ -88,41 +43,66 @@ impl PasteDb {
                 unified: Vec::new(),
             },
             ResolvedCompareInputs::Different { left, right } => {
-                let equal = left == right;
-                let unified = if equal {
-                    Vec::new()
-                } else {
-                    unified_diff_lines(left.as_str(), right.as_str())
-                };
-                DiffResponse { equal, unified }
+                DiffResponse::from_text(&left, &right)
             }
         };
         Ok(Some(response))
     }
 
     fn resolve_compare_inputs_in_txn(
-        &self,
         read_txn: &ReadTransaction,
         request: &DiffRequest,
     ) -> Result<Option<ResolvedCompareInputs>, AppError> {
-        if request.left == request.right {
-            return Ok(self
-                .resolve_diff_ref_content_in_txn(read_txn, &request.left)?
-                .map(|_| ResolvedCompareInputs::SameRef));
-        }
+        let length = |reference: &DiffRef| -> Result<Option<usize>, AppError> {
+            if let Some(id) = reference.version_id_ms {
+                return Ok(decode_version_meta_list(
+                    read_txn
+                        .open_table(PASTE_VERSIONS_META)?
+                        .get(reference.paste_id.as_str())?,
+                )?
+                .into_iter()
+                .find(|item| item.version_id_ms == id)
+                .map(|item| item.len));
+            }
+            let metas = read_txn.open_table(PASTES_META)?;
+            match metas.get(reference.paste_id.as_str())? {
+                Some(value) => Ok(Some(deserialize_meta(value.value())?.content_len)),
+                None => Ok(None),
+            }
+        };
+        let content = |reference: &DiffRef| -> Result<Option<String>, AppError> {
+            let pastes = read_txn.open_table(PASTES)?;
+            let Some(value) = pastes.get(reference.paste_id.as_str())? else {
+                return Ok(None);
+            };
+            if let Some(id) = reference.version_id_ms {
+                return super::read_version_content(
+                    &read_txn.open_table(PASTE_VERSIONS_CONTENT)?,
+                    &reference.paste_id,
+                    id,
+                );
+            }
+            Ok(Some(deserialize_paste(value.value())?.content))
+        };
 
-        let Some(left_len) = self.resolve_diff_ref_len_in_txn(read_txn, &request.left)? else {
+        if request.left == request.right {
+            if request.left.version_id_ms.is_some() && length(&request.left)?.is_none() {
+                return Ok(None);
+            }
+            return Ok(content(&request.left)?.map(|_| ResolvedCompareInputs::SameRef));
+        }
+        let Some(left_len) = length(&request.left)? else {
             return Ok(None);
         };
-        let Some(right_len) = self.resolve_diff_ref_len_in_txn(read_txn, &request.right)? else {
+        let Some(right_len) = length(&request.right)? else {
             return Ok(None);
         };
         ensure_diff_input_within_limit(left_len, right_len)?;
 
-        let Some(left) = self.resolve_diff_ref_content_in_txn(read_txn, &request.left)? else {
+        let Some(left) = content(&request.left)? else {
             return Ok(None);
         };
-        let Some(right) = self.resolve_diff_ref_content_in_txn(read_txn, &request.right)? else {
+        let Some(right) = content(&request.right)? else {
             return Ok(None);
         };
         Ok(Some(ResolvedCompareInputs::Different { left, right }))
@@ -144,7 +124,7 @@ impl PasteDb {
         read_txn: &ReadTransaction,
         request: &DiffRequest,
     ) -> Result<Option<EqualResponse>, AppError> {
-        let Some(compare_inputs) = self.resolve_compare_inputs_in_txn(read_txn, request)? else {
+        let Some(compare_inputs) = Self::resolve_compare_inputs_in_txn(read_txn, request)? else {
             return Ok(None);
         };
         let response = match compare_inputs {

@@ -280,10 +280,7 @@ fn backend_computes_detached_diff_preview_from_frozen_text_snapshots() {
         CoreEvent::DiffPreviewComputed { request_id, diff } => {
             assert_eq!(request_id, 7);
             assert!(!diff.equal);
-            assert_eq!(
-                diff.unified,
-                localpaste_core::diff::unified_diff_lines("old\n", "new\n")
-            );
+            assert_eq!(diff.unified, ["-old\n", "+new\n"]);
         }
         other => panic!("unexpected event: {:?}", other),
     }

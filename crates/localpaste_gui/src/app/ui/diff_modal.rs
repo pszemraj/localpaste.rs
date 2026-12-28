@@ -274,7 +274,7 @@ impl LocalPasteApp {
 #[cfg(test)]
 mod tests {
     use super::{inline_diff_preview_from_response, InlineDiffPreview, MAX_INLINE_DIFF_LINES};
-    use localpaste_core::diff::{unified_diff_lines, DiffResponse};
+    use localpaste_core::diff::DiffResponse;
 
     #[test]
     fn inline_diff_preview_from_response_classifies_changes_and_identity() {
@@ -286,10 +286,7 @@ mod tests {
             InlineDiffPreview::NoChanges
         );
 
-        let changed = inline_diff_preview_from_response(DiffResponse {
-            equal: false,
-            unified: unified_diff_lines("alpha", "beta"),
-        });
+        let changed = inline_diff_preview_from_response(DiffResponse::from_text("alpha", "beta"));
         assert!(
             matches!(changed, InlineDiffPreview::Lines(lines) if !lines.is_empty()),
             "changed content should produce inline diff lines"
@@ -298,10 +295,7 @@ mod tests {
 
     #[test]
     fn inline_diff_preview_from_response_trims_line_endings_for_gui_rows() {
-        let preview = inline_diff_preview_from_response(DiffResponse {
-            equal: false,
-            unified: unified_diff_lines("old\n", "new\n"),
-        });
+        let preview = inline_diff_preview_from_response(DiffResponse::from_text("old\n", "new\n"));
         let InlineDiffPreview::Lines(lines) = preview else {
             panic!("changed content should produce diff lines");
         };
