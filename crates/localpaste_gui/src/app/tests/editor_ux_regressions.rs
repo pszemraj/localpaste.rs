@@ -539,6 +539,31 @@ fn undo_reselects_text_removed_by_cut_delete_or_replacement() {
 }
 
 #[test]
+fn deleting_a_selection_starts_a_new_undo_step() {
+    let ctx = egui::Context::default();
+    for (command, cursor, end) in [
+        (VirtualInputCommand::DeleteForward { word: false }, 2, 4),
+        (VirtualInputCommand::Backspace { word: false }, 3, 0),
+    ] {
+        let mut harness = make_app();
+        let app = &mut harness.app;
+        app.reset_virtual_editor("abcdef");
+        app.virtual_editor_state.set_cursor(cursor, 6);
+        let delete = std::slice::from_ref(&command);
+        assert!(app.apply_virtual_commands(&ctx, delete).changed);
+        app.virtual_editor_state.move_cursor(end, 5, true);
+        assert!(app.apply_virtual_commands(&ctx, delete).changed);
+        assert!(
+            app.apply_virtual_commands(&ctx, &[VirtualInputCommand::Undo])
+                .changed
+        );
+        assert_eq!(app.active_snapshot(), "abdef", "{command:?}");
+        assert_eq!(app.virtual_editor_state.cursor(), end);
+        assert_eq!(app.virtual_editor_state.anchor(), Some(2));
+    }
+}
+
+#[test]
 fn text_typed_over_a_selection_is_one_undo_step() {
     let ctx = egui::Context::default();
     let mut harness = make_app();

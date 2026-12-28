@@ -170,17 +170,20 @@ impl VirtualEditorHistory {
                 }
                 next.start == previous.after_cursor
             }
-            EditIntent::DeleteBackward => {
-                if !previous.inserted.is_empty() || !next.inserted.is_empty() {
+            EditIntent::DeleteBackward | EditIntent::DeleteForward => {
+                // A selection deletion owns its own directional undo endpoints.
+                if previous.before_anchor.is_some()
+                    || next.before_anchor.is_some()
+                    || !previous.inserted.is_empty()
+                    || !next.inserted.is_empty()
+                {
                     return false;
                 }
-                next.start.saturating_add(next.deleted.chars().count()) == previous.start
-            }
-            EditIntent::DeleteForward => {
-                if !previous.inserted.is_empty() || !next.inserted.is_empty() {
-                    return false;
+                if previous.intent == EditIntent::DeleteBackward {
+                    next.start.saturating_add(next.deleted.chars().count()) == previous.start
+                } else {
+                    next.start == previous.start
                 }
-                next.start == previous.start
             }
             _ => false,
         }
