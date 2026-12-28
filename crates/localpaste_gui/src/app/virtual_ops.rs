@@ -87,88 +87,16 @@ impl LocalPasteApp {
         )
     }
 
-    fn virtual_line_row_range(&self, line: usize, row_in_line: usize) -> Range<usize> {
-        if line >= self.virtual_editor_buffer.line_count() {
-            let eof = self.virtual_editor_buffer.len_chars();
-            return eof..eof;
-        }
-
-        let rows = self.virtual_layout.line_visual_rows(line).max(1);
-        let row_in_line = row_in_line.min(rows.saturating_sub(1));
-        let global_row = self
-            .virtual_layout
-            .line_start_row(line)
-            .saturating_add(row_in_line);
-        let range = self
-            .virtual_layout
-            .row_char_range(&self.virtual_editor_buffer, global_row);
-        let line_start = self.virtual_editor_buffer.line_col_to_char(line, 0);
-        let line_end = self
-            .virtual_editor_buffer
-            .line_col_to_char(line, self.virtual_line_render_chars(line));
-        let start = range.start.max(line_start).min(line_end);
-        let end = range.end.max(start).min(line_end);
-        start..end
-    }
-
-    fn virtual_line_row_display_bounds(
-        &self,
-        line: usize,
-        row_in_line: usize,
-    ) -> (Range<usize>, usize, usize) {
-        let range = self.virtual_line_row_range(line, row_in_line);
-        let line_start = self.virtual_editor_buffer.line_col_to_char(line, 0);
-        let line_len = self.virtual_line_render_chars(line);
-        let start_col = range.start.saturating_sub(line_start).min(line_len);
-        let end_col = range.end.saturating_sub(line_start).min(line_len);
-        let start_display = self.virtual_layout.line_char_to_display_column(
-            &self.virtual_editor_buffer,
-            line,
-            start_col,
-        );
-        let end_display = self.virtual_layout.line_char_to_display_column(
-            &self.virtual_editor_buffer,
-            line,
-            end_col,
-        );
-        (range, start_display, end_display.max(start_display))
-    }
-
     fn virtual_cursor_line_row(
         &self,
         cursor: usize,
         boundary_affinity: WrapBoundaryAffinity,
     ) -> (usize, usize) {
-        let cursor = self.clamp_virtual_cursor_for_render(cursor);
-        let (line, _) = self.virtual_editor_buffer.char_to_line_col(cursor);
-        let rows = self.virtual_layout.line_visual_rows(line).max(1);
-        let mut fallback_row = rows.saturating_sub(1);
-
-        for row_in_line in 0..rows {
-            let range = self.virtual_line_row_range(line, row_in_line);
-            if range.start == range.end {
-                if cursor <= range.start {
-                    return (line, row_in_line);
-                }
-                fallback_row = row_in_line;
-                continue;
-            }
-            if cursor < range.start {
-                return (line, row_in_line.saturating_sub(1));
-            }
-            if cursor < range.end {
-                return (line, row_in_line);
-            }
-            if cursor == range.end {
-                if row_in_line + 1 >= rows || boundary_affinity == WrapBoundaryAffinity::Upstream {
-                    return (line, row_in_line);
-                }
-                return (line, row_in_line + 1);
-            }
-            fallback_row = row_in_line;
-        }
-
-        (line, fallback_row)
+        let (line, column) = self.virtual_editor_buffer.char_to_line_col(cursor);
+        let row = self
+            .virtual_layout
+            .line_row_for_char(line, column, boundary_affinity);
+        (line, row)
     }
 
     /// Returns the global visual-row index containing `cursor`.
@@ -182,59 +110,6 @@ impl LocalPasteApp {
         let (line, row_in_line) = self
             .virtual_cursor_line_row(cursor, self.virtual_editor_state.wrap_boundary_affinity());
         self.virtual_layout.line_start_row(line) + row_in_line
-    }
-
-    /// Derives preferred wrapped-row column for subsequent vertical cursor moves.
-    ///
-    /// # Returns
-    /// Preferred column within the active wrap row.
-    ///
-    /// # Panics
-    /// Panics only if wrap metrics become inconsistent with cached layout state.
-    pub(super) fn virtual_preferred_column_for_cursor(&self, cursor: usize) -> usize {
-        let cursor = self.clamp_virtual_cursor_for_render(cursor);
-        let (line, row_in_line) = self
-            .virtual_cursor_line_row(cursor, self.virtual_editor_state.wrap_boundary_affinity());
-        let (_, row_start_display, _) = self.virtual_line_row_display_bounds(line, row_in_line);
-        let (_, col) = self.virtual_editor_buffer.char_to_line_col(cursor);
-        let cursor_display =
-            self.virtual_layout
-                .line_char_to_display_column(&self.virtual_editor_buffer, line, col);
-        cursor_display.saturating_sub(row_start_display)
-    }
-
-    /// Resolves wrap-boundary affinity after a vertical cursor move.
-    ///
-    /// # Arguments
-    /// - `cursor`: New global cursor index.
-    /// - `desired_col_in_row`: Requested visual column within the wrapped row.
-    /// - `up`: Whether the movement direction was upward.
-    ///
-    /// # Returns
-    /// Boundary affinity to preserve expected row-end/start caret behavior.
-    pub(super) fn vertical_boundary_affinity_for_target(
-        &self,
-        cursor: usize,
-        desired_col_in_row: usize,
-        up: bool,
-    ) -> WrapBoundaryAffinity {
-        if !up {
-            return WrapBoundaryAffinity::Downstream;
-        }
-
-        let cursor = self.clamp_virtual_cursor_for_render(cursor);
-        let (line, _) = self.virtual_editor_buffer.char_to_line_col(cursor);
-        let rows = self.virtual_layout.line_visual_rows(line).max(1);
-        for row_in_line in 0..rows.saturating_sub(1) {
-            let (range, row_start_display, row_end_display) =
-                self.virtual_line_row_display_bounds(line, row_in_line);
-            let row_width = row_end_display.saturating_sub(row_start_display);
-            if cursor == range.end && desired_col_in_row >= row_width {
-                return WrapBoundaryAffinity::Upstream;
-            }
-        }
-
-        WrapBoundaryAffinity::Downstream
     }
 
     /// Resets virtual editor buffer/state/caches to match a fresh text snapshot.
@@ -424,69 +299,62 @@ impl LocalPasteApp {
         idx
     }
 
-    /// Computes the cursor target for vertical movement across wrapped rows/lines.
+    /// Move the caret across wrapped rows, preserving the preferred visual column.
     ///
     /// # Arguments
-    /// - `cursor`: Current global cursor index.
-    /// - `desired_col_in_row`: Preferred visual column within wrapped rows.
-    /// - `up`: `true` for upward navigation, `false` for downward.
-    /// - `boundary_affinity`: Wrap-boundary tie-breaker for exact boundary positions.
-    ///
-    /// # Returns
-    /// Global cursor index for the resolved vertical target.
-    ///
-    /// # Panics
-    /// Panics only if wrap-layout caches become internally inconsistent.
-    pub(super) fn virtual_move_vertical_target(
-        &self,
-        cursor: usize,
-        desired_col_in_row: usize,
-        up: bool,
-        boundary_affinity: WrapBoundaryAffinity,
-    ) -> usize {
-        let cursor = self.clamp_virtual_cursor_for_render(cursor);
-        let (line, row) = self.virtual_cursor_line_row(cursor, boundary_affinity);
-        let rows = self.virtual_layout.line_visual_rows(line).max(1);
-        let line_count = self.virtual_editor_buffer.line_count();
+    /// - `up`: True for upward movement, false for downward.
+    /// - `select`: Extend the existing selection when true.
+    /// - `rows`: Maximum number of wrapped rows to move.
+    pub(super) fn move_virtual_vertical(&mut self, up: bool, select: bool, rows: usize) {
+        let mut cursor = self.virtual_editor_state.cursor();
+        let mut affinity = self.virtual_editor_state.wrap_boundary_affinity();
+        let buffer = &self.virtual_editor_buffer;
+        let layout = &self.virtual_layout;
+        let (mut line, mut row) = self.virtual_cursor_line_row(cursor, affinity);
+        let preferred = self
+            .virtual_editor_state
+            .preferred_column()
+            .unwrap_or_else(|| {
+                layout
+                    .line_row(buffer, line, row)
+                    .display_column(buffer, cursor)
+            });
+        self.virtual_editor_state.set_preferred_column(preferred);
 
-        let target_line_and_row: Option<(usize, usize)> = if up {
-            if row > 0 {
-                Some((line, row - 1))
-            } else if line > 0 {
-                let prev_line = line - 1;
-                let prev_rows = self.virtual_layout.line_visual_rows(prev_line).max(1);
-                Some((prev_line, prev_rows.saturating_sub(1)))
-            } else {
-                None
+        let len = buffer.len_chars();
+        let edge = if up { 0 } else { len };
+        for step in 0..rows {
+            if step > 0 {
+                (line, row) = self.virtual_cursor_line_row(cursor, affinity);
             }
-        } else if row + 1 < rows {
-            Some((line, row + 1))
-        } else if line + 1 < line_count {
-            Some((line + 1, 0usize))
-        } else {
-            None
-        };
-
-        let Some((target_line, target_row)) = target_line_and_row else {
-            return if up {
-                0
-            } else {
-                self.virtual_editor_buffer.len_chars()
+            let (target_line, target_row) = match (up, line, row) {
+                (true, _, r) if r > 0 => (line, r - 1),
+                (true, l, _) if l > 0 => (l - 1, layout.line_visual_rows(l - 1) - 1),
+                (false, _, r) if r + 1 < layout.line_visual_rows(line) => (line, r + 1),
+                (false, l, _) if l + 1 < buffer.line_count() => (l + 1, 0),
+                _ => {
+                    cursor = edge;
+                    affinity = WrapBoundaryAffinity::Downstream;
+                    break;
+                }
             };
-        };
-        let (target_range, row_start_display, row_end_display) =
-            self.virtual_line_row_display_bounds(target_line, target_row);
-        let row_width = row_end_display.saturating_sub(row_start_display);
-        let target_display_col = row_start_display + desired_col_in_row.min(row_width);
-        let target_line_char = self.virtual_layout.line_display_column_to_char(
-            &self.virtual_editor_buffer,
-            target_line,
-            target_display_col,
-        );
-        let target = self
-            .virtual_editor_buffer
-            .line_col_to_char(target_line, target_line_char);
-        target.max(target_range.start).min(target_range.end)
+            let target = layout.line_row(buffer, target_line, target_row);
+            cursor = target.cursor_for_column(buffer, preferred);
+            affinity = if up
+                && cursor == target.chars.end
+                && target_row + 1 < layout.line_visual_rows(target_line)
+            {
+                WrapBoundaryAffinity::Upstream
+            } else {
+                WrapBoundaryAffinity::Downstream
+            };
+            if cursor == edge {
+                break;
+            }
+        }
+        self.virtual_editor_state.move_cursor(cursor, len, select);
+        self.virtual_editor_state
+            .set_wrap_boundary_affinity(affinity);
     }
 
     /// Returns local selection bounds for a rendered line segment, if selected.

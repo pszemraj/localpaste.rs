@@ -392,12 +392,14 @@ fn virtual_vertical_move_target_matrix() {
             .app
             .virtual_editor_buffer
             .line_col_to_char(case.start_line, case.start_col);
-        let moved = harness.app.virtual_move_vertical_target(
-            start,
-            case.desired_col,
-            case.up,
-            WrapBoundaryAffinity::Downstream,
-        );
+        let len = harness.app.virtual_editor_buffer.len_chars();
+        harness.app.virtual_editor_state.set_cursor(start, len);
+        harness
+            .app
+            .virtual_editor_state
+            .set_preferred_column(case.desired_col);
+        harness.app.move_virtual_vertical(case.up, false, 1);
+        let moved = harness.app.virtual_editor_state.cursor();
         let (line, col) = harness.app.virtual_editor_buffer.char_to_line_col(moved);
         assert_eq!((line, col), (case.expected_line, case.expected_col));
     }
@@ -405,44 +407,30 @@ fn virtual_vertical_move_target_matrix() {
 
 #[test]
 fn wrap_boundary_navigation_command_matrix() {
-    struct Case {
-        text: &'static str,
-        start_line: usize,
-        start_col: usize,
-        commands: Vec<VirtualInputCommand>,
-        expected_line: usize,
-        expected_col: usize,
-    }
-
+    use WrapBoundaryAffinity::{Downstream, Upstream};
+    let down = VirtualInputCommand::MoveDown { select: false };
+    let up = VirtualInputCommand::MoveUp { select: false };
     let cases = [
-        Case {
-            text: "abcd\nab\n",
-            start_line: 0,
-            start_col: 4,
-            commands: vec![VirtualInputCommand::MoveDown { select: false }],
-            expected_line: 1,
-            expected_col: 2,
-        },
-        Case {
-            text: "wxyz\nabcdefgh\n",
-            start_line: 1,
-            start_col: 8,
-            commands: vec![
-                VirtualInputCommand::MoveUp { select: false },
-                VirtualInputCommand::MoveUp { select: false },
-            ],
-            expected_line: 0,
-            expected_col: 4,
-        },
+        ("abcd\nab\n", 4.0, (0, 4), vec![down], (1, 2), Downstream),
+        (
+            "wxyz\nabcdefgh\n",
+            4.0,
+            (1, 8),
+            vec![up.clone(), up.clone()],
+            (0, 4),
+            Downstream,
+        ),
+        ("a🦀b", 2.0, (0, 3), vec![up.clone()], (0, 1), Downstream),
+        ("a🦀b", 2.0, (0, 3), vec![up.clone(), up], (0, 1), Upstream),
     ];
 
-    for case in cases {
+    for (text, wrap_width, (start_line, start_col), commands, expected, affinity) in cases {
         let mut harness = make_app();
-        configure_virtual_editor_with_wrap(&mut harness.app, case.text, 4.0);
-        set_virtual_cursor_at(&mut harness.app, case.start_line, case.start_col);
+        configure_virtual_editor_with_wrap(&mut harness.app, text, wrap_width);
+        set_virtual_cursor_at(&mut harness.app, start_line, start_col);
         harness.app.virtual_editor_state.clear_preferred_column();
         let ctx = egui::Context::default();
-        for command in case.commands {
+        for command in commands {
             let _ = harness.app.apply_virtual_commands(&ctx, &[command]);
         }
 
@@ -450,7 +438,12 @@ fn wrap_boundary_navigation_command_matrix() {
             .app
             .virtual_editor_buffer
             .char_to_line_col(harness.app.virtual_editor_state.cursor());
-        assert_eq!((line, col), (case.expected_line, case.expected_col));
+        assert_eq!((line, col), expected, "{text:?}");
+        assert_eq!(
+            harness.app.virtual_editor_state.wrap_boundary_affinity(),
+            affinity,
+            "{text:?}"
+        );
     }
 }
 

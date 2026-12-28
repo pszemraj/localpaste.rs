@@ -3,6 +3,7 @@
 //! Scroll domain is visual rows, not physical lines.
 
 use super::buffer::{RopeBuffer, VirtualEditDelta};
+use super::state::WrapBoundaryAffinity;
 use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
 
@@ -18,17 +19,86 @@ fn char_display_columns(ch: char) -> usize {
     }
 }
 
-/// Wrap metrics for a single physical line.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct LineWrapMetrics {
-    /// Character count of the line excluding trailing CR/LF.
-    pub(crate) chars: usize,
-    /// Display column count (unicode-width aware; a tab counts as `TAB_SIZE`).
-    pub(crate) columns: usize,
-    /// Number of visual rows occupied under current wrap columns.
-    pub(crate) visual_rows: usize,
-    /// True when char index and display column are guaranteed 1:1.
-    pub(crate) ascii_only: bool,
+#[derive(Clone, Debug)]
+struct LineWrapMetrics {
+    chars: usize,
+    unit_width: bool,
+    // The first row starts at zero. Each subsequent start is a word or hard break.
+    wraps: Box<[usize]>,
+}
+
+/// A resolved visual row in the Rope buffer.
+pub(crate) struct WrappedRow {
+    /// Global character offset of the containing line.
+    pub(crate) line_start: usize,
+    /// Global character range of this row, excluding any line ending.
+    pub(crate) chars: Range<usize>,
+    unit_width: bool,
+}
+
+impl WrappedRow {
+    fn columns_to<'a>(
+        &self,
+        buffer: &'a RopeBuffer,
+        end: usize,
+    ) -> impl Iterator<Item = usize> + 'a {
+        buffer
+            .rope()
+            .slice(self.chars.start..end)
+            .chars()
+            .scan(0usize, |columns, ch| {
+                *columns += char_display_columns(ch);
+                Some(*columns)
+            })
+    }
+
+    /// Returns a cursor's visual column relative to the start of this row.
+    ///
+    /// # Arguments
+    /// - `buffer`: Buffer for which this row was resolved.
+    /// - `cursor`: Global character offset.
+    ///
+    /// # Returns
+    /// The display width from the row start to the clamped character offset.
+    pub(crate) fn display_column(&self, buffer: &RopeBuffer, cursor: usize) -> usize {
+        let end = cursor.clamp(self.chars.start, self.chars.end);
+        if self.unit_width {
+            end - self.chars.start
+        } else {
+            self.columns_to(buffer, end).last().unwrap_or(0)
+        }
+    }
+
+    /// Returns an absolute character offset at or before a row-local column.
+    ///
+    /// # Arguments
+    /// - `buffer`: Buffer for which this row was resolved.
+    /// - `column`: Desired display column relative to the row start.
+    ///
+    /// # Returns
+    /// A cursor position within this row, rounding down inside wide glyphs and tabs.
+    pub(crate) fn cursor_for_column(&self, buffer: &RopeBuffer, column: usize) -> usize {
+        if self.unit_width {
+            return self.chars.start.saturating_add(column).min(self.chars.end);
+        }
+        if column == 0 && self.chars.start == self.line_start {
+            // Column zero on a physical line precedes even its leading zero-width characters.
+            return self.chars.start;
+        }
+        let Some((last, width)) = self
+            .columns_to(buffer, self.chars.end)
+            .take_while(|&width| width <= column)
+            .enumerate()
+            .last()
+        else {
+            return self.chars.start;
+        };
+        if width == 0 && self.chars.start == self.line_start && last + 1 == self.chars.len() {
+            self.chars.start
+        } else {
+            self.chars.start + last + 1
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -51,7 +121,7 @@ impl RowFenwick {
         self.tree.clear();
         self.tree.resize(len.saturating_add(1), 0);
         for (idx, entry) in metrics.iter().enumerate() {
-            self.tree[idx.saturating_add(1)] = entry.visual_rows;
+            self.tree[idx.saturating_add(1)] = entry.wraps.len() + 1;
         }
         for idx in 1..=len {
             let parent = idx.saturating_add(idx & idx.wrapping_neg());
@@ -136,8 +206,6 @@ pub(crate) struct VisualRowLayoutCache {
     char_width_bits: u32,
     wrap_cols: usize,
     line_metrics: Vec<LineWrapMetrics>,
-    // Per-line row boundaries (`row_start_char` for each visual row + trailing sentinel end).
-    line_row_boundaries: Vec<Box<[usize]>>,
     row_index: RowFenwick,
     #[cfg(test)]
     row_index_rebuilds: u64,
@@ -193,7 +261,6 @@ impl VisualRowLayoutCache {
             || self.line_height_bits != line_height.to_bits()
             || self.char_width_bits != char_width.to_bits()
             || self.line_metrics.len() != line_count
-            || self.line_row_boundaries.len() != line_count
             || self.row_index.len() != line_count
     }
 
@@ -224,13 +291,8 @@ impl VisualRowLayoutCache {
         self.wrap_cols = cols;
 
         self.line_metrics.clear();
-        self.line_row_boundaries.clear();
-
-        for line in 0..buffer.line_count() {
-            let (metrics, row_boundaries) = measure_line(buffer, line, cols);
-            self.line_metrics.push(metrics);
-            self.line_row_boundaries.push(row_boundaries);
-        }
+        self.line_metrics
+            .extend((0..buffer.line_count()).map(|line| measure_line(buffer, line, cols)));
         self.rebuild_row_index_from_metrics();
     }
 
@@ -248,10 +310,7 @@ impl VisualRowLayoutCache {
     /// # Panics
     /// Panics only if `delta` validation and generated replacement metrics diverge.
     pub(crate) fn apply_delta(&mut self, buffer: &RopeBuffer, delta: VirtualEditDelta) -> bool {
-        if self.line_metrics.is_empty()
-            || self.row_index.len() != self.line_metrics.len()
-            || self.line_row_boundaries.len() != self.line_metrics.len()
-        {
+        if self.line_metrics.is_empty() || self.row_index.len() != self.line_metrics.len() {
             return false;
         }
         if self.char_width_bits == 0 || self.line_height_bits == 0 {
@@ -266,15 +325,12 @@ impl VisualRowLayoutCache {
         if old_start >= old_len || old_end_excl > old_len || old_start >= old_end_excl {
             return false;
         }
-        if delta.new_end_line >= new_len {
+        if delta.new_end_line >= new_len || delta.new_end_line < old_start {
             return false;
         }
 
         let old_count = old_end_excl - old_start;
-        let new_count = delta
-            .new_end_line
-            .saturating_sub(delta.start_line)
-            .saturating_add(1);
+        let new_count = delta.new_end_line - old_start + 1;
         let expected_len = old_len.saturating_sub(old_count).saturating_add(new_count);
         if expected_len != new_len {
             return false;
@@ -286,52 +342,27 @@ impl VisualRowLayoutCache {
             return false;
         }
 
-        let old_visual_rows: Vec<usize> = self.line_metrics[old_start..old_end_excl]
-            .iter()
-            .map(|metrics| metrics.visual_rows)
-            .collect();
-        let mut replacement = Vec::with_capacity(new_count);
-        let mut replacement_row_boundaries = Vec::with_capacity(new_count);
-        for line in old_start..=delta.new_end_line {
-            let (metrics, row_boundaries) = measure_line(buffer, line, self.wrap_cols.max(1));
-            replacement.push(metrics);
-            replacement_row_boundaries.push(row_boundaries);
-        }
-        let mut replacement_iter = replacement.into_iter();
-        if !splice_vec_by_delta(&mut self.line_metrics, delta, new_len, || {
-            replacement_iter
-                .next()
-                .expect("replacement count was validated against delta")
-        }) {
-            return false;
-        }
-        let mut row_boundaries_iter = replacement_row_boundaries.into_iter();
-        if !splice_vec_by_delta(&mut self.line_row_boundaries, delta, new_len, || {
-            row_boundaries_iter
-                .next()
-                .expect("replacement count was validated against delta")
-        }) {
-            return false;
-        }
+        let cols = self.wrap_cols.max(1);
+        let replacement =
+            (old_start..=delta.new_end_line).map(|line| measure_line(buffer, line, cols));
         if old_count != new_count {
+            self.line_metrics
+                .splice(old_start..old_end_excl, replacement);
             self.rebuild_row_index_from_metrics();
         } else {
-            for (offset, old_rows) in old_visual_rows.iter().enumerate() {
-                let new_rows = self.line_metrics[old_start.saturating_add(offset)].visual_rows;
-                let diff = if new_rows >= *old_rows {
-                    let delta = new_rows.saturating_sub(*old_rows);
-                    match isize::try_from(delta) {
-                        Ok(value) => value,
-                        Err(_) => return false,
-                    }
-                } else {
-                    let delta = old_rows.saturating_sub(new_rows);
-                    match isize::try_from(delta) {
-                        Ok(value) => -value,
-                        Err(_) => return false,
-                    }
+            for (line, metrics) in (old_start..old_end_excl).zip(replacement) {
+                let old_wraps = self.line_metrics[line].wraps.len();
+                let new_wraps = metrics.wraps.len();
+                let Ok(magnitude) = isize::try_from(new_wraps.abs_diff(old_wraps)) else {
+                    return false;
                 };
-                if !self.apply_row_index_delta(old_start.saturating_add(offset), diff) {
+                let diff = if new_wraps < old_wraps {
+                    -magnitude
+                } else {
+                    magnitude
+                };
+                self.line_metrics[line] = metrics;
+                if !self.apply_row_index_delta(line, diff) {
                     return false;
                 }
             }
@@ -388,104 +419,6 @@ impl VisualRowLayoutCache {
         self.line_metrics.get(line).map(|m| m.chars).unwrap_or(0)
     }
 
-    /// Cached display column width for a line.
-    ///
-    /// # Arguments
-    /// - `buffer`: Source buffer used for fallback measurement when cache is missing.
-    /// - `line`: Physical line index.
-    ///
-    /// # Returns
-    /// Display-column width for `line` under unicode width rules.
-    #[cfg(test)]
-    pub(crate) fn line_columns(&self, buffer: &RopeBuffer, line: usize) -> usize {
-        if line >= buffer.line_count() {
-            return 0;
-        }
-        self.line_metrics
-            .get(line)
-            .map(|m| m.columns)
-            .unwrap_or_else(|| {
-                let line_chars = buffer.line_len_chars(line);
-                measure_line_columns(buffer, line, line_chars).0
-            })
-    }
-
-    /// Convert a character offset within a line to display columns.
-    ///
-    /// # Arguments
-    /// - `buffer`: Source buffer for per-character width measurement.
-    /// - `line`: Physical line index.
-    /// - `char_column`: Character offset within `line`.
-    ///
-    /// # Returns
-    /// Display-column position corresponding to `char_column`.
-    pub(crate) fn line_char_to_display_column(
-        &self,
-        buffer: &RopeBuffer,
-        line: usize,
-        char_column: usize,
-    ) -> usize {
-        if line >= buffer.line_count() {
-            return 0;
-        }
-        let line_chars = buffer.line_len_chars(line);
-        let metrics = self.line_metrics.get(line).copied().unwrap_or_else(|| {
-            let (columns, ascii_only) = measure_line_columns(buffer, line, line_chars);
-            LineWrapMetrics {
-                chars: line_chars,
-                columns,
-                visual_rows: 1,
-                ascii_only,
-            }
-        });
-        let char_column = char_column.min(metrics.chars);
-        if metrics.ascii_only {
-            return char_column;
-        }
-
-        let mut consumed_columns = 0usize;
-        let line_slice = buffer.rope().line(line).slice(..line_chars);
-        for (idx, ch) in line_slice.chars().enumerate() {
-            if idx >= char_column {
-                break;
-            }
-            consumed_columns = consumed_columns.saturating_add(char_display_columns(ch));
-        }
-        consumed_columns
-    }
-
-    /// Convert display columns within a line to a character offset.
-    ///
-    /// # Arguments
-    /// - `buffer`: Source buffer for per-character width measurement.
-    /// - `line`: Physical line index.
-    /// - `target_columns`: Desired display-column offset within the line.
-    ///
-    /// # Returns
-    /// Character offset that best matches `target_columns`.
-    pub(crate) fn line_display_column_to_char(
-        &self,
-        buffer: &RopeBuffer,
-        line: usize,
-        target_columns: usize,
-    ) -> usize {
-        if line >= buffer.line_count() {
-            return 0;
-        }
-        let fallback_chars = buffer.line_len_chars(line);
-        let metrics = self.line_metrics.get(line).copied().unwrap_or_else(|| {
-            let (columns, ascii_only) = measure_line_columns(buffer, line, fallback_chars);
-            LineWrapMetrics {
-                chars: fallback_chars,
-                columns,
-                visual_rows: 1,
-                ascii_only,
-            }
-        });
-        let target_columns = target_columns.min(metrics.columns);
-        line_char_for_display_columns(buffer, line, metrics, target_columns)
-    }
-
     /// Cached visual-row count for a line.
     ///
     /// # Returns
@@ -493,7 +426,7 @@ impl VisualRowLayoutCache {
     pub(crate) fn line_visual_rows(&self, line: usize) -> usize {
         self.line_metrics
             .get(line)
-            .map(|m| m.visual_rows.max(1))
+            .map(|m| m.wraps.len() + 1)
             .unwrap_or(1)
     }
 
@@ -529,48 +462,68 @@ impl VisualRowLayoutCache {
         (line, row_in_line)
     }
 
-    /// Global char range covered by a visual row.
+    /// Locate a character offset in the line's wrapped rows.
     ///
     /// # Arguments
-    /// - `buffer`: Source buffer used for line/char coordinate conversion.
-    /// - `row`: Global visual-row index.
+    /// - `line`: Physical line index.
+    /// - `column`: Character offset in the line.
+    /// - `affinity`: Which row owns a character offset at an exact break.
     ///
     /// # Returns
-    /// Global char range covered by the requested wrapped row.
-    pub(crate) fn row_char_range(&self, buffer: &RopeBuffer, row: usize) -> Range<usize> {
-        let (line, row_in_line) = self.row_to_line(row);
-        let metrics = self
-            .line_metrics
-            .get(line)
-            .copied()
-            .unwrap_or_else(|| LineWrapMetrics {
-                chars: buffer.line_len_chars(line),
-                columns: buffer.line_len_chars(line),
-                visual_rows: 1,
-                ascii_only: false,
-            });
-        let local_range = if let Some(row_boundaries) = self.line_row_boundaries.get(line) {
-            let max_row = row_boundaries.len().saturating_sub(2);
-            let row = row_in_line.min(max_row);
-            let start = row_boundaries.get(row).copied().unwrap_or(metrics.chars);
-            let end = row_boundaries
-                .get(row.saturating_add(1))
-                .copied()
-                .unwrap_or(metrics.chars)
-                .max(start);
-            start..end
-        } else {
-            line_row_char_range(
-                buffer,
-                line,
-                metrics.chars,
-                self.wrap_cols.max(1),
-                row_in_line,
-            )
+    /// The zero-based row within the line, using affinity at an exact break.
+    pub(crate) fn line_row_for_char(
+        &self,
+        line: usize,
+        column: usize,
+        affinity: WrapBoundaryAffinity,
+    ) -> usize {
+        self.line_metrics.get(line).map_or(0, |metrics| {
+            metrics.wraps.partition_point(|&start| {
+                start < column || (start == column && affinity == WrapBoundaryAffinity::Downstream)
+            })
+        })
+    }
+
+    /// Resolve a visual row in a known physical line.
+    ///
+    /// # Arguments
+    /// - `buffer`: Source text buffer.
+    /// - `line`: Physical line index.
+    /// - `row`: Visual row within the line.
+    ///
+    /// # Returns
+    /// The requested row, clamped to the line's last row, or the whole line before layout.
+    /// An out-of-range line resolves to an empty row at EOF.
+    ///
+    /// # Panics
+    /// Panics only if the cached line metrics are internally inconsistent.
+    pub(crate) fn line_row(&self, buffer: &RopeBuffer, line: usize, row: usize) -> WrappedRow {
+        let line_start = buffer.rope().line_to_char(line.min(buffer.line_count()));
+        let line_chars = buffer.line_len_chars(line);
+        let Some(metrics) = self.line_metrics.get(line) else {
+            return WrappedRow {
+                line_start,
+                chars: line_start..line_start + line_chars,
+                unit_width: false,
+            };
         };
-        let start = buffer.line_col_to_char(line, local_range.start);
-        let end = buffer.line_col_to_char(line, local_range.end.max(local_range.start));
-        start..end
+        let row = row.min(metrics.wraps.len());
+        let start = if row == 0 {
+            0
+        } else {
+            metrics.wraps[row - 1].min(line_chars)
+        };
+        let end = metrics
+            .wraps
+            .get(row)
+            .copied()
+            .unwrap_or(metrics.chars)
+            .min(line_chars);
+        WrappedRow {
+            line_start,
+            chars: line_start + start..line_start + end,
+            unit_width: metrics.unit_width,
+        }
     }
 }
 
@@ -617,176 +570,46 @@ where
     vec.len() == new_len
 }
 
-fn measure_line(buffer: &RopeBuffer, line: usize, cols: usize) -> (LineWrapMetrics, Box<[usize]>) {
+fn measure_line(buffer: &RopeBuffer, line: usize, cols: usize) -> LineWrapMetrics {
     let chars = buffer.line_len_chars(line);
-    let (columns, ascii_only) = measure_line_columns(buffer, line, chars);
-    let row_boundaries = measure_line_row_boundaries(buffer, line, chars, cols.max(1));
-    let visual_rows = row_boundaries.len().saturating_sub(1).max(1);
-    (
-        LineWrapMetrics {
-            chars,
-            columns,
-            visual_rows,
-            ascii_only,
-        },
-        row_boundaries,
-    )
-}
-
-fn measure_line_row_boundaries(
-    buffer: &RopeBuffer,
-    line: usize,
-    chars: usize,
-    cols: usize,
-) -> Box<[usize]> {
-    fn is_wrap_break_char(ch: char) -> bool {
-        ch.is_whitespace()
+    let line_slice = buffer.rope().line(line).slice(..chars);
+    let mut unit_width = true;
+    let mut wraps = Vec::new();
+    let mut row_columns = 0usize;
+    let mut last_break = None;
+    for (idx, ch) in line_slice.chars().enumerate() {
+        let width = char_display_columns(ch);
+        unit_width &= width == 1;
+        if width > 0 && row_columns > 0 && row_columns + width > cols {
+            if let Some((break_idx, break_cols)) = last_break.take() {
+                wraps.push(break_idx);
+                row_columns -= break_cols;
+                if row_columns > 0 && row_columns + width > cols {
+                    wraps.push(idx);
+                    row_columns = 0;
+                }
+            } else {
+                wraps.push(idx);
+                row_columns = 0;
+            }
+        }
+        row_columns += width;
+        if ch.is_whitespace()
             || matches!(
                 ch,
                 '-' | '_' | '/' | '\\' | '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}'
             )
-    }
-
-    fn push_row_start(row_starts: &mut Vec<usize>, start: usize) {
-        if row_starts.last().copied().unwrap_or(usize::MAX) == start {
-            return;
-        }
-        row_starts.push(start);
-    }
-
-    if chars == 0 {
-        return vec![0usize, 0usize].into_boxed_slice();
-    }
-
-    let cols = cols.max(1);
-    let mut row_starts = Vec::new();
-    row_starts.push(0usize);
-    let mut row_start = 0usize;
-    let mut row_columns = 0usize;
-    let mut last_break: Option<(usize, usize)> = None;
-    let line_slice = buffer.rope().line(line).slice(..chars);
-    for (idx, ch) in line_slice.chars().enumerate() {
-        let width = char_display_columns(ch);
-        if width > 0 && row_columns > 0 && row_columns.saturating_add(width) > cols {
-            let mut used_break = false;
-            if let Some((break_idx, break_cols)) = last_break {
-                if break_idx > row_start && break_idx <= idx {
-                    push_row_start(&mut row_starts, break_idx);
-                    row_start = break_idx;
-                    row_columns = row_columns.saturating_sub(break_cols);
-                    last_break = None;
-                    used_break = true;
-                }
-            }
-            if !used_break || (row_columns > 0 && row_columns.saturating_add(width) > cols) {
-                push_row_start(&mut row_starts, idx);
-                row_start = idx;
-                row_columns = 0;
-                last_break = None;
-            }
-        }
-        if width > 0 {
-            row_columns = row_columns.saturating_add(width);
-        }
-        if is_wrap_break_char(ch) {
-            let break_idx = idx.saturating_add(1).min(chars);
-            last_break = Some((break_idx, row_columns));
+        {
+            last_break = Some((idx + 1, row_columns));
         }
     }
-    row_starts.push(chars);
-    row_starts.into_boxed_slice()
-}
-
-fn measure_line_columns(buffer: &RopeBuffer, idx: usize, chars: usize) -> (usize, bool) {
-    let line_slice = buffer.rope().line(idx).slice(..chars);
-    // Tabs are ASCII but wider than one column, so they leave the 1:1 fast path.
-    if line_slice
-        .chunks()
-        .all(|chunk| chunk.is_ascii() && !chunk.contains('\t'))
-    {
-        return (chars, true);
-    }
-
-    let columns = line_slice
-        .chars()
-        .filter(|c| *c != '\n' && *c != '\r')
-        .map(char_display_columns)
-        .sum();
-    (columns, false)
-}
-
-fn line_row_char_range(
-    buffer: &RopeBuffer,
-    line: usize,
-    chars: usize,
-    cols: usize,
-    row_in_line: usize,
-) -> Range<usize> {
-    if chars == 0 {
-        return 0..0;
-    }
-
-    let cols = cols.max(1);
-    let mut current_row = 0usize;
-    let mut row_start = 0usize;
-    let mut row_columns = 0usize;
-    let line_slice = buffer.rope().line(line).slice(..chars);
-    for (idx, ch) in line_slice.chars().enumerate() {
-        let width = char_display_columns(ch);
-        // Only wrap after at least one visible glyph has been placed in this row.
-        // This prevents empty leading rows when a single glyph is wider than `cols`.
-        if width > 0 && row_columns > 0 && row_columns.saturating_add(width) > cols {
-            if current_row == row_in_line {
-                return row_start..idx;
-            }
-            current_row = current_row.saturating_add(1);
-            row_start = idx;
-            row_columns = 0;
-        }
-        if width > 0 {
-            row_columns = row_columns.saturating_add(width);
-        }
-    }
-
-    if current_row == row_in_line {
-        row_start..chars
-    } else {
-        chars..chars
+    LineWrapMetrics {
+        chars,
+        unit_width,
+        wraps: wraps.into_boxed_slice(),
     }
 }
 
-fn line_char_for_display_columns(
-    buffer: &RopeBuffer,
-    line: usize,
-    metrics: LineWrapMetrics,
-    target_columns: usize,
-) -> usize {
-    if metrics.ascii_only {
-        return target_columns.min(metrics.chars);
-    }
-
-    let mut consumed_columns = 0usize;
-    let mut consumed_chars = 0usize;
-    let line_slice = buffer.rope().line(line).slice(..metrics.chars);
-    for ch in line_slice.chars() {
-        let width = char_display_columns(ch);
-        if width == 0 {
-            // Keep leading zero-width codepoints anchored to visual column 0 so
-            // row starts/cursor mapping never skip them.
-            if target_columns == 0 && consumed_columns == 0 {
-                continue;
-            }
-            consumed_chars = consumed_chars.saturating_add(1);
-            continue;
-        }
-        if consumed_columns.saturating_add(width) > target_columns {
-            break;
-        }
-        consumed_columns = consumed_columns.saturating_add(width);
-        consumed_chars = consumed_chars.saturating_add(1);
-    }
-    consumed_chars
-}
 #[cfg(test)]
 #[path = "visual_rows_tests.rs"]
 mod tests;

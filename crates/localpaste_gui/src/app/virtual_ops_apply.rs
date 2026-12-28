@@ -628,117 +628,25 @@ impl LocalPasteApp {
                     self.virtual_editor_state.clear_preferred_column();
                 }
 
-                VirtualInputCommand::MoveUp { select } => {
-                    let preferred =
-                        self.virtual_editor_state
-                            .preferred_column()
-                            .unwrap_or_else(|| {
-                                self.virtual_preferred_column_for_cursor(
-                                    self.virtual_editor_state.cursor(),
-                                )
-                            });
-                    self.virtual_editor_state.set_preferred_column(preferred);
-                    let affinity = self.virtual_editor_state.wrap_boundary_affinity();
-                    let target = self.virtual_move_vertical_target(
-                        self.virtual_editor_state.cursor(),
-                        preferred,
-                        true,
-                        affinity,
+                VirtualInputCommand::MoveUp { select }
+                | VirtualInputCommand::MoveDown { select }
+                | VirtualInputCommand::PageUp { select }
+                | VirtualInputCommand::PageDown { select } => {
+                    let up = matches!(
+                        command,
+                        VirtualInputCommand::MoveUp { .. } | VirtualInputCommand::PageUp { .. }
                     );
-                    let target = self.clamp_virtual_cursor_for_render(target);
-                    self.virtual_editor_state.move_cursor(
-                        target,
-                        self.virtual_editor_buffer.len_chars(),
-                        *select,
-                    );
-                    self.virtual_editor_state.set_wrap_boundary_affinity(
-                        self.vertical_boundary_affinity_for_target(target, preferred, true),
-                    );
-                }
-                VirtualInputCommand::MoveDown { select } => {
-                    let preferred =
-                        self.virtual_editor_state
-                            .preferred_column()
-                            .unwrap_or_else(|| {
-                                self.virtual_preferred_column_for_cursor(
-                                    self.virtual_editor_state.cursor(),
-                                )
-                            });
-                    self.virtual_editor_state.set_preferred_column(preferred);
-                    let affinity = self.virtual_editor_state.wrap_boundary_affinity();
-                    let target = self.virtual_move_vertical_target(
-                        self.virtual_editor_state.cursor(),
-                        preferred,
-                        false,
-                        affinity,
-                    );
-                    let target = self.clamp_virtual_cursor_for_render(target);
-                    self.virtual_editor_state.move_cursor(
-                        target,
-                        self.virtual_editor_buffer.len_chars(),
-                        *select,
-                    );
-                    self.virtual_editor_state.set_wrap_boundary_affinity(
-                        self.vertical_boundary_affinity_for_target(target, preferred, false),
-                    );
-                }
-                VirtualInputCommand::PageUp { select } => {
-                    let rows = ((self.virtual_viewport_height / self.virtual_line_height.max(1.0))
-                        .floor() as usize)
-                        .max(1);
-                    let mut target = self.virtual_editor_state.cursor();
-                    let preferred = self
-                        .virtual_editor_state
-                        .preferred_column()
-                        .unwrap_or_else(|| self.virtual_preferred_column_for_cursor(target));
-                    self.virtual_editor_state.set_preferred_column(preferred);
-                    let mut affinity = self.virtual_editor_state.wrap_boundary_affinity();
-                    for _ in 0..rows {
-                        target =
-                            self.virtual_move_vertical_target(target, preferred, true, affinity);
-                        target = self.clamp_virtual_cursor_for_render(target);
-                        affinity =
-                            self.vertical_boundary_affinity_for_target(target, preferred, true);
-                        if target == 0 {
-                            break;
-                        }
-                    }
-                    self.virtual_editor_state.move_cursor(
-                        target,
-                        self.virtual_editor_buffer.len_chars(),
-                        *select,
-                    );
-                    self.virtual_editor_state
-                        .set_wrap_boundary_affinity(affinity);
-                }
-                VirtualInputCommand::PageDown { select } => {
-                    let rows = ((self.virtual_viewport_height / self.virtual_line_height.max(1.0))
-                        .floor() as usize)
-                        .max(1);
-                    let mut target = self.virtual_editor_state.cursor();
-                    let preferred = self
-                        .virtual_editor_state
-                        .preferred_column()
-                        .unwrap_or_else(|| self.virtual_preferred_column_for_cursor(target));
-                    self.virtual_editor_state.set_preferred_column(preferred);
-                    let mut affinity = self.virtual_editor_state.wrap_boundary_affinity();
-                    for _ in 0..rows {
-                        let next =
-                            self.virtual_move_vertical_target(target, preferred, false, affinity);
-                        target = self.clamp_virtual_cursor_for_render(next);
-                        affinity =
-                            self.vertical_boundary_affinity_for_target(target, preferred, false);
-                        if target == self.virtual_editor_buffer.len_chars() {
-                            break;
-                        }
-                    }
-                    self.virtual_editor_state.move_cursor(
-                        target,
-                        self.virtual_editor_buffer.len_chars(),
-                        *select,
-                    );
-                    self.virtual_editor_state
-                        .set_wrap_boundary_affinity(affinity);
+                    let rows = if matches!(
+                        command,
+                        VirtualInputCommand::PageUp { .. } | VirtualInputCommand::PageDown { .. }
+                    ) {
+                        ((self.virtual_viewport_height / self.virtual_line_height.max(1.0)).floor()
+                            as usize)
+                            .max(1)
+                    } else {
+                        1
+                    };
+                    self.move_virtual_vertical(up, *select, rows);
                 }
                 VirtualInputCommand::Undo | VirtualInputCommand::Redo => {
                     result.changed |= self.cancel_virtual_ime_preedit_if_active(now);

@@ -247,11 +247,14 @@ impl LocalPasteApp {
                             continue;
                         }
                         let (line_idx, row_in_line) = self.virtual_layout.row_to_line(row_idx);
-                        let line_start = self.virtual_editor_buffer.line_col_to_char(line_idx, 0);
+                        let row = self.virtual_layout.line_row(
+                            &self.virtual_editor_buffer,
+                            line_idx,
+                            row_in_line,
+                        );
+                        let line_start = row.line_start;
                         let line_chars = self.virtual_layout.line_chars(line_idx);
-                        let segment_range = self
-                            .virtual_layout
-                            .row_char_range(&self.virtual_editor_buffer, row_idx);
+                        let segment_range = row.chars;
                         let segment_chars = segment_range.end.saturating_sub(segment_range.start);
                         let segment_start_in_line = segment_range.start.saturating_sub(line_start);
                         let line_start_byte =
