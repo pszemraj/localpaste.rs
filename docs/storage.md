@@ -2,12 +2,6 @@
 
 LocalPaste keeps pastes, folders, and version history in one redb database under `DB_PATH`.
 
-## What survives what
-
-Pastes, folders, and [version history](#version-history-storage) survive restarts.
-
-Deleting a paste removes its history. GUI deletes support [undo for about ten seconds](#delete-undo-staging). Deletes through the API or CLI are permanent immediately. Once undo is unavailable, recovery requires a [backup](deployment.md#backups) from before the deletion.
-
 ## Choosing a database
 
 Set `DB_PATH` to select a directory and disable automatic migration. Leave it unset to use the platform default.
@@ -55,9 +49,9 @@ A normal content edit archives the outgoing content as a snapshot in the same tr
 
 Hard reset discards the selected snapshot, newer snapshots and older snapshots that exceed retention. The selected body and language settings become the head. The outgoing state has no recovery snapshot. Preview the removal count before [applying a hard reset](cli-gui-workflows.md#preview-a-hard-reset).
 
-### Delete undo staging
+## Delete undo staging
 
-A GUI delete moves the paste and its snapshots into the `deleted_*` tables in the same transaction that removes the active rows and updates folder projections. Undo restores them by token. The GUI worker permanently discards staged data when a token expires or exceeds its undo limit. Database startup and GUI backend reinitialization discard all remaining tokens, including those in a restored backup.
+API and CLI deletes permanently remove a paste and its history. A GUI delete moves the paste and its snapshots into the `deleted_*` tables in the same transaction that removes the active rows and updates folder projections. Undo restores them by token. The GUI worker permanently discards staged data when a token expires after about ten seconds or exceeds its undo limit. Database startup and GUI backend reinitialization discard all remaining tokens, including those in a restored backup. Once Undo is unavailable, recovery requires a [backup](deployment.md#backups) from before deletion.
 
 ## Compatibility policy
 
@@ -75,18 +69,7 @@ Use the current schema and a fresh `DB_PATH` for development builds. Keep tempor
 
 ## Durability and atomicity
 
-redb write transactions are durable on commit. Coupled multi-table operations share one write transaction.
-
-```mermaid
-flowchart TD
-    W["Write request (create/update/delete/move)"] --> T["Open single redb write transaction"]
-    T --> C["Update authoritative + derived tables"]
-    C --> K{"commit() succeeds?"}
-    K -- yes --> OK["All changes visible atomically"]
-    K -- no --> ABORT["No partial rows committed"]
-
-    R["Read request (list/search/meta)"] --> I["Read from authoritative/metadata tables"]
-```
+A [write transaction](../crates/localpaste_core/src/db/transactions.rs) commits changes to [pastes](../crates/localpaste_core/src/db/paste/mod.rs), history, [folder counts](../crates/localpaste_core/src/db/folder.rs) and indexes together. Readers see the state before or after the commit. redb makes the changes durable on commit.
 
 ## Operational expectations
 

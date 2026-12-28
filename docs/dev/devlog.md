@@ -10,7 +10,7 @@ Treat additional normalization, matching, collation, segmentation, input-method 
 
 ## Build and run
 
-Running the GUI or server without `DB_PATH` opens the same [default store](../storage.md#choosing-a-database) as an installed copy. Startup can migrate the store or [repair data](../storage.md#startup-repair). For experiments, start one of the two processes with a disposable directory and let the OS choose a free port.
+Use a disposable directory and an OS-assigned port for local experiments. Without `DB_PATH`, source builds can migrate or repair your [default store](../storage.md#startup-repair).
 
 ```bash
 cargo build --workspace --release
@@ -27,7 +27,7 @@ cargo run -p localpaste_gui --bin localpaste-gui
 
 In a second terminal, [connect the CLI](../cli-gui-workflows.md#connect-to-the-running-gui) with the GUI's `DB_PATH` or set `LP_SERVER` to the URL printed by the server.
 
-See [server and CLI installation](../../README.md#server-and-cli), [GUI runtime flags](gui-notes.md#runtime-flags), and [performance checks](gui-perf-protocol.md).
+See [GUI runtime flags](gui-notes.md#runtime-flags) and [performance checks](gui-perf-protocol.md).
 
 ## Validation loop
 
@@ -80,7 +80,7 @@ The workflow validator needs PyYAML, `yamllint` on `PATH`, and a working Bash fo
 
 ## Server and CLI smoke test
 
-From the repository root, build the two debug binaries. Run one of the examples below in a fresh shell. Each uses a separate database, reads the assigned port from the server log and checks the saved content after a restart. The final list should be empty.
+Build the two debug binaries from the repository root. In a fresh shell, run the Bash or PowerShell example to verify the saved content after restart and confirm deletion. Both use a separate database and an OS-assigned port.
 
 ```bash
 cargo build -p localpaste_server --bin localpaste

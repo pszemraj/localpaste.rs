@@ -4,7 +4,7 @@
 
 ## Connect to the running GUI
 
-With the GUI open, run `lpaste` in a shell using the same [database directory](storage.md#choosing-a-database). For a custom directory, set `DB_PATH` in both processes. The CLI uses the GUI's [.api-addr discovery file](architecture.md#discovery-and-trust) to find the running API, including a fallback port.
+Run `lpaste` with the same [database directory](storage.md#choosing-a-database) as the GUI. For a custom directory, set `DB_PATH` in both processes. [Discovery](architecture.md#discovery-and-trust) follows the GUI even if its port changes.
 
 ```bash
 lpaste list --limit 20
@@ -22,7 +22,7 @@ $env:LP_SERVER = "http://127.0.0.1:38411"
 lpaste list --limit 20
 ```
 
-With `--no-discovery`, the CLI uses the explicit endpoint or the default `http://127.0.0.1:38411`. It skips the file and probe.
+To reach a standalone server on the default port while a GUI is running, skip discovery.
 
 ```bash
 lpaste --no-discovery list --limit 20
@@ -80,8 +80,6 @@ To keep working on the current paste and open a separate copy, duplicate the sna
 lpaste duplicate-version "<paste-id>" "<version-id-ms>" --name "recovered-snapshot"
 ```
 
-API clients can send `POST /api/paste/:id/versions/:version_id_ms/restore` with no body. For a copy, send `POST` to the same path ending in `/duplicate` instead of `/restore`. The duplicate accepts an optional JSON body such as `{"name":"recovered-snapshot"}`. Both return the resulting paste.
-
 ### Preview a hard reset
 
 A [hard reset](storage.md#version-history-storage) discards history. Preview it before deciding whether to proceed. The preview leaves the paste unchanged and exits with status 2. With `--json`, read the count in `snapshots_to_remove`.
@@ -96,7 +94,7 @@ Only run the next command if you intend to discard those versions. The count can
 lpaste reset-hard "<paste-id>" "<version-id-ms>" --yes
 ```
 
-For the API, use `GET /api/paste/:id/versions/:version_id_ms/reset-hard` to preview and `POST` on that path to apply the reset.
+See [HTTP routes](architecture.md#read-and-write-paths) for the API equivalents.
 
 ## Scripted export of recent pastes
 

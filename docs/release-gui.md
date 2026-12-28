@@ -1,6 +1,6 @@
 # GUI Releases
 
-Download the desktop GUI from [GitHub Releases](https://github.com/pszemraj/localpaste.rs/releases). Replace `<tag>` in the filenames with the release tag.
+Download the desktop GUI from [GitHub Releases](https://github.com/pszemraj/localpaste.rs/releases). Substitute the release tag for `<tag>` or `vX.Y.Z`.
 
 | Platform | Package | Archive |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ Download the desktop GUI from [GitHub Releases](https://github.com/pszemraj/loca
 
 **Windows.** Run the MSI installer or extract the entire ZIP and run `localpaste.exe` with its bundled runtime DLLs beside it.
 
-**Linux.** Replace `vX.Y.Z` with the tag on your AppImage, make it executable, and run it.
+**Linux.** Make the AppImage executable and run it.
 
 ```bash
 chmod +x localpaste-vX.Y.Z-linux-x86_64.AppImage
@@ -23,7 +23,7 @@ Alternatively, extract the `.tar.gz` and run `./localpaste`.
 
 **macOS.** Open the DMG and drag `LocalPaste.app` to Applications. Alternatively, extract the `.app.tar.gz` and move the app bundle to Applications. If macOS refuses to open the app, see [macOS Gatekeeper](#macos-gatekeeper).
 
-On Windows and Linux the downloaded `localpaste` executable opens the GUI. [Install the standalone server and `lpaste` CLI from source](../README.md#server-and-cli).
+[Install the standalone server and `lpaste` CLI from source](../README.md#server-and-cli).
 
 ## Build a local Mac app
 
@@ -68,6 +68,4 @@ sha256sum --check --ignore-missing checksums.sha256
 
 On macOS, use `shasum -a 256 <file>`. On Windows, use `Get-FileHash <file> -Algorithm SHA256`. Compare the output with the matching line in `checksums.sha256`.
 
-## For maintainers
-
-[Build, verify, and publish GUI packages](dev/release-pipeline.md).
+Maintainers can [build, verify, and publish GUI packages](dev/release-pipeline.md).

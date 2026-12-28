@@ -1,6 +1,6 @@
 # LocalPaste Desktop Palette
 
-The desktop uses a [dark palette](../../crates/localpaste_gui/src/app/style.rs).
+The desktop uses a dark palette on every system theme. See the [theme setup](../../crates/localpaste_gui/src/app/style.rs).
 
 | Token                       | Hex         | Notes                                   |
 | --------------------------- | ----------- | --------------------------------------- |
@@ -26,4 +26,4 @@ Palette, picker, Diff, and History result rows use the tertiary hover fill. Side
 
 ## Editor font
 
-The native editor uses the bundled [0xProto Regular NL font](../../assets/fonts/0xProto/0xProto-Regular-NL.ttf). [Font license](../../assets/fonts/0xProto/LICENSE)
+The native editor uses the bundled 0xProto Regular NL font. The Editor text style uses 0xProto with the egui monospace fonts as fallbacks. If the style is missing, row geometry uses the resolved monospace font. See the [font](../../assets/fonts/0xProto/0xProto-Regular-NL.ttf) and its [license](../../assets/fonts/0xProto/LICENSE).

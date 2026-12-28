@@ -6,7 +6,7 @@ LocalPaste stores technical text locally for editing, search, diff, and version 
 
 Save snippets, logs, stack traces, config fragments, prompts, queries, links or notes. The GUI [detects the language](docs/language-detection.md) and highlights supported formats. Search titles, metadata or body text, then narrow the list by language or a smart filter such as Today, Code or Logs.
 
-`Ctrl/Cmd+K` opens the command palette. Use `Ctrl/Cmd+Shift+K` to find, open, copy or delete a paste. Use Diff to compare pastes. In History, preview an older version, restore it or duplicate it as a new paste. You have a few seconds to undo a GUI deletion. CLI and API deletes are permanent.
+Open the [command palette](docs/dev/gui-notes.md#keyboard-and-navigation-contract) with `Ctrl/Cmd+K` or the paste picker with `Ctrl/Cmd+Shift+K`. Use Diff to compare pastes and History to [recover a version](docs/cli-gui-workflows.md#compare-and-recover-versions). Only GUI deletions offer [Undo](docs/storage.md#delete-undo-staging). CLI and API deletes are permanent.
 
 The desktop app exposes a [localhost API](docs/security.md) for terminal capture and scripts. Other local processes can read and change pastes without signing in. Use `lpaste` with an open GUI or run the standalone server when working without the desktop app.
 
@@ -70,4 +70,4 @@ The [example](.env.example) applies only to that launch. For CLI access, set the
 
 ## License
 
-MIT
+[MIT](LICENSE)

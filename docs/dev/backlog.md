@@ -24,7 +24,6 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 - [~] Reduce the fallback `base.lines.clone()` in the [highlight patch path](../../crates/localpaste_gui/src/app/highlight_flow.rs) for large files. Keep the current render visible until the replacement is ready.
 - [ ] Investigate worker-side highlight diffing that avoids full line-hash scans for every request (especially tiny edits), while preserving patch correctness and stale-result dropping semantics.
 - [ ] Measure whether incremental metadata updates can avoid invalidating the whole list cache after writes. Preserve the [search and refresh guarantees](../architecture.md#gui-save-pipeline).
-- [ ] Capture newline-burst highlight perf evidence before adopting the tighter [performance gate](gui-perf-protocol.md#scope).
 
 ## Storage and recovery
 
@@ -51,18 +50,19 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 - [ ] Add a native cold-start visibility check to the navigation probe, because headless tests stop at the rendering boundary. Keyboard ownership is covered by the macOS, Linux X11, and Windows runners in [gui-notes.md#navigation-probe](gui-notes.md#navigation-probe).
 - [ ] Check [fresh MSI installs and upgrades](gui-notes.md#windows-installer-taskbar-check), startup with a clean Windows profile, physical hold and release gestures, and intercepted F1. Synthetic chords do not cover these cases. IME and CJK checks are optional.
 - [ ] Split files flagged by [`check-loc`](devlog.md#check-loc) by responsibility as each module gets new work. Keep the relevant tests with each extraction.
-- [ ] Isolate `CARGO_TARGET_DIR` for concurrent local builds. The [server smoke test](devlog.md#server-and-cli-smoke-test) already uses ephemeral ports and separate stores.
+- [ ] Isolate `CARGO_TARGET_DIR` for concurrent local builds.
 - [ ] Add structured output mode (`--output json`) for `check-ast-dupes` with stable category/severity/score fields and policy-aware `--fail-on-findings` handling.
 - [ ] Add local doc/help contract checks (verify key `--help` sections and command examples stay synchronized with behavior).
 
 ## Test and code audit follow-ups
 
-- [ ] Keep the two short version handlers in `localpaste_server/src/handlers/paste.rs` separate while Restore and hard reset have distinct routes. The AST audit matches the Axum wrappers. Both already share locking and error handling in `with_version_mutation`. Revisit if more version writes are added.
 - [ ] Review the navigation and discovery test pairs flagged by [`check-ast-dupes --include-tests`](devlog.md#check-ast-dupes). Share frame setup only where the cursor, event order and IME assertions in `keyboard_navigation_audit.rs` and `discovery_input_order.rs` stay explicit.
 - [ ] Consolidate shared test setup only where the assertions stay clear. The AST audit pairs body and metadata matches in `app/tests/editor_find.rs`, cache updates in `app/tests/highlight_behaviors.rs`, and tabbed notes and sentence-case lists in `detection/classification_tests.rs`.
 - [ ] Evaluate a shared test bootstrap utility for temporary DB + backend event receive flows across GUI/server/core tests while keeping unit-vs-integration boundaries explicit (avoid forcing production API exposure only for tests).
 
 ## Audit exceptions
+
+Restore and hard reset have distinct HTTP behavior. The [handlers](../../crates/localpaste_server/src/handlers/paste.rs) share locking and error handling in `with_version_mutation`. The AST audit also matches the separate Axum wrappers.
 
 The non-LF regression in `app/tests/virtual_editor_behaviors.rs` keeps edit byte offsets, rendered caret geometry, Undo/Redo, typing, and CRLF navigation/selection in one scenario so correct buffer contents cannot hide an invisible caret. Preserve these assertions when reorganizing the test module.
 

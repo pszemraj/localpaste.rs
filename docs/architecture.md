@@ -30,7 +30,7 @@ flowchart LR
 
 ## Runtime topologies
 
-The GUI and standalone server each open the [selected store](storage.md#choosing-a-database) as its [only writer](storage.md#operational-expectations). Both use the [Axum routes and middleware](../crates/localpaste_server/src/lib.rs) and [HTTP access policy](security.md).
+Both processes use the same [Axum routes and middleware](../crates/localpaste_server/src/lib.rs) and [access policy](security.md). Choose [one writer per database](storage.md#operational-expectations).
 
 ### GUI-primary topology
 
@@ -42,18 +42,18 @@ The GUI and standalone server each open the [selected store](storage.md#choosing
 
 ## Read and write paths
 
-API handlers, the GUI backend and data generation tools share the [core database](../crates/localpaste_core/src/db/mod.rs). [Transactions](../crates/localpaste_core/src/db/transactions.rs) update [paste records](../crates/localpaste_core/src/db/paste/mod.rs), [folder counts](../crates/localpaste_core/src/db/folder.rs) and [indexes together](storage.md#durability-and-atomicity). The [locking model](dev/locking-model.md) covers edit conflicts across these paths.
+The GUI backend, API handlers and fixture generator share [core storage](../crates/localpaste_core/src/db/mod.rs). See [transaction boundaries](storage.md#durability-and-atomicity) and [edit locks](dev/locking-model.md).
 
-Folder routes emit deprecation headers. The GUI uses smart filters and search, while the [shared folder operations](../crates/localpaste_core/src/folder_ops.rs) enforce folder assignment and deletion rules.
+Folder routes emit deprecation headers. The [shared folder operations](../crates/localpaste_core/src/folder_ops.rs) enforce folder assignment and deletion rules.
 
 - `GET /api/pastes/meta` and `GET /api/pastes` both return [metadata](storage.md#tables-and-projections). Fetch `/api/paste/:id` for the full paste.
 - `GET /api/search` searches metadata and body text. `GET /api/search/meta` skips the body. Both return matching metadata rows. The GUI also offers Title and Body scopes. See [filters, matching and ranking](language-detection.md#filter-and-search-semantics).
-- `/api/paste/:id/versions` and its subpaths support [listing, fetching, restoring, resetting and duplicating snapshots](cli-gui-workflows.md#compare-and-recover-versions). [Version history](storage.md#version-history-storage) describes when snapshots are created and pruned.
+- `GET /api/paste/:id/versions` lists [snapshots](storage.md#version-history-storage). Append `/:version_id_ms` to fetch one. Under that snapshot path, `POST /restore` takes no body and `POST /duplicate` accepts an optional name such as `{"name":"recovered-snapshot"}`. Both return the resulting paste. Use `GET /reset-hard` to preview removals and `POST /reset-hard` to apply them. See [CLI examples](cli-gui-workflows.md#compare-and-recover-versions).
 - `POST /api/diff` and `POST /api/equal` compare current or historical references. Distinct references above 1 MiB combined return `413 Payload Too Large`. Identical references require an existence check but bypass the size limit. Diff generation has a one-second budget. A large unmatched region may appear as one block of removed lines followed by one block of added lines. The GUI uses the same algorithm.
 
 ## GUI save pipeline
 
-The GUI backend runs selection and writes independently of searches. The sidebar and picker each have a read-only worker with room for one pending query. Changed input replaces that query and cancels the previous scan at the next row. Refreshing the same query lets the current scan finish and queues one follow-up. Embedded API writes invalidate the query caches and request a repaint. The GUI keeps one list request outstanding, refreshes active searches, and discards replies superseded by newer query input or local writes.
+The GUI backend runs selection and writes independently of searches. The sidebar and picker each have a read-only worker with room for one pending query. Changed input replaces that query and cancels the previous scan at the next row. Refreshing the same query lets the current scan finish and queues one follow-up. [Committed API writes](../crates/localpaste_gui/src/app/api_refresh.rs) invalidate query caches, wake the UI and refresh the sidebar and open picker. The GUI also refreshes on focus after a two-second debounce and at 30-second intervals. The GUI keeps one list request outstanding, refreshes active searches, and discards replies superseded by newer query input or local writes.
 
 [Autosave and manual saves](../crates/localpaste_gui/src/app/state_ops.rs) send separate content and metadata commands to the [backend worker](../crates/localpaste_gui/src/backend/worker.rs). [Shutdown](../crates/localpaste_gui/src/app/shutdown.rs) waits for accepted input to reach a paste that is still loading. The final save is best effort.
 
@@ -77,7 +77,7 @@ sequenceDiagram
 
 ## Discovery and trust
 
-The [CLI resolver](../crates/localpaste_cli/src/discovery.rs) checks for an explicit endpoint before probing. If [store selection](storage.md#choosing-a-database) fails, discovery stops before any HTTP request. See [connection examples](cli-gui-workflows.md#connect-to-the-running-gui).
+The [CLI resolver](../crates/localpaste_cli/src/discovery.rs) chooses an endpoint for each command. See [connection examples](cli-gui-workflows.md#connect-to-the-running-gui).
 
 ```mermaid
 sequenceDiagram

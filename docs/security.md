@@ -4,7 +4,7 @@
 
 By default the API listens on `127.0.0.1` and accepts cross-origin browser requests from loopback origins on its own port. Responses carry Content-Security-Policy, `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`.
 
-CORS governs which web pages may read API responses. Local processes can connect directly.
+CORS governs which web pages may read API responses. Anyone who can connect directly can read, change and delete every paste without credentials.
 
 ## Request size
 
@@ -12,7 +12,7 @@ CORS governs which web pages may read API responses. Local processes can connect
 
 ## Public exposure (not recommended)
 
-Anyone who can reach the API can read, change, and delete every paste without credentials. For remote access, tunnel to the loopback listener with `ssh -L 38411:127.0.0.1:38411 user@host` or restrict access to a VPN. To publish the API, use a reverse proxy with TLS and authentication.
+For remote access, tunnel to the loopback listener with `ssh -L 38411:127.0.0.1:38411 user@host` or restrict access to a VPN. To publish the API, use a reverse proxy with TLS and authentication.
 
 ### Reverse proxy on the same host
 
@@ -44,7 +44,7 @@ server {
 
 ### When `ALLOW_PUBLIC_ACCESS` is needed
 
-Set [`ALLOW_PUBLIC_ACCESS=1`](config_reference.env) only when a proxy needs to reach a non-loopback listener or web pages from other origins must call the API directly. A reverse proxy on the same host can use the default listener.
+Set [`ALLOW_PUBLIC_ACCESS=1`](config_reference.env) only when a proxy needs to reach a non-loopback listener or web pages from other origins must call the API directly.
 
 > [!WARNING]
 > Public access allows CORS from any origin. Add authentication at the proxy.
@@ -53,7 +53,7 @@ With a non-loopback `BIND`, restrict the port at the firewall to the proxy host,
 
 ## Threat model
 
-LocalPaste is designed for one user in a trusted local environment.
+LocalPaste stores content and metadata locally for one user in a trusted environment. It has no built-in cloud sync, analytics or tracking. API clients and exports can still copy data elsewhere.
 
 - Escape paste content when rendering it as HTML. LocalPaste preserves the content as written.
 - Local callers can overload the API. Apply rate limits at a reverse proxy if needed.
@@ -64,7 +64,3 @@ LocalPaste is designed for one user in a trusted local environment.
 ## Reporting security issues
 
 Report suspected vulnerabilities privately and allow time for a fix before disclosing them publicly. To ask how to send a private report, open a [GitHub issue](https://github.com/pszemraj/localpaste.rs/issues/new) with only that request.
-
-## Local data
-
-Paste content and metadata stay in the local database. LocalPaste has no built-in cloud sync, analytics, or tracking. Local storage does not prevent access through configured API clients or exports.

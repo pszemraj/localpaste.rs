@@ -22,7 +22,7 @@ The test reports parser time and rendered span counts. Keep the build profile fi
 
 ## Runbook
 
-Start the GUI on a disposable database with the [trace flags](../config_reference.env) enabled. Binding to port zero lets the OS pick a free port.
+The scripts use a fresh database. Set [`LOCALPASTE_LOG_FILE`](../config_reference.env) if the launcher hides console output.
 
 ### PowerShell
 
@@ -88,7 +88,7 @@ For the standalone server, run the [restart and persistence test](devlog.md#serv
 
 ## Dataset expectations
 
-The 10,000 generated pastes cover several languages and content sizes with folder and tag metadata. The named fixtures keep the manual checks repeatable. Check scrolling and filtering across the entire [sidebar](gui-notes.md#sidebar-and-filters).
+Generated pastes cover several languages and content sizes with folder and tag metadata. Use the named fixtures for repeatable text checks and the full dataset for [sidebar](gui-notes.md#sidebar-and-filters) scrolling and filtering.
 
 ## Manual verification checklist
 
@@ -102,6 +102,6 @@ Run the [functional GUI checklist](gui-notes.md#manual-gui-checklist) first.
 6. Type near the middle of a long wrapped line such as minified JSON. Check for stalls spanning several frames.
 7. Open a paste of about 200 KiB. CPU use should drop near idle between repaints.
 8. Resize the window. Check for long gaps in highlighting.
-9. When tracing is enabled, check the virtual input, highlighting and performance logs against the [runtime flags](../config_reference.env).
+9. Check the virtual input, highlighting, and performance logs.
 
 [Open performance work](backlog.md)

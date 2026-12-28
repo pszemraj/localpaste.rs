@@ -14,7 +14,7 @@
 
 ## Requests
 
-At or above the [plain-rendering threshold](../language-detection.md#virtual-editor-async-highlight-flow), the editor clears pending, staged, and current highlight state and stops sending requests. An identical pending request or an exact current or staged render suppresses a duplicate request. Edits postpone requests during debounce only when work is pending or a render already exists, so the first request can go out immediately.
+At or above the [plain-rendering threshold](../language-detection.md#virtual-editor-async-highlight-flow), the editor clears pending, staged, and current highlight state and stops sending requests. Matching pending work and exact current or staged renders suppress duplicate requests. During debounce, edits postpone requests only while work is pending or a render exists.
 
 The debounce window depends on buffer size and edit size. A small edit, at most `HIGHLIGHT_TINY_EDIT_MAX_CHARS` inserted plus deleted characters across at most two lines, in a buffer below `HIGHLIGHT_DEBOUNCE_LARGE_BYTES` uses the short `HIGHLIGHT_DEBOUNCE_TINY` window. Every other edit uses `HIGHLIGHT_DEBOUNCE_MEDIUM`, or `HIGHLIGHT_DEBOUNCE_LARGE` once the buffer reaches the large size, which avoids snapshotting a large buffer on every keystroke.
 
@@ -54,9 +54,7 @@ Between applies, the editor draws the render that matches the buffer exactly if 
 
 The worker holds a clone of the window's `egui::Context`, attached at startup, and calls `request_repaint` after queueing each reply. A request in flight therefore needs no polling timer. A worker without an attached context, as in headless tests, wakes nothing.
 
-When the debounce window withholds a request, the editor panel records the instant the window ends, and the frame schedules its repaint for that instant so the request goes out on time instead of at the next input or caret blink. The record is cleared when the request is sent, when nothing is withheld, and once it has fired, so it cannot keep the app awake.
-
-While a staged render is held back for `HIGHLIGHT_APPLY_IDLE`, the frame schedules a repaint for the end of the idle wait, measured from the last input, so the colors appear when typing stops. The end-of-frame scheduling for the debounce and idle waits is `highlight_repaint_after`, which returns the nearer deadline.
+`highlight_repaint_after` schedules the earlier of two wakeups. Debounce wakes at the end of the edit window, and its deadline clears when the request is sent, unblocked, or due. A held render wakes once the idle wait measured from the last input ends.
 
 ## Markdown grammar
 
@@ -80,4 +78,4 @@ Run the GUI highlight tests for debounce, staging, repaint, grammar resolution, 
 cargo test --locked -p localpaste_gui --lib highlight
 ```
 
-Follow the [manual verification checklist](gui-perf-protocol.md#manual-verification-checklist) for large-paste and typing changes. The [parser timing probe](gui-perf-protocol.md#headless-checks) measures inline-span scaling.
+For manual checks, use the [language fixtures](gui-notes.md#language-and-highlighting-checks) and [performance protocol](gui-perf-protocol.md).

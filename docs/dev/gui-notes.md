@@ -1,12 +1,10 @@
 # GUI Notes
 
-[Language detection and highlighting](../language-detection.md) | [Performance checks](gui-perf-protocol.md)
-
 ## Runtime flags
 
 Set [GUI environment variables](../config_reference.env) before launching the app. For [egui inspection](https://github.com/emilk/egui/blob/0.36.2/crates/egui_inspection/README.md), use a disposable `DB_PATH` and an unused API port. The inspection server lets clients read the widget tree, take screenshots, click controls and type into the running GUI.
 
-For [performance traces](gui-perf-protocol.md#runbook), use `LOCALPASTE_LOG_FILE` when the launcher hides console output. Set `LOCALPASTE_NAV_PROBE_PYTHON` to override the Python executable in the [probe runners](#navigation-probe).
+See the [performance runbook](gui-perf-protocol.md#runbook) for trace setup. Set `LOCALPASTE_NAV_PROBE_PYTHON` to select the Python executable for the [probe runners](#navigation-probe).
 
 ## Keyboard and navigation contract
 
@@ -103,7 +101,7 @@ The GUI sets its process AppUserModelID to `io.github.pszemraj.localpaste` befor
 
 ![Sidebar search for "infra" showing four matching pastes, with Dockerfile selected](../../assets/screenshots/sidebar-search.png)
 
-The sidebar lists metadata for every paste, grouped by update time into Today, Yesterday, This Week, and Earlier. [Search results](../architecture.md#read-and-write-paths) use relevance order without date headers. Each row is a full-width click target with an ellipsized title and right-aligned language label, shared with the picker and Diff.
+The sidebar groups pastes by updated time into Today, Yesterday, This Week, and Earlier. Search shows ranked results without date headers. Sidebar, picker, and Diff rows use full-width click targets with ellipsized titles and right-aligned language labels.
 
 Selection and filter changes reveal the selected row and its date header, if applicable, once the resulting rows appear. Refreshes, saves, and renames under unchanged filters preserve manual scroll. A selection excluded by the current filters can be revealed when later filters include it.
 
@@ -113,7 +111,7 @@ The scope menu and language filter split the row below search. The language filt
 
 A refresh or empty result preserves unsaved work and the edit lock until saving completes. Selecting the active paste cancels a pending switch. A repeated load reply cannot overwrite an initialized draft.
 
-The sidebar and open picker [refresh after a committed API write](../architecture.md#gui-save-pipeline), including body matches while the window is idle or unfocused. Regaining focus also refreshes if at least two seconds have passed since the last refresh. A 30-second poll serves as a fallback.
+See [API refresh and polling](../architecture.md#gui-save-pipeline) for when sidebar rows and open-picker results update.
 
 ### Editor
 
@@ -133,13 +131,13 @@ In a paste whose current language is Markdown (including the `md` alias), pastin
 
 ### Search and paste picker
 
-The sidebar and picker keep independent queries and scopes for the session. All fields is the default, alongside Title, Metadata, and Body. An open scope menu owns arrows, `Enter`, and `Escape`. These keys change or keep the scope without activating results. Opening discovery closes any open menu.
+The sidebar and picker keep independent queries and scopes for the session. An open scope menu owns the arrows, `Enter`, and `Escape`. Opening discovery closes the menu. See [search fields and ranking](../language-detection.md#search-matching-and-ranking).
 
 Sidebar scope changes keep the prior rows and reading position until results arrive. Empty results show `No matching pastes` or `No pastes match these filters`. A failure preserves the rows and shows **Retry search**. Edits schedule a debounced request even when the UI is otherwise idle. If a query is edited and then restored before its reply lands, it is sent again.
 
 ![Paste picker searching all fields for "deploy", with a body excerpt and Copy, Copy Fenced, and Delete on each result](../../assets/screenshots/paste-picker.png)
 
-The command palette lists actions. The picker lists pastes, with Copy, Copy Fenced, and Delete on each row. Click a result or press `Enter` to open it. All fields and Body results include an excerpt for a literal body match. A pending query displays `Searching...`. A failure offers Retry, and requests resume on Retry or a query or scope change. Editing the query or scope discards old results. Reopening retains and selects the query text and reruns it. Fresh rows after these transitions select the first hit and scroll to the top.
+Click a picker result or press `Enter` to open it. A pending query displays `Searching...`. After a failure, Retry or a query or scope change resumes search. Editing the query or scope discards old results. Reopening selects the retained query and reruns it. The first fresh hit is selected at the top.
 
 Editor input typed while the previous draft saves or the selected body loads is replayed when it opens. This includes the delete chord, which edits the text. A pointer press, `Escape`, another app shortcut, or a failed load drops the queued input. A picker result, new paste, or restored startup paste outside the sidebar results stays selected through background refreshes until selection, query, collection, or language filter changes.
 
@@ -163,21 +161,21 @@ The palette, picker, and help are mutually exclusive. Their query owns the keybo
 
 Closing the window waits for retained discovery or paste input to reach its destination, then flushes pending saves. A Cut must reach the clipboard before the app saves its deletion. If the input still waits after the shutdown timeout, the app cancels closing and retains the input. When exit bypasses this drain, the app leaves an unreplayed batch with a Cut unapplied.
 
-While discovery is open, background New, Paste into Editor, Save, Delete, sidebar focus, and Properties shortcuts are blocked, including delayed **Paste as new paste** replies. Commands chosen in the palette remain available. [Diff and History](#diff-and-history-workflows) have separate controls.
+While discovery is open, it blocks background New, Paste into Editor, Save, Delete, sidebar focus, and Properties shortcuts, including delayed **Paste as new paste** replies. Commands chosen in the palette remain available. See [Diff and History restrictions](#diff-and-history-workflows).
 
 Palette, picker, and Diff queries fill their row. [Palette rows](ui-palette.md) show the action and a shortcut or description. Search matches either. Keyboard and query changes keep the selected command visible.
 
 Dispatch, palette hints, and help share a shortcut registry. Help includes app actions and selected navigation, editing, and Find bindings. It omits plain arrows, standard select/copy/cut/undo/redo keys, and palette search terms. Help spells chords per platform, grouping aliases in the row for the primary binding. Search matches descriptions and chords, omits empty sections, and scrolls to the first result on edits. Each open starts at App actions. Clear keeps query focus. Opening Help over History or Diff temporarily hides that window and preserves its state.
 
-**Backup database** and **Open backup location** are available with or without a paste selected. Save edits and let any save, restore, or backup finish before requesting a backup. [A successful backup](../deployment.md#backups) reports its path in the status bar. **Open backup location** creates the destination if needed and opens it in the desktop file manager.
+The [backup commands](../deployment.md#backups) work with or without a selected paste. The backup path appears in the status bar. **Open backup location** creates the destination if needed.
 
 ### Status and notifications
 
-Routine confirmations and progress, such as `Copied paste content.` or `Saving current paste before switching...`, appear only in the status bar. Failures, warnings, and refused actions also raise a toast and show in the status bar's attention color. A deletion always raises a toast: it offers Undo when the paste was staged for [delete undo](../storage.md#what-survives-what), and otherwise reads `Paste deleted. Undo unavailable.` Toasts stack bottom-right just above the status bar, newest nearest it, so they never cover the top bar or the editor toolbar. They paint above the Diff and History windows, even after a click brings one forward, so a refusal or Undo stays visible and clickable, and below open popups, menus, and tooltips. In code, `set_status` is status-bar only and `notify`/`notify_with_action` add the toast ([`state_feedback.rs`](../../crates/localpaste_gui/src/app/state_feedback.rs)).
+Routine confirmations and progress, such as `Copied paste content.` or `Saving current paste before switching...`, appear only in the status bar. Failures, warnings, and refused actions also raise a toast and show in the status bar's attention color. A deletion always raises a toast: it offers Undo when the paste was staged for [delete undo](../storage.md#delete-undo-staging), and otherwise reads `Paste deleted. Undo unavailable.` Toasts stack bottom-right just above the status bar, newest nearest it, so they never cover the top bar or the editor toolbar. They paint above the Diff and History windows, even after a click brings one forward, so a refusal or Undo stays visible and clickable, and below open popups, menus, and tooltips. In code, `set_status` is status-bar only and `notify`/`notify_with_action` add the toast ([`state_feedback.rs`](../../crates/localpaste_gui/src/app/state_feedback.rs)).
 
 ### Startup and styling
 
-The GUI installs its [dark palette and font](ui-palette.md) independent of the system theme. Editor geometry uses the resolved font if the named Editor style is missing.
+The GUI uses its [dark palette](ui-palette.md) with [resolved editor font metrics](ui-palette.md#editor-font).
 
 On Linux, LocalPaste can install a user icon and a desktop entry for stable installations and Cargo builds. It skips AppImages and leaves unmanaged entries in place. See [`LOCALPASTE_LINUX_DESKTOP_ENTRY`](../config_reference.env) to disable setup for a test run or allow a transient executable.
 
@@ -195,8 +193,7 @@ With a paste selected, open **Diff** or **History** in the toolbar. In the comma
 
 **Current working copy** previews the editor, including unsaved edits. Stored versions show age, size and language, such as `3 min ago | 705 B | rust`. After a week the row shows the date. Hover for local save time or select a row for the full timestamp, size and preview.
 
-- **Restore this version** asks for confirmation and displays the [retention limit](../storage.md#version-history-storage). Pending title and tag edits apply with the restore. The selected paste stays read-only until the operation finishes. Closing the app waits for the result. A failure leaves the draft open.
-- **Duplicate as New Paste** copies the snapshot into a separate paste.
+- **Restore this version** asks for confirmation, shows the retention limit, and applies pending title and tag edits. The selected paste stays read-only until the restore finishes. Closing the app waits for the result. A failure leaves the draft open. See [restore and duplication](../storage.md#version-history-storage) for what each operation keeps.
 - History pauses autosave through confirmation. Explicit Save and closing the app still save the draft. Closing History resumes autosave.
 
 ### Diff
@@ -217,7 +214,7 @@ Diff prefers 1180 by 760 points and History 1080 by 760. Both stay 12 points ins
 
 ## Language and highlighting checks
 
-Run this checklist when touching detection/highlight/filter code.
+Run these checks after changes to detection, highlighting, or filters.
 
 1. Start the GUI with Magika enabled using `cargo run -p localpaste_gui --bin localpaste-gui`.
 2. Create a paste for each example in Auto mode. Replace each `\n` with a line break and check the language chip.
@@ -239,20 +236,17 @@ Run this checklist when touching detection/highlight/filter code.
 7. Validate alias interoperability in UI filtering:
    - Set active language filter to `cs`. Verify both `csharp` and `cs` pastes remain visible.
    - Set active language filter to `shell`. Verify `bash`/`sh` labeled content matches.
-8. Validate syntax resolver behavior against the matrix in [language-detection.md#gui-highlight-resolution](../language-detection.md#gui-highlight-resolution):
-   - alias labels should resolve to non-plain grammars where expected,
-   - unsupported labels should remain metadata-visible while rendering plain text.
+8. Check the [resolver's expected language mappings](../language-detection.md#gui-highlight-resolution), including unsupported labels that render as plain text. In Markdown, exercise the [list, quote, and fence cases](highlighting.md#markdown-grammar) below.
    - In Markdown, put a Rust fence after a `- ` list marker, add an indented body, then an unindented `ordinary prose` line. The final line returns to prose colors. Repeat with an ordered marker, tildes, and a following sibling list item.
    - In Markdown, type ```` > > ```rust ````, `> > let x = 1;`, ```` > > ``` ```` and `> > after`, then an unquoted `plain line`. The fence body and both fence lines use the code color, while `after` and `plain line` return to prose colors. Repeat with `~~~` and with a single `> ` prefix.
    - In Markdown, paste lines indented with real tab characters (the editor's `Tab` key inserts spaces), as Obsidian and Logseq write nested lists: `- outer item`, `<tab>- inner item with words`, `<tab>continued text here`, `- second outer`, then `1. ordered` and `<tab>continued ordered text`. Every tab-indented line keeps prose colors, with the list-marker color on its `-` if it has one, rather than the code color of an indented block. After ordinary prose and a blank line, a `<tab>`-indented line is still code.
-9. Validate large-buffer guardrail:
-   - Verify the [plain-rendering threshold](../language-detection.md#virtual-editor-async-highlight-flow) using a large paste with a concrete language label.
+9. Run the [large-buffer threshold check](gui-perf-protocol.md#manual-verification-checklist).
 10. Re-run keyboard/navigation sanity checks listed in [Keyboard And Navigation Contract](#keyboard-and-navigation-contract) after language UI edits.
 11. Repeat with heuristic detection using the [build option](../language-detection.md#feature-topology).
 
 ## Manual GUI checklist
 
-Use the [build commands](devlog.md#build-and-run) and [disposable fixture dataset](gui-perf-protocol.md#runbook) for changes to GUI interaction or state. Check that startup shows the embedded API endpoint and All contains the named fixtures. Run the [keyboard contract](#keyboard-and-navigation-contract) with a visible caret and confirm that Save clears the dirty state.
+Start the [GUI](devlog.md#build-and-run) with the [disposable fixture dataset](gui-perf-protocol.md#runbook). Confirm that the status bar shows the embedded API endpoint and All lists the named fixtures. Check the [keyboard shortcuts](#keyboard-and-navigation-contract) with a visible caret and confirm that Save clears the dirty state.
 
 ### Search and discovery
 
@@ -289,5 +283,3 @@ Use the [build commands](devlog.md#build-and-run) and [disposable fixture datase
 - With Documents active, open a Code paste from the picker, then open History or Diff. Resize or move the window to expose a sidebar row, click that row, and dismiss the version window. The Code paste should still be open.
 - Save body A, replace it with C and save again, then type D and open History before autosave. Leave History open past the autosave delay. Confirm that **Current working copy** previews D and the API still reads C. Choose A, cancel **Restore this version** once, then confirm it. Check the restored text and language. Restart on the same `DB_PATH` and verify that D, C, and A appear in History with a retention limit of at least three.
 - Try **Backup database** with a dirty editor and confirm that the action asks you to save. Save, create the backup, and compare the reported path with the folder opened by **Open backup location**. Open the [restored copy](../deployment.md#backups) in a separate test database and check the paste and its history.
-- While the GUI [holds the selected paste's lock](locking-model.md#gui-ownership), verify that an external mutation receives the [lock error](locking-model.md#error-surface-contract).
-- Run the [language and highlighting checks](#language-and-highlighting-checks).

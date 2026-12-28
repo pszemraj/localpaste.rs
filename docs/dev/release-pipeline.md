@@ -8,15 +8,13 @@
 
 [`workflow-lint.yml`](../../.github/workflows/workflow-lint.yml) runs when a pull request is opened, reopened, or updated with changes to YAML files in `.github/workflows/` or Python and shell scripts in `.github/scripts/`. It also runs on manual dispatch. The job checks workflow syntax and invariants and runs the release helper tests. Run the [same checks locally](devlog.md#validation-loop) before submission.
 
-The publish event uses the workflow from the tag's commit. The commit must contain the `release` trigger for GitHub to start a build.
-
 ## Source modes
 
 In `release_tag` mode the tag must be an existing stable `vX.Y.Z` that matches `[workspace.package].version` at the tagged commit. Manual input accepts the version with or without the leading `v`. The smoke and build jobs check out the tag's commit. Packaging helpers come from `github.workflow_sha`, so a manual retry from an updated branch can use fixed helpers with the same tagged source.
 
 In `current_ref` mode the run builds packages from the selected commit and keeps them as workflow artifacts. Artifact names keep the full workspace version, including any prerelease and build metadata. The prepare script passes only its numeric `major.minor.patch` to WiX.
 
-Release publication selects `release_tag` and uploads to that release. Manual runs default to `current_ref` with `dry_run` enabled. To publish manually, select `release_tag`, enter the tag, and disable `dry_run`.
+Release publication selects `release_tag` and runs the workflow at the tag's commit, which must contain the release trigger. Manual runs default to `current_ref` with `dry_run` enabled. To publish manually, select `release_tag`, enter the tag, and disable `dry_run`.
 
 ## Cutting a release
 
@@ -29,11 +27,11 @@ If the build fails after publication, the release stays public without the new a
 
 ## Packaging
 
-Each platform job builds `localpaste-gui` in release mode and stages it as `localpaste` (`localpaste.exe` on Windows) next to the `LICENSE`. `release_gui_prepare.py` writes the effective packager config from `packaging/<platform>/packager.json` with the release version filled in, and `cargo-packager` produces the MSI, AppImage, or DMG and app bundle from it. `release_gui_collect.py` then names the assets, adds the ZIP or tarball of the staged binary (the app bundle on macOS), and the job uploads them.
+Each job builds `localpaste-gui` in release mode. The prepare helper stages it as `localpaste` (`localpaste.exe` on Windows) beside the license and fills the release version into the platform's packager config. After `cargo-packager` builds the installer, the collect helper creates the archive and assigns the [release asset names](../release-gui.md).
 
 Before upload, the Windows job uses administrative extraction to check that the MSI places `localpaste.exe` beside the required runtime DLLs. The Linux job checks the AppImage runtime version and extracts its payload. The macOS job verifies the DMG image and checks the app's signature and notarization when signing is enabled.
 
-For Start menu launching, taskbar pinning, and upgrades, install the MSI on Windows and follow the [installer taskbar check](gui-notes.md#windows-installer-taskbar-check).
+Use the [Windows installer taskbar check](gui-notes.md#windows-installer-taskbar-check) for Start menu launching, pinning, and upgrades.
 
 Windows binaries require the Microsoft C++ runtime used by ONNX Runtime. The prepare helper finds the x64 redistributable through `VCToolsRedistDir` or the installed Visual Studio C++ tools, stages its DLLs beside the executable, and maps them into the MSI's install directory. The ZIP contains the same DLLs. Both helpers reject a payload missing `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, or `vcruntime140_1.dll`.
 

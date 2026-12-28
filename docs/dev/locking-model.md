@@ -1,9 +1,6 @@
 # Locking Model
 
-## Scope
-
-- The [process-wide filesystem lock](../../crates/localpaste_core/src/db/lock.rs) enforces [database ownership](../storage.md#operational-expectations).
-- In-memory edit locks protect individual pastes open in the GUI from API and bulk folder mutations.
+The [filesystem lock](../../crates/localpaste_core/src/db/lock.rs) enforces [database ownership](../storage.md#operational-expectations). Within the GUI process, edit locks protect open pastes from API writes and bulk folder changes.
 
 ## Paste edit lock semantics
 
@@ -13,9 +10,9 @@ The [`PasteLockManager`](../../crates/localpaste_server/src/locks.rs) identifies
 - `release(paste_id, owner_id)` returns `NotHeld` if the owner holds no lock for that paste.
 - `begin_mutation(paste_ids, owner_id)` reserves paste IDs for a write. The optional owner can retain its edit hold during a local GUI write. Other owners and in-flight mutations still block it.
 
-## Handler/Worker enforcement
+## Write order
 
-The [API paste handlers](../../crates/localpaste_server/src/handlers/paste.rs) take a [mutation guard](../../crates/localpaste_server/src/locks.rs) before update, delete, restore or hard reset. Folder-scoped writes take the folder transaction lock before reserving paste IDs.
+The [API paste handlers](../../crates/localpaste_server/src/handlers/paste.rs) take a mutation guard before update, delete, restore or hard reset. Folder-scoped writes take the folder transaction lock before reserving paste IDs.
 
 The [API handler](../../crates/localpaste_server/src/handlers/folder.rs) and [GUI worker](../../crates/localpaste_gui/src/backend/worker/folder.rs) share the [folder deletion operation](../../crates/localpaste_core/src/folder_ops.rs). It computes affected descendant paste IDs under the folder lock and reserves them as a batch. One transaction moves those pastes to Unfiled and deletes the folder tree.
 
