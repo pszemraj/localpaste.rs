@@ -67,11 +67,18 @@ The navigation probe writes per-frame NDJSON for native keyboard focus and caret
 
 For navigation scenarios each runner launches a disposable probe DB under `target/`, seeds the editor, waits for a probe frame showing virtual-editor keyboard focus, injects native key chords, and writes NDJSON evidence. The GUI process is terminated after the evidence frame by default (Windows `-GracefulShutdown` opts out), so normal window-close shutdown races cannot fail a probe run. Run a runner with `--help` (`Get-Help tools\nav_probe_run_windows.ps1` on Windows) for scenario selection, timing, and repeat options; `--list` (`-List` on Windows) prints the scenarios that would run. Windows runs also write a `*.manifest.json` beside the log, which `-Assert` verifies; `python tools/nav_probe_assert.py --help` lists the options for re-verifying a saved bundle.
 
-Linux automation is X11-only and requires `xdotool`; Wayland must be checked manually with the same probe environment variables because compositor policy restricts synthetic input. The runner sets `LOCALPASTE_LINUX_DESKTOP_ENTRY=off` so contract runs do not touch user desktop-integration paths, and defaults to `LIBGL_ALWAYS_SOFTWARE=1` and `WGPU_BACKEND=gl` to avoid host GPU/EGL startup noise; set either variable beforehand to override.
+Linux navigation scenarios require an X11 session and `xdotool`. Use the same probe environment variables to check Wayland manually, where compositor policy restricts synthetic input. The runner sets `LOCALPASTE_LINUX_DESKTOP_ENTRY=off` to keep desktop integration out of probe runs. It defaults to `LIBGL_ALWAYS_SOFTWARE=1` and `WGPU_BACKEND=gl` to avoid host GPU/EGL startup noise. Set either variable beforehand to override.
 
 ```bash
 tools/nav_probe_run_linux_x11.sh --build --assert --only ctrl_home_from_middle
 tools/nav_probe_run_linux_x11.sh --assert --summary
+```
+
+The opt-in Linux paste scenarios also require `xvfb-run`, `xauth`, `xclip`, and `xmessage`. Each scenario runs the GUI in a private Xvfb display on one CPU with a competing process. The runner uses a disposable database under `target/tmp/`, establishes an unsaved edit, then sends zero-delay native paste chords after switching windows or dismissing F1 help. It verifies the undo and redo contents and compares complete API records after reopening the store. Run all four with `--paste-only` or select one with `--only`.
+
+```bash
+tools/nav_probe_run_linux_x11.sh --build --paste-only --assert --summary
+tools/nav_probe_run_linux_x11.sh --only paste_linux_repeat_after_switch --assert --summary
 ```
 
 macOS automation requires Accessibility permission for the terminal running the script, because native key injection goes through the Swift/CoreGraphics helper built from `tools/nav_probe_macos_driver.swift`.

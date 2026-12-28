@@ -7,6 +7,7 @@ build=0
 assert=0
 list=0
 ctrl_only=0
+paste_only=0
 summary=0
 launch_poll_ms=100
 launch_poll_count=400
@@ -22,8 +23,8 @@ usage() {
 Usage: tools/nav_probe_run_linux_x11.sh [options]
 
 Prerequisites:
-  Linux X11 session with xdotool installed. Wayland sessions must use the
-  navigation probe manually because synthetic input is compositor-restricted.
+  Navigation uses xdotool in an X11 session. The opt-in paste scenarios use
+  a private Xvfb display and also require xvfb-run, xauth, xclip, and xmessage.
 
 Options:
   --spec PATH                 Navigation contract JSON path
@@ -31,13 +32,14 @@ Options:
   --only SCENARIO             Run one scenario; may be repeated
   --list                      List selected Linux X11 scenarios and exit
   --ctrl-only                 Run/list only scenarios whose id starts with ctrl_
+  --paste-only                Run/list only native paste scenarios in Xvfb
   --summary                   Print compact per-scenario evidence after assertions
   --build                     Build localpaste-gui before running
   --assert                    Run tools/nav_probe_assert.py after the probe run
   --launch-poll-ms MS         Poll interval while waiting for app/probe readiness
   --launch-poll-count COUNT   Poll count while waiting for app/probe readiness
   --after-focus-ms MS         Delay after final window activation before sending keys
-  --key-delay-ms MS           xdotool keydown/keyup delay for each key chord
+  --key-delay-ms MS           xdotool keydown/keyup delay for navigation chords
   --between-keys-ms MS        Delay between keys inside a scenario
   --after-scenario-ms MS      Delay after keys before closing the app
   --after-close-ms MS         Delay between scenario processes
@@ -71,6 +73,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --ctrl-only)
             ctrl_only=1
+            shift
+            ;;
+        --paste-only)
+            paste_only=1
             shift
             ;;
         --summary)
@@ -198,15 +204,34 @@ run_python() {
     "${python_cmd[@]}" "$@"
 }
 
+json_field() {
+    local json="$1"
+    local field="$2"
+    run_python - "$json" "$field" <<'PY'
+import json
+import sys
+
+value = json.loads(sys.argv[1]).get(sys.argv[2])
+if value is None:
+    raise SystemExit(1)
+if isinstance(value, list):
+    for item in value:
+        print(item)
+else:
+    print(value)
+PY
+}
+
 mapfile -t scenarios < <(
-    run_python - "$spec_path" "$ctrl_only" "${only[@]}" <<'PY'
+    run_python - "$spec_path" "$ctrl_only" "$paste_only" "${only[@]}" <<'PY'
 import json
 import sys
 from pathlib import Path
 
 spec = json.loads(Path(sys.argv[1]).read_text("utf-8"))
 ctrl_only = sys.argv[2] == "1"
-only = set(sys.argv[3:])
+paste_only = sys.argv[3] == "1"
+only = set(sys.argv[4:])
 for scenario in spec.get("scenarios", []):
     if only and scenario.get("id") not in only:
         continue
@@ -217,6 +242,9 @@ for scenario in spec.get("scenarios", []):
     linux = scenario.get("driver", {}).get("linux_x11")
     if not linux:
         continue
+    paste = linux.get("paste")
+    if (paste_only and not paste) or (paste and not (paste_only or only)):
+        continue
     seed = scenario.get("seed", {})
     text = seed.get("text", "alpha beta\ngamma delta\nepsilon zeta\n")
     print(json.dumps({
@@ -225,6 +253,7 @@ for scenario in spec.get("scenarios", []):
         "seed_cursor": seed.get("cursor"),
         "seed_len": len(text),
         "keys": linux.get("keys", []),
+        "paste": paste,
     }))
 PY
 )
@@ -258,8 +287,12 @@ PY
 fi
 
 if [[ "${XDG_SESSION_TYPE:-x11}" == "wayland" ]]; then
-    echo "Linux navigation automation is X11-only; run the probe manually on Wayland." >&2
-    exit 2
+    for scenario_json in "${scenarios[@]}"; do
+        if ! json_field "$scenario_json" paste >/dev/null; then
+            echo "Linux navigation automation is X11-only; run the probe manually on Wayland." >&2
+            exit 2
+        fi
+    done
 fi
 require_xdotool
 
@@ -274,25 +307,7 @@ mkdir -p "$(dirname "$log_path")"
 rm -f "$log_path"
 
 safe_name() {
-    printf '%s' "$1" | sed -E 's/[^A-Za-z0-9_.-]/_/g'
-}
-
-json_field() {
-    local json="$1"
-    local field="$2"
-    run_python - "$json" "$field" <<'PY'
-import json
-import sys
-
-value = json.loads(sys.argv[1]).get(sys.argv[2])
-if value is None:
-    raise SystemExit(1)
-if isinstance(value, list):
-    for item in value:
-        print(item)
-else:
-    print(value)
-PY
+    printf '%s' "${1//[^a-zA-Z0-9_.-]/_}"
 }
 
 json_text_field() {
@@ -438,6 +453,17 @@ trap 'cleanup_and_exit 143' TERM
 
 for scenario_json in "${scenarios[@]}"; do
     scenario_id="$(json_field "$scenario_json" id)"
+    echo "nav probe: $scenario_id"
+    if json_field "$scenario_json" paste >/dev/null; then
+        for command_name in xvfb-run xauth xclip xmessage; do
+            require_command "$command_name"
+        done
+        scratch_root="$(assert_repo_path target/tmp "Paste probe scratch root")"
+        mkdir -p "$scratch_root"
+        TMPDIR="$scratch_root" xvfb-run -a -s '-screen 0 1440x1000x24' \
+            "${python_cmd[@]}" tools/nav_probe_paste_linux.py "$scenario_json" "$log_path" "$exe"
+        continue
+    fi
     seed_text_raw="$(json_text_field "$scenario_json" seed_text)"
     seed_text="${seed_text_raw%__LOCALPASTE_NAV_PROBE_SENTINEL__}"
     seed_len="$(json_field "$scenario_json" seed_len)"
@@ -447,7 +473,6 @@ for scenario_json in "${scenarios[@]}"; do
     db_path="$(assert_repo_path "target/nav-probe-db-${safe_scenario}-$(date +%s%N)" "DB_PATH")"
     mkdir -p "$db_path"
 
-    echo "nav probe: $scenario_id"
     env_args=(
         "DB_PATH=$db_path"
         "LOCALPASTE_NAV_PROBE_LOG=$log_path"

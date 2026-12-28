@@ -792,7 +792,8 @@ def assert_scenarios(
             failures.append(f"{scenario_id}: no frames for log scenario {log_scenario_id!r}")
             continue
         event_frame, state_frame = selected_frames(matching)
-        if scenario.get("driver", {}).get("macos", {}).get("paste"):
+        driver_key = "linux_x11" if host_platform == "linux" else host_platform
+        if scenario.get("driver", {}).get(driver_key, {}).get("paste"):
             results = [frame for frame in matching if frame.get("event") == "nav_probe_paste_result"]
             if not results:
                 failures.append(f"{scenario_id}: missing completed native paste result and restart check")
@@ -811,8 +812,8 @@ def assert_scenarios(
             summaries.append(scenario_summary(summary_id, event_frame, state_frame))
             if "paste" in state_frame:
                 paste = state_frame["paste"]
-                summaries.append(f"{summary_id}: pastes={paste['count']}, query={paste['query']!r}, "
-                                 f"restart_equal={paste['restart_equal']}, precondition={paste['precondition_failure']!r}")
+                summaries.append(f"{summary_id}: pastes={paste['count']}, query={paste.get('query')!r}, "
+                                 f"restart_equal={paste['restart_equal']}, precondition={paste.get('precondition_failure')!r}")
         if state_frame.get("paste", {}).get("precondition_failure"):
             failures.append(f"{scenario_id}: native precondition not reached: "
                             + state_frame["paste"]["precondition_failure"])
@@ -855,29 +856,32 @@ def assert_scenarios(
 
 def self_test_paste_results() -> list[str]:
     """Require a completed persisted result, including after teardown frames."""
-    scenario = {"id": "paste_test", "platforms": ["macos"],
-                "driver": {"macos": {"paste": {"mode": "insert"}}},
-                "expect": {"paste.count": 1, "paste.restart_equal": True}}
-    spec = {"scenarios": [scenario]}
     native = {"scenario": "paste_test", "raw_events": []}
     result = {"scenario": "paste_test", "event": "nav_probe_paste_result",
               "paste": {"count": 1, "restart_equal": True, "precondition_failure": None}}
-    failures = []
 
-    def check(frames: list[dict[str, Any]]) -> list[str]:
-        """Return the macOS paste-scenario failures for the given frames."""
-        return assert_scenarios(frames, spec, "macos", set(), {}, False)[0]
+    def check_platform(platform_name: str, driver_key: str) -> list[str]:
+        scenario = {"id": "paste_test", "platforms": [platform_name],
+                    "driver": {driver_key: {"paste": {"mode": "insert"}}},
+                    "expect": {"paste.count": 1, "paste.restart_equal": True}}
+        spec = {"scenarios": [scenario]}
+        failures = []
 
-    if not check([native]):
-        failures.append("paste self-test: native frames alone must not prove persistence")
-    if check([native, result, native]):
-        failures.append("paste self-test: teardown must not replace the completed result")
-    if not check([dict(result, paste=dict(result["paste"], restart_equal=False))]):
-        failures.append("paste self-test: a restart mismatch must fail")
-    blocked = dict(result, paste=dict(result["paste"], precondition_failure="no native selection state"))
-    if not check([blocked]):
-        failures.append("paste self-test: an unmet native precondition must fail")
-    return failures
+        def check(frames: list[dict[str, Any]]) -> list[str]:
+            return assert_scenarios(frames, spec, platform_name, set(), {}, False)[0]
+
+        if not check([native]):
+            failures.append(f"{platform_name} paste self-test: native frames alone must not prove persistence")
+        if check([native, result, native]):
+            failures.append(f"{platform_name} paste self-test: teardown must not replace the completed result")
+        if not check([dict(result, paste=dict(result["paste"], restart_equal=False))]):
+            failures.append(f"{platform_name} paste self-test: a restart mismatch must fail")
+        blocked = dict(result, paste=dict(result["paste"], precondition_failure="no native selection state"))
+        if not check([blocked]):
+            failures.append(f"{platform_name} paste self-test: an unmet native precondition must fail")
+        return failures
+
+    return check_platform("macos", "macos") + check_platform("linux", "linux_x11")
 
 
 def main() -> int:
