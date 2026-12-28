@@ -5,7 +5,7 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 ## Editor and navigation
 
 - [ ] Split `LocalPasteApp` into domain state groups (`EditorState`, `HighlightState`, `SearchState`, `UiState`) to reduce coupling and simplify test harness construction.
-- [~] Extract focused helpers from `crates/localpaste_gui/src/app/state_ops.rs` before adding more GUI workflows.
+- [~] Extract focused helpers from [the app state handlers](../../crates/localpaste_gui/src/app/state_ops.rs) before adding more GUI workflows.
 - [ ] Extract the virtual input-routing/control-flow block from `LocalPasteApp::ui` into a dedicated per-frame input pipeline API.
 - [ ] Break `render_virtual_editor_panel` into smaller helpers once the virtual input pipeline is separate.
 - [ ] Combine `active_text_len_bytes`, `active_text_chars`, `active_revision` and `active_snapshot` only if a shared buffer interface makes the editor easier to read or measurably faster.
@@ -39,13 +39,13 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 
 ## Language detection
 
-- [ ] Revisit overlapping heuristic detection matrix tests in `crates/localpaste_core/src/detection/tests.rs` (`heuristic_detects_existing_language_matrix` and `heuristic_detects_fallback_languages_and_conflict_matrix`) only if coverage stays explicit.
+- [ ] Revisit overlapping heuristic detection matrix tests in [detection tests](../../crates/localpaste_core/src/detection/tests.rs) (`heuristic_detects_existing_language_matrix` and `heuristic_detects_fallback_languages_and_conflict_matrix`) only if coverage stays explicit.
 - [ ] Revisit Markdown-vs-YAML bias for top-level `- key: value` bullet-note content (no `---` doc start, no nesting) and decide whether product UX should prefer Markdown over YAML in that narrow shape.
 - [ ] Decide whether YAML alias-only markers (`*alias`) should count as distinctive YAML structure or remain rejected as ambiguous prose.
 
 ## Native checks and tooling
 
-- [ ] Add a native cold-start visibility check to the navigation probe, because headless tests stop at the rendering boundary. Keyboard ownership is covered by the macOS, Linux X11, and Windows runners in [gui-notes.md#navigation-probe](gui-notes.md#navigation-probe).
+- [ ] Add a native cold-start visibility check to the navigation probe, because headless tests stop at the rendering boundary. Keyboard ownership is covered by the macOS, Linux X11, and Windows runners in [the navigation probe](gui-notes.md#navigation-probe).
 - [ ] Check [fresh MSI installs and upgrades](gui-notes.md#windows-installer-taskbar-check), startup with a clean Windows profile, physical hold and release gestures, and intercepted F1. Synthetic chords do not cover these cases. IME and CJK checks are optional.
 - [ ] Split files flagged by [`check-loc`](devlog.md#check-loc) by responsibility as each module gets new work. Keep the relevant tests with each extraction.
 - [ ] Isolate `CARGO_TARGET_DIR` for concurrent local builds.
@@ -54,7 +54,7 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 
 ## Test and code audit follow-ups
 
-- [ ] Review the navigation and discovery test pairs flagged by [`check-ast-dupes --include-tests`](devlog.md#check-ast-dupes). Share frame setup only where the cursor, event order and IME assertions in `keyboard_navigation_audit.rs` and `discovery_input_order.rs` stay explicit.
+- [ ] Review the navigation and discovery test pairs flagged by [`check-ast-dupes --include-tests`](devlog.md#check-ast-dupes). Share frame setup only where the cursor, event order and IME assertions in [`keyboard_navigation_audit.rs`](../../crates/localpaste_gui/src/app/tests/keyboard_navigation_audit.rs) and [`discovery_input_order.rs`](../../crates/localpaste_gui/src/app/tests/discovery_input_order.rs) stay explicit.
 - [ ] Review remaining AST matches such as the tabbed-note and sentence-case cases in [classification tests](../../crates/localpaste_core/src/detection/classification_tests.rs). Keep different expected behavior visible in each case.
 - [ ] Evaluate a shared test bootstrap utility for temporary DB + backend event receive flows across GUI/server/core tests while keeping unit-vs-integration boundaries explicit (avoid forcing production API exposure only for tests).
 
@@ -62,6 +62,6 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 
 Restore and hard reset have distinct HTTP behavior. The [handlers](../../crates/localpaste_server/src/handlers/paste.rs) share locking and error handling in `with_version_mutation`. The AST audit also matches the separate Axum wrappers.
 
-The non-LF regression in `app/tests/virtual_editor_behaviors.rs` keeps edit byte offsets, rendered caret geometry, Undo/Redo, typing, and CRLF navigation/selection in one scenario so correct buffer contents cannot hide an invisible caret. Preserve these assertions when reorganizing the test module.
+The non-LF regression in [`virtual_editor_behaviors.rs`](../../crates/localpaste_gui/src/app/tests/virtual_editor_behaviors.rs) keeps edit byte offsets, rendered caret geometry, Undo/Redo, typing, and CRLF navigation/selection in one scenario so correct buffer contents cannot hide an invisible caret. Preserve these assertions when reorganizing the test module.
 
-Command lexical helpers live in `semantic/commands.rs`, and detection calls into them so both paths classify commands the same way. `detection/tests.rs` keeps the source/prose matrices together so fallback and Magika configurations exercise the same boundaries. The AST visibility suggestion for `detection/heuristic.rs::looks_like_python_source` is a false positive because `detection/mod.rs` re-exports it for `semantic.rs`, so crate visibility is required.
+Command lexical helpers live in [`semantic/commands.rs`](../../crates/localpaste_core/src/semantic/commands.rs), and detection calls into them so both paths classify commands the same way. [`detection/tests.rs`](../../crates/localpaste_core/src/detection/tests.rs) keeps the source/prose matrices together so fallback and Magika configurations exercise the same boundaries. The AST visibility suggestion for [`looks_like_python_source`](../../crates/localpaste_core/src/detection/heuristic.rs) is a false positive because [`detection/mod.rs`](../../crates/localpaste_core/src/detection/mod.rs) re-exports it for [`semantic.rs`](../../crates/localpaste_core/src/semantic.rs), so crate visibility is required.

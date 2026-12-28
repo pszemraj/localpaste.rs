@@ -42,7 +42,7 @@ Both processes use the same [Axum routes and middleware](../crates/localpaste_se
 
 ## Read and write paths
 
-The [HTTP handlers](../crates/localpaste_server/src/handlers/paste.rs), GUI backend and fixture generator share [core storage](../crates/localpaste_core/src/db/mod.rs). See [transaction boundaries](storage.md#durability-and-atomicity) and [edit locks](dev/locking-model.md).
+The [HTTP handlers](../crates/localpaste_server/src/handlers/paste.rs), GUI backend and fixture generator share [core storage](../crates/localpaste_core/src/db/mod.rs). See [transaction boundaries](storage.md#durability-and-atomicity), [edit locks](dev/locking-model.md) and [request size limits](security.md#request-size).
 
 ### Paste routes
 

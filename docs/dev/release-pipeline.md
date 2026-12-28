@@ -18,7 +18,7 @@ Release publication selects `release_tag` and runs the workflow at the tag's com
 
 ## Cutting a release
 
-1. Set the workspace version in `Cargo.toml`, build once to record it in `Cargo.lock`, and merge both. Release builds use `--locked`.
+1. Set the workspace version in [`Cargo.toml`](../../Cargo.toml), build once to record it in [`Cargo.lock`](../../Cargo.lock), and merge both. Release builds use `--locked`.
 2. To rehearse, start `release-gui` manually on the branch with the defaults. Workflow artifacts are available for one day.
 3. In GitHub Releases, choose **Draft a new release**, select or create the tag `vX.Y.Z` on the merged release commit, and write the notes. Save the draft if you need to return to it later.
 4. Click **Publish release**. The workflow uploads the packages, archives, and `checksums.sha256` to that release.

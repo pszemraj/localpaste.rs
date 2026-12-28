@@ -3,7 +3,8 @@
 ## Using LocalPaste
 
 - [Quick start and source installation](../README.md#quick-start) or [install a GUI release](release-gui.md)
-- [Connect the CLI](cli-gui-workflows.md), [compare and recover versions](cli-gui-workflows.md#compare-and-recover-versions) or [export recent pastes](cli-gui-workflows.md#scripted-export-of-recent-pastes)
+- [Connect the CLI](cli-gui-workflows.md), [capture a file](cli-gui-workflows.md#capture-a-file), [compare and recover versions](cli-gui-workflows.md#compare-and-recover-versions) or [export recent pastes](cli-gui-workflows.md#scripted-export-of-recent-pastes)
+- [Editor shortcuts](dev/gui-notes.md#keyboard-and-navigation-contract), [search and paste picker](dev/gui-notes.md#search-and-paste-picker) and [History](dev/gui-notes.md#history)
 - [Choose or migrate a database](storage.md#choosing-a-database), [undo a deletion](storage.md#delete-undo-staging) or [restore a backup](deployment.md#backups)
 - [Run a background service](deployment.md) and [control API access](security.md)
 - [Environment settings](config_reference.env) and [example configuration](../.env.example)
@@ -12,7 +13,7 @@
 ## Developing
 
 - [Build and validate](dev/devlog.md), [test restart persistence](dev/devlog.md#server-and-cli-smoke-test) and [run the repository checks](dev/devlog.md#tooling-cli-contracts)
-- [Architecture](architecture.md), [HTTP routes](architecture.md#read-and-write-paths), [storage](storage.md) and [locking](dev/locking-model.md)
+- [Architecture](architecture.md), [paste routes](architecture.md#paste-routes), [version and comparison requests](architecture.md#versions-and-comparisons), [storage](storage.md) and [locking](dev/locking-model.md)
 - [GUI behavior](dev/gui-notes.md), [runtime flags](dev/gui-notes.md#runtime-flags) and [performance measurements](dev/gui-perf-protocol.md)
 - [Syntax highlighting](dev/highlighting.md) and [UI palette](dev/ui-palette.md)
 - [Human-language support](dev/devlog.md#human-language-support-and-review-scope), [release builds](dev/release-pipeline.md) and [backlog](dev/backlog.md)

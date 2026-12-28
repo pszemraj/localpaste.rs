@@ -55,7 +55,7 @@ Hard reset discards the selected snapshot, newer snapshots and older snapshots t
 
 Click **Undo** in the GUI notification within eight seconds. Only the eight most recent pending deletions are available. Undo restores the paste and its history. If the original folder is gone or marked for deletion, the paste returns to Unfiled.
 
-The [GUI worker](../crates/localpaste_gui/src/backend/worker/paste.rs) moves the paste and snapshots to the `deleted_*` tables in the transaction that removes the active rows and updates folder counts. A successful restore consumes the token. The worker expires tokens after ten seconds or evicts the oldest when the queue fills. Database startup and GUI backend reinitialization discard remaining tokens, including any in a restored backup.
+The [GUI worker](../crates/localpaste_gui/src/backend/worker/paste.rs) moves the paste and snapshots to the `deleted_*` tables in the transaction that removes the active rows and updates folder counts. A [successful restore](../crates/localpaste_core/src/db/delete_undo.rs) consumes the token. The worker expires tokens after ten seconds or evicts the oldest when the queue fills. Database startup and GUI backend reinitialization discard remaining tokens, including any in a restored backup.
 
 If a historical body is missing, the GUI completes the deletion without Undo and reports it. API and CLI deletes are always permanent. Once Undo is unavailable, recovery requires a [backup](deployment.md#backups) from before deletion.
 

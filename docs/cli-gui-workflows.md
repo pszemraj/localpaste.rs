@@ -77,13 +77,13 @@ lpaste diff "<paste-id>" "<paste-id>" --left-version "<older-version-id-ms>" --r
 
 ### Restore or duplicate
 
-To [restore a snapshot in place](storage.md#version-history-storage), first select a different paste in the GUI to release the [edit lock](dev/locking-model.md#paste-edit-lock-semantics).
+To [restore a snapshot in place](storage.md#version-history-storage), first select a different paste in the GUI to release the [edit lock](dev/locking-model.md#error-surface-contract).
 
 ```bash
 lpaste restore "<paste-id>" "<version-id-ms>"
 ```
 
-To keep working on the current paste and open a separate copy, duplicate the snapshot.
+To keep the current paste unchanged, [duplicate the snapshot](storage.md#version-history-storage). You can do this while the source paste is open.
 
 ```bash
 lpaste duplicate-version "<paste-id>" "<version-id-ms>" --name "recovered-snapshot"

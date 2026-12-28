@@ -6,9 +6,9 @@ LocalPaste stores technical text locally for editing, search, diff, and version 
 
 Save snippets, logs, stack traces, config fragments, prompts, queries, links or notes. The GUI [detects the language](docs/language-detection.md) and highlights supported formats. Search titles, metadata or body text, then narrow the list by language or a smart filter such as Today, Code or Logs.
 
-Open the command palette with `Ctrl/Cmd+K` or the paste picker with `Ctrl/Cmd+Shift+K`. Use Diff to compare pastes and History to [recover a version](docs/cli-gui-workflows.md#compare-and-recover-versions). GUI deletions can offer [Undo](docs/storage.md#delete-undo-staging). CLI and API deletes are permanent.
+Open the command palette with `Ctrl/Cmd+K` or the paste picker with `Ctrl/Cmd+Shift+K`. Use [Diff](docs/dev/gui-notes.md#diff) to compare pastes and [History](docs/dev/gui-notes.md#history) to recover a version. To reverse a GUI deletion, click [Undo](docs/storage.md#delete-undo-staging) while it appears. CLI and API deletes are permanent.
 
-The desktop app exposes a [localhost API](docs/security.md) for terminal capture and scripts. Other local processes can read and change pastes without signing in. Use `lpaste` with an open GUI or run the standalone server when working without the desktop app.
+The desktop app exposes a [localhost API](docs/architecture.md#paste-routes) for terminal capture and scripts. Other local processes can [read and change pastes without signing in](docs/security.md). Use `lpaste` with an open GUI or run the standalone server when working without the desktop app.
 
 ## Quick start
 
@@ -56,7 +56,7 @@ echo "hello from quickstart" | lpaste new --name "quickstart"
 lpaste list --limit 5
 ```
 
-The list should show `quickstart` and its paste ID. Use the ID to [retrieve or restore a paste](docs/cli-gui-workflows.md). See also [running the server as a service](docs/deployment.md) and the [documentation map](docs/README.md).
+The list should show `quickstart` and its paste ID. Use the ID to [retrieve a paste](docs/cli-gui-workflows.md#search-and-retrieve-pastes) or [restore a version](docs/cli-gui-workflows.md#restore-or-duplicate). See also [running the server as a service](docs/deployment.md) and the [documentation map](docs/README.md).
 
 ## Configuration
 
