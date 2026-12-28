@@ -1,21 +1,17 @@
 # Using `lpaste` with the GUI
 
-`lpaste` is the terminal-side companion to the desktop app. It talks to the same localhost API that the GUI exposes (the standalone server serves it too), so you can inspect, export, diff, or automate work without leaving the editor.
-
-Install `lpaste` from source with the [`cargo install` commands](../README.md#server-and-cli). The examples below assume it is on `PATH`; `lpaste --help` and `lpaste <command> --help` list every command and option.
+[Install `lpaste` from source](../README.md#server-and-cli) and put it on `PATH`. Run `lpaste --help` or `lpaste <command> --help` to see available options.
 
 ## Connect to the running GUI
 
-By default the GUI serves its API on `127.0.0.1:38411`, or on a free port if that one is taken, and writes the address it ended up with to a `.api-addr` file in its database directory. Unless told otherwise, `lpaste` reads that file from the directory named by its own `DB_PATH` (the default location when unset) and sends a short probe request to the recorded address. It uses the address only if the answer identifies a LocalPaste API on a loopback host. A missing, stale, or unrelated entry falls back to the default endpoint, `http://127.0.0.1:38411`. The probe's exact checks are described in [architecture.md#10-discovery-and-trust](architecture.md#10-discovery-and-trust).
-
-So when the GUI runs on the default `DB_PATH`, `lpaste` works without extra flags. If the GUI was started with a different `DB_PATH`, set the same value in the shell that runs `lpaste`:
+With the GUI open, run `lpaste` in a shell using the same [database directory](storage.md#choosing-a-database). For a custom directory, set `DB_PATH` in both processes. The CLI uses the GUI's [.api-addr discovery file](architecture.md#discovery-and-trust) to find the running API, including a fallback port.
 
 ```bash
 lpaste list --limit 20
 lpaste search-meta fsdp2
 ```
 
-To pin the endpoint instead, use `--server` or `LP_SERVER`; either skips discovery and sends requests to the given address:
+Use `--server` or `LP_SERVER` to connect to a specific endpoint and skip discovery.
 
 ```bash
 lpaste --server http://127.0.0.1:38411 list --limit 20
@@ -26,24 +22,17 @@ $env:LP_SERVER = "http://127.0.0.1:38411"
 lpaste list --limit 20
 ```
 
-`--no-discovery` turns discovery off without choosing an endpoint: `lpaste` then uses `--server` or `LP_SERVER` if set and the default endpoint otherwise, and never reads `.api-addr` or probes a port.
+With `--no-discovery`, the CLI uses the explicit endpoint or the default `http://127.0.0.1:38411`. It skips the file and probe.
 
 ```bash
 lpaste --no-discovery list --limit 20
 ```
 
-For terminal access to a GUI-owned store, follow [storage operational expectations](storage.md#operational-expectations).
-
-## Useful complementary workflows
+## Search and retrieve pastes
 
 Replace quoted `<...>` placeholders with IDs from `lpaste list` or `lpaste versions`.
 
-Search metadata only. This is usually the fastest way to find a paste from the terminal when you remember tags, language, or derived retrieval terms:
-
-```bash
-lpaste search-meta validation
-lpaste search-meta cublaslt
-```
+Use `search-meta` for [tags, language, or derived terms](language-detection.md#filter-and-search-semantics). Use `search` to include the body.
 
 `search` and `search-meta` print metadata rows, at most 50. They inherit the server's default case behavior, set by [`LOCALPASTE_SEARCH_CASE_SENSITIVE`](security.md#environment-variables). Use an explicit flag when a script needs deterministic matching:
 
@@ -60,15 +49,12 @@ lpaste get "<paste-id>" > recovered.txt
 
 When a reader closes the pipe early, as in `lpaste get "<paste-id>" | head`, `lpaste` stops quietly with exit status 0.
 
-Inspect version history for a paste:
+## Compare and recover versions
+
+List a paste's snapshots and fetch one by its version ID.
 
 ```bash
 lpaste versions "<paste-id>" --limit 20
-```
-
-Fetch one stored historical version:
-
-```bash
 lpaste get-version "<paste-id>" "<version-id-ms>" > older-copy.txt
 ```
 
@@ -79,7 +65,7 @@ lpaste diff "<left-id>" "<right-id>"
 lpaste diff "<paste-id>" "<paste-id>" --left-version "<older-version-id-ms>" --right-version "<newer-version-id-ms>"
 ```
 
-Restore a snapshot in place while keeping the outgoing version and existing history, subject to [retention](storage.md#version-history-storage). Select a different paste in the GUI first to release its edit lock.
+To [restore a snapshot in place](storage.md#version-history-storage), first select a different paste in the GUI to release the [edit lock](dev/locking-model.md#paste-edit-lock-semantics).
 
 ```bash
 lpaste restore "<paste-id>" "<version-id-ms>"
@@ -104,17 +90,9 @@ With `--yes`, hard reset replaces the body and language with the chosen snapshot
 
 ## Scripted export of recent pastes
 
-Export JSON to preserve content and metadata:
-
-- use `lpaste --json list` to capture ids and names
-- use `lpaste --json get <id>` to fetch the full paste payload
-- write one JSON file per paste into a local directory
-
-`list` defaults to 10 rows, and the API caps it at 100 regardless of a larger `--limit`. These scripts export up to the 100 most recent paste heads, excluding historical versions. They cannot enumerate a larger store because list pagination is unavailable. Use [database backups](deployment.md#backups) for a complete snapshot.
+The scripts save `index.json` plus one `<safe-name>--<id>.json` file per paste in `localpaste-export/`, including content and metadata. `list` returns 10 rows by default. The API caps it at 100 and has no pagination. Use a [database backup](deployment.md#backups) for a larger store or for version history.
 
 ### PowerShell 5.1/7 example
-
-This writes `index.json` plus one `<safe-name>--<id>.json` file per paste inside `localpaste-export/`.
 
 ```powershell
 $outDir = Join-Path (Get-Location) "localpaste-export"

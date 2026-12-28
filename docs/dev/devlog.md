@@ -1,14 +1,12 @@
 # Development Guide
 
-[Architecture](../architecture.md#1-system-at-a-glance) maps each crate to its binaries and runtime role.
+[Architecture](../architecture.md#system-at-a-glance) maps each crate to its binaries and runtime role.
 
-## Human-Language Support And Review Scope
+## Human-language support and review scope
 
-LocalPaste is English-first, not English-only. The maintainer is currently its only known user, and the workflows guiding development are primarily in English. Until someone using the project requests broader support and the maintainer revisits this policy, keep implementation and validation proportional to that audience.
+Most current workflows use English. Preserve text integrity and existing Unicode behavior for all languages. Crashes, lost text, and regressions in supported input or search are bugs.
 
-Non-English text is welcome, and text integrity and crash prevention remain core requirements regardless of language. Preserve working Unicode behavior, but do not add specialized matching, normalization, collation, word segmentation, input-method handling, or UI localization solely to cover hypothetical language-specific cases. This policy concerns human languages, not the programming languages and file formats LocalPaste detects and highlights.
-
-For human and automated reviews, distinguish a bug in an established behavior or explicit contract from a request to broaden language support. Missing specialized language behavior is a feature request, not a release blocker by itself; do not require exhaustive multilingual coverage without a demonstrated user need. Issues and PRs with a concrete workflow, sample text, and expected behavior are welcome and give us a reason to revisit the scope.
+Treat additional normalization, matching, collation, segmentation, input-method behavior and interface translation as feature requests. Include a concrete workflow, sample text and expected result so the maintainer can assess the need. Programming languages and file formats have [separate detection rules](../language-detection.md).
 
 ## Build And Run
 
@@ -28,7 +26,7 @@ cargo run -p localpaste_server --bin localpaste --release
 
 A build started without `DB_PATH` opens the default store, the same one an installed LocalPaste uses, and a pre-stable build may run [startup repair](../storage.md#startup-repair) on it. For experiments, export a temporary `DB_PATH`, an unused `PORT`, and a matching `LP_SERVER` as the [smoke test](#runtime-smoke-test-server-cli) does.
 
-The `cargo install` commands for the server and CLI are in the [README](../../README.md#server-and-cli). GUI runtime flags and tracing variables are in [gui-notes.md](gui-notes.md#runtime-flags), and repeatable perf validation is in [gui-perf-protocol.md](gui-perf-protocol.md).
+See [server and CLI installation](../../README.md#server-and-cli), [GUI runtime flags](gui-notes.md#runtime-flags), and [performance checks](gui-perf-protocol.md).
 
 ## Validation Loop
 
@@ -81,7 +79,7 @@ The workflow validator needs PyYAML, `yamllint` on `PATH`, and a working Bash fo
 
 ## Runtime Smoke Test (Server CLI)
 
-Run this API/core smoke test. It validates CRUD behavior and persistence across process restart.
+Use either shell to check the API and confirm that a saved paste survives a server restart.
 
 ### Bash
 
@@ -154,30 +152,13 @@ The isolated test database remains under `target/` for inspection. The final lis
 
 ## Tooling CLI Contracts
 
-`localpaste_tools` command behavior:
-
 ### `generate-test-data`
 
-- Database target policy:
-  - requires explicit database intent via `--db-path` or `DB_PATH`; with neither set, it refuses to fall back to the platform default unless `--allow-default-db` is supplied
-  - an explicit path that names the default store is not detected, so never point it at a real store
-  - blank `DB_PATH` is rejected
-- Destructive clear policy:
-  - `--clear` and `--yes` must be passed together
-- Side effects:
-  - opens the chosen database path as a writer and mutates paste/folder data
+Use a disposable store. This tool writes paste and folder data. Choose a directory with `--db-path` or `DB_PATH`. A blank `DB_PATH` is invalid. Without either setting the tool requires `--allow-default-db` to use the default. An explicit path can still name your real store. Clearing requires both `--clear` and `--yes`.
 
 ### `check-loc`
 
-- Parse-time validation:
-  - `--max-lines > 0`
-  - `--warn-lines > 0`
-- Runtime validation:
-  - `--warn-lines <= --max-lines` (reject contradictory thresholds)
-  - `--root` must exist and be a directory
-- Exit behavior:
-  - exits non-zero on line-count policy violations
-  - exits non-zero on malformed exception registries or stale exception paths
+Both thresholds must be positive and `--warn-lines` cannot exceed `--max-lines`. `--root` must name an existing directory. Policy violations, malformed exception registries and stale exception paths produce a nonzero exit status.
 
 ### `check-ast-dupes`
 
@@ -189,16 +170,6 @@ The isolated test database remains under `target/` for inspection. The final lis
   - test-only helpers are excluded from dead-symbol and visibility findings
   - `tests/` path segments are relative to `--root`; an ancestor directory named `tests` does not hide production files
   - recognized callback paths in attribute arguments (for example, Clap `value_parser` and Serde callback values) count as usage; the audit does not expand procedural macros
-- Parse-time validation:
-  - `--threshold` in `[0.0, 1.0]`
-  - `--near-miss-threshold` in `[0.0, 1.0]`
-  - `--k > 0`
-  - `--min-nodes > 0`
-- Runtime validation:
-  - `--near-miss-threshold <= --threshold`
-  - `--root` must exist and be a directory
-- Parse-error policy:
-  - default: parse errors fail the run, including files whose test bodies are excluded
-  - override: `--allow-parse-errors` allows continued reporting with partial coverage
-- `--fail-on-findings` policy:
-  - fails on any reported finding category (duplicates, near-misses, likely-dead, visibility-tighten candidates)
+- Set both thresholds in `[0.0, 1.0]`, with `--near-miss-threshold` at most `--threshold`. Use positive values for `--k` and `--min-nodes` and an existing directory for `--root`.
+- Parse errors fail the run even in excluded test files. `--allow-parse-errors` permits partial results.
+- `--fail-on-findings` fails on duplicates, near misses, likely dead code or candidates for narrower visibility.

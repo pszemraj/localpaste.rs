@@ -4,11 +4,9 @@ LocalPaste keeps pastes, folders, and version history in one redb database under
 
 ## What Survives What
 
-Pastes, folders, and version history are committed durably and survive restarts. Delete undo does not.
+Pastes, folders, and [version history](#version-history-storage) survive restarts.
 
-- **Version history** is stored with the paste and persists across restarts. When a paste's content changes, the previous content is saved as a snapshot, subject to the interval and retention limits in [Version History Storage](#version-history-storage). Deleting a paste deletes its history, so history cannot bring a deleted paste back.
-- **Delete undo** is a short GUI affordance, not a recovery mechanism. The GUI holds a deleted paste for about ten seconds so Undo can restore it. Database startup and GUI backend reinitialization discard everything still held, including live undo tokens, and a delete through the API or CLI is permanent immediately.
-- **Backups** are separate database files, created by the GUI’s **Backup database** action, by `localpaste --backup`, at each server start when `AUTO_BACKUP` is set, or before a startup repair, and never on a schedule ([deployment.md](deployment.md#backups)). Restoring a backup taken before the deletion is the only way to recover a deleted paste. A backup holds the pastes and history that existed when it was taken; undo data inside a backup is discarded when it is opened.
+Deleting a paste removes its history. GUI deletes support [undo for about ten seconds](#delete-undo-staging). Deletes through the API or CLI are permanent immediately. Once undo is unavailable, recovery requires a [backup](deployment.md#backups) from before the deletion.
 
 ## Choosing a database
 
@@ -20,9 +18,9 @@ A nonempty `DB_PATH` always selects that directory and disables automatic migrat
 | macOS | `~/Library/Application Support/io.github.pszemraj.localpaste/db` |
 | Windows | `%LOCALAPPDATA%\localpaste\db` |
 
-On Linux and macOS, the GUI or standalone server automatically moves a lone default database from `~/.cache/localpaste/db` on first launch. It locks both locations, stages and opens a copy in the destination, and keeps the original as `data.redb.before-migration` in the old directory. Existing backups stay there too. Move any recovery files you want to keep out of the cache before clearing it. To recover, copy the original to a separate directory as `data.redb`, then open that directory using `DB_PATH`.
+On Linux and macOS, the GUI or standalone server automatically moves a lone default database from `~/.cache/localpaste/db` on first launch. It locks both locations, stages and opens a copy in the destination, and keeps the original as `data.redb.before-migration` in the old directory. Existing backups stay there too. Move recovery files you want to keep out of the cache before clearing it. The [backup restore steps](deployment.md#backups) also work for the original file kept during migration.
 
-If staging fails and the destination is empty, LocalPaste continues using the original. Close any other writer before retrying. If two distinct stores exist, startup and CLI discovery stop and report the paths. Set `DB_PATH` to choose one. This also applies if the move stops after publishing the copy but before retiring the original. `lpaste` discovery follows the active location without moving files. An explicit server URL or `--no-discovery` bypasses discovery.
+If staging fails and the destination is empty, LocalPaste continues using the original. Close any other writer before retrying. If two distinct stores exist, startup and [CLI discovery](cli-gui-workflows.md#connect-to-the-running-gui) stop and report the paths. Set `DB_PATH` to choose one. This also applies if the move stops after publishing the copy but before retiring the original.
 
 ## Backend And File Layout
 
@@ -43,7 +41,7 @@ Authoritative tables:
 Derived projections and indexes (`pastes_meta` can be rebuilt from the paste rows; `pastes_by_updated` is kept current by each write and never rebuilt):
 
 - `pastes_meta`: list/search/filter projection, including derived retrieval metadata (`kind`, compact `handle`, top `terms`).
-- `pastes_meta_state`: projection schema marker; startup rebuilds `pastes_meta` from authoritative paste rows when the marker is missing or stale.
+- `pastes_meta_state`: projection schema marker used by [startup repair](#startup-repair).
 - `pastes_by_updated`: recency index keyed by `(reverse_millis, paste_id)`.
 
 Retained history and delete-undo data (not reconstructible from the active paste rows):
@@ -64,23 +62,23 @@ A content-changing write archives the outgoing content as a snapshot in the same
 
 ### Delete Undo Staging
 
-A GUI delete moves the paste and its snapshots into the `deleted_*` tables in the same transaction that removes the active rows and updates folder projections. Undo restores them by token. The GUI worker discards tokens that expire or exceed its undo limit, and startup discards the rest as described in [What Survives What](#what-survives-what). Discarding a token removes the paste and its snapshots permanently.
+A GUI delete moves the paste and its snapshots into the `deleted_*` tables in the same transaction that removes the active rows and updates folder projections. Undo restores them by token. The GUI worker permanently discards staged data when a token expires or exceeds its undo limit. Database startup and GUI backend reinitialization discard all remaining tokens, including those in a restored backup.
 
 ## Compatibility Policy
 
-LocalPaste is pre-stable: a database written by an earlier version is not guaranteed to open in a later one, and moving the default directory does not convert old row formats. Startup rebuilds `pastes_meta` when its schema marker is missing or stale, but paste rows written in an older layout can make startup fail or leave the affected pastes unreadable, and a legacy sled directory (no `data.redb`) is refused with an error. If an existing database is rejected, point `DB_PATH` at a fresh directory.
+LocalPaste can reject older databases or leave individual pastes unreadable. Moving the default directory leaves row formats intact. Legacy sled directories without `data.redb` are refused. If an existing database is rejected, point `DB_PATH` at a fresh directory.
 
 ### Startup Repair
 
-When an existing database needs schema or projection repair, startup first writes a backup using the [backup layout](deployment.md#backups); if that backup fails, startup aborts instead of repairing in place. Repair rebuilds an outdated or missing `pastes_meta` projection from the paste rows, so content, language, and manual-language flags are preserved. Every startup also clears folder delete markers and repairs orphaned folder references in place, without a backup; a failed folder repair is logged and startup continues. The projection implements the [detection and retrieval rules](language-detection.md#filter-and-search-semantics) and its version is `CURRENT_PASTES_META_SCHEMA_VERSION` in `crates/localpaste_core/src/db/paste/mod.rs`.
+When the projection schema marker is missing or stale, startup writes a [backup](deployment.md#backups) before rebuilding `pastes_meta` from the paste rows. It preserves content, language and manual-language flags. Startup aborts if that backup fails. On every startup, LocalPaste clears folder delete markers and repairs orphaned folder references in place without a backup. Folder repair failures are logged and startup continues. The projection follows the [detection and retrieval rules](language-detection.md#filter-and-search-semantics).
 
 ### For Contributors
 
-Row-shape changes are not migrated before the stable release: prefer the current schema and a fresh `DB_PATH` over a broad migration for older development builds. A temporary reader fallback must stay local to its decode helper, have regression coverage, give new fields deterministic defaults, and be cheap to delete. The existing fallbacks cover `pastes`, `pastes_meta`, and `paste_versions_meta` rows that predate the language, manual-language, and derived-metadata fields; they protect development databases and are not a compatibility guarantee. Bump `CURRENT_PASTES_META_SCHEMA_VERSION` whenever the persisted `PasteMeta` projection changes.
+Use the current schema and a fresh `DB_PATH` for development builds. Keep temporary reader fallbacks in their decode helpers with regression coverage and deterministic defaults. Existing fallbacks cover `pastes`, `pastes_meta`, and `paste_versions_meta` rows that predate language, manual-language, and derived-metadata fields. Bump `CURRENT_PASTES_META_SCHEMA_VERSION` in [`paste/mod.rs`](../crates/localpaste_core/src/db/paste/mod.rs) whenever the persisted `PasteMeta` projection changes.
 
 ## Durability and Atomicity
 
-redb write transactions are commit-durable; no separate flush is required. Coupled multi-table operations share one write transaction.
+redb write transactions are durable on commit. Coupled multi-table operations share one write transaction.
 
 ```mermaid
 flowchart TD
@@ -95,8 +93,4 @@ flowchart TD
 
 ## Operational Expectations
 
-A database has one writer process at a time; a second process fails to open the same `DB_PATH`.
-
-- Do not run `localpaste-gui` and standalone `localpaste` concurrently on the same `DB_PATH`.
-- If the GUI owns a DB, use its embedded API for CLI/automation access instead of starting standalone `localpaste` on that path.
-- For isolated local testing, use distinct `DB_PATH` directories.
+One writer process can open a database at a time. Use the GUI's embedded API for CLI or automation access when it owns the store. Use separate `DB_PATH` directories for concurrent writers and isolated tests. See [lock recovery](deployment.md#lock-safety) if startup reports that another writer holds the lock.

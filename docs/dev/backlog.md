@@ -37,7 +37,7 @@
 - [ ] Add structured output mode (`--output json`) for `check-ast-dupes` with stable category/severity/score fields and policy-aware `--fail-on-findings` handling.
 - [ ] Keep the two short version handlers in `localpaste_server/src/handlers/paste.rs` separate while Restore and hard reset have distinct routes. The AST audit matches the Axum wrappers. Both already share locking and error handling in `with_version_mutation`. Revisit if more version writes are added.
 - [ ] Revisit `check-ast-dupes --include-tests` duplicate/near-miss navigation and discovery input pairs only if a measured cleanup reduces LOC or clarifies behavior: `localpaste_gui/src/app/tests/{keyboard_navigation_audit,discovery_input_order}.rs` covers distinct cursor, event-order, and IME transitions that should stay explicit unless a better structure preserves the invariants. Shared frame/setup code accounts for the discovery-test findings.
-- [ ] Keep the test-inclusive AST similarities in `localpaste_gui/src/app/tests/editor_find.rs` (body-match selection versus metadata-only query) and `localpaste_core/src/detection/classification_tests.rs` (tabbed notes versus sentence-case lists) explicit until consolidation preserves their distinct assertions with less setup. These are fixture similarities, with no shared production implementation to consolidate.
+- [ ] Consolidate shared test setup only where the assertions stay clear. The AST audit pairs body and metadata matches in `app/tests/editor_find.rs`, cache updates in `app/tests/highlight_behaviors.rs`, and tabbed notes and sentence-case lists in `detection/classification_tests.rs`.
 - [ ] Add local doc/help contract checks (verify key `--help` sections and command examples stay synchronized with behavior).
 - [ ] Revisit `TransactionOps` create/delete/move wrapper consolidation with a lock-safe transaction template only if we can preserve operation-specific invariants and error semantics without reducing readability.
 - [ ] Revisit overlapping heuristic detection matrix tests in `crates/localpaste_core/src/detection/tests.rs` (`heuristic_detects_existing_language_matrix` and `heuristic_detects_fallback_languages_and_conflict_matrix`) only if coverage stays explicit.
@@ -48,9 +48,6 @@
 - [~] Extract focused helpers from `crates/localpaste_gui/src/app/state_ops.rs` before adding more GUI workflows.
 - [ ] Extract `render_virtual_editor_panel` into smaller focused helpers when the virtual-input pipeline work lands; keep the current monolithic method stable until then.
 - [ ] Decide whether YAML alias-only markers (`*alias`) should count as distinctive YAML structure or remain rejected as ambiguous prose.
-
-- [ ] Consolidate the paired sidebar-to-Find tests in `crates/localpaste_gui/src/app/tests/editor_find.rs` if a table keeps the contrasting body-match and metadata-only assertions readable. The duplicate-code audit reports shared setup; behavior is intentionally distinct.
-- [ ] Revisit test-only near-miss setup in `localpaste_gui/src/app/tests/highlight_behaviors.rs` and `localpaste_core/src/detection/classification_tests.rs` only when consolidation keeps the distinct cache-update and classification assertions clear. The migration audit found no production duplicates or dead symbols.
 
 The non-LF regression in `app/tests/virtual_editor_behaviors.rs` keeps edit byte offsets, rendered caret geometry, Undo/Redo, typing, and CRLF navigation/selection in one scenario so correct buffer contents cannot hide an invisible caret. Preserve these assertions when reorganizing the test module.
 

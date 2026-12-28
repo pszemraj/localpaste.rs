@@ -17,7 +17,7 @@
 | Topic | Reference |
 | --- | --- |
 | System architecture, runtime topology, and endpoint discovery | [architecture.md](architecture.md) |
-| Version history, diff, and metadata retrieval/search path | [architecture.md#5-read-and-write-paths](architecture.md#5-read-and-write-paths) |
+| Version history, diff and search | [Read and write paths](architecture.md#read-and-write-paths) and [HTTP routes](../crates/localpaste_server/src/lib.rs) |
 | Lock semantics (`db.owner.lock`, paste edit locks, API `423`) | [dev/locking-model.md](dev/locking-model.md) |
 | Build, run, and validation workflow | [dev/devlog.md](dev/devlog.md) |
 | Human-language support and review scope | [dev/devlog.md#human-language-support-and-review-scope](dev/devlog.md#human-language-support-and-review-scope) |
@@ -29,5 +29,3 @@
 | GUI release workflows, packaging, and cutting a release | [dev/release-pipeline.md](dev/release-pipeline.md) |
 | UI design tokens | [dev/ui-palette.md](dev/ui-palette.md) |
 | Engineering backlog | [dev/backlog.md](dev/backlog.md) |
-
-There is no separate HTTP API reference. The route table in [`crates/localpaste_server/src/lib.rs`](../crates/localpaste_server/src/lib.rs) lists every endpoint.

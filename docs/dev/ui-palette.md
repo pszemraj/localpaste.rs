@@ -1,6 +1,6 @@
 # LocalPaste Desktop Palette
 
-The desktop uses a dark palette defined in the theme module: [`../../crates/localpaste_gui/src/app/style.rs`](../../crates/localpaste_gui/src/app/style.rs).
+The desktop uses a [dark palette](../../crates/localpaste_gui/src/app/style.rs).
 
 | Token                       | Hex         | Notes                                   |
 | --------------------------- | ----------- | --------------------------------------- |
@@ -22,11 +22,8 @@ The desktop uses a dark palette defined in the theme module: [`../../crates/loca
 
 The theme pins ordinary widget text to `COLOR_TEXT_PRIMARY` through egui's text-color override, which also captures plain-string placeholders. Text inputs therefore set placeholders with `MutedHintExt::muted_hint`, which renders them as weak text in `COLOR_TEXT_MUTED`; [`clippy.toml`](../../clippy.toml) rejects raw `TextEdit::hint_text` calls.
 
+Palette, picker, Diff, and History result rows use the tertiary hover fill. Sidebar rows rest on that fill and use the border color on hover. Selected rows keep the blue selection fill under the pointer. Toolbar controls keep the orange hover. Floating windows apply modal chrome to the topmost title bar only.
+
 ## Editor Font
 
-The native editor uses the bundled `0xProto-Regular-NL.ttf`.
-
-Related files:
-
-- Font file: [`../../assets/fonts/0xProto/0xProto-Regular-NL.ttf`](../../assets/fonts/0xProto/0xProto-Regular-NL.ttf)
-- Font license: [`../../assets/fonts/0xProto/LICENSE`](../../assets/fonts/0xProto/LICENSE)
+The native editor uses the bundled [0xProto Regular NL font](../../assets/fonts/0xProto/0xProto-Regular-NL.ttf). [Font license](../../assets/fonts/0xProto/LICENSE)

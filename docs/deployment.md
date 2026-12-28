@@ -1,22 +1,10 @@
 # Running LocalPaste as a Background Service
 
-These instructions apply to the headless `localpaste` server. The desktop GUI (`localpaste-gui`) is intended to be launched manually.
-
----
-
-- [Quick Start](#quick-start)
-- [Process Management](#process-management)
-- [Linux (systemd)](#linux-systemd)
-- [macOS (launchd)](#macos-launchd)
-- [Windows](#windows)
-- [Common Patterns](#common-patterns)
-- [Backups](#backups)
-
----
+Run the headless `localpaste` server as a service and launch the desktop GUI manually.
 
 ## Quick Start
 
-Install the server with the `cargo install` commands in the [README](../README.md#server-and-cli). The examples below assume the server binary is available at `$HOME/.cargo/bin/localpaste` (the default `cargo install` location on Unix-like systems).
+Follow the [server installation steps](../README.md#server-and-cli). The examples use the default Cargo binary location on Unix-like systems, `$HOME/.cargo/bin/localpaste`.
 
 Before exposing the server or pointing it at an existing store, see the [security defaults](security.md) and the [single-writer rule](storage.md#operational-expectations).
 
@@ -26,7 +14,7 @@ nohup "$HOME/.cargo/bin/localpaste" >> ~/.cache/localpaste/server.log 2>&1 &
 echo $! > ~/.cache/localpaste/localpaste.pid
 ```
 
-The server listens on `127.0.0.1:38411` by default, which is also where `lpaste` looks when it finds no running GUI, so `lpaste list` reaches it without flags. If `PORT` or `BIND` changes the address, pass `--server` or set `LP_SERVER`; see [CLI workflows](cli-gui-workflows.md#connect-to-the-running-gui).
+Run `lpaste list` to check the default connection. See [CLI connection options](cli-gui-workflows.md#connect-to-the-running-gui) if another instance is running or you changed the address.
 
 ## Process Management
 
@@ -49,11 +37,11 @@ lsof -i :38411
 # lsof -t -i :38411 | xargs kill -9 2>/dev/null
 ```
 
-Use graceful shutdown first. Forced termination skips orderly request completion; the OS releases the database owner lock when the process exits. The name-based fallback also matches a GUI installed from any release download, whose executable is likewise named `localpaste`, so prefer the PID file when both may be running.
+Use graceful shutdown first. Forced termination interrupts pending requests. Prefer the PID file when the GUI may be running, since the name-based fallback also matches a GUI installed from a release download.
 
 ### Lock Safety
 
-A start that fails with "already held by another LocalPaste writer" means another LocalPaste process, either the GUI or another server, has the same `DB_PATH` open. Stop that process, or give this one a different `DB_PATH`, and start again. The OS releases the lock whenever the owning process exits, even if it was killed, so a `db.owner.lock` file left on disk is normal and needs no cleanup. Do not delete it to get past the error: the lock is held on the open file, so deleting the file frees nothing and can let two writers open the same database. For semantics and error contracts, see [dev/locking-model.md](dev/locking-model.md) and [storage.md](storage.md).
+If startup reports "already held by another LocalPaste writer," stop the GUI or server using that store or choose a different `DB_PATH`. The OS releases the lock on exit, including after forced termination. Leave `db.owner.lock` in place. Deleting it can let a second writer acquire a lock on a new file while the first still holds the original.
 
 ## Linux (systemd)
 
@@ -156,17 +144,13 @@ Register-ScheduledTask -TaskName "LocalPaste" -Action $Action -Trigger $Trigger
 
 ### Backups
 
-With the GUI open, press Ctrl+K (Cmd+K on macOS), choose **Backup database** and press Enter. Save any draft first. **Open backup location** opens the folder in the system file manager. To use `localpaste --backup`, stop any GUI or server using that `DB_PATH` first. Setting `AUTO_BACKUP=true` takes a backup when the standalone server starts against an existing database.
+Backups capture pastes and their history. Save any draft, then press Ctrl+K (Cmd+K on macOS), choose **Backup database** and press Enter. **Open backup location** opens the folder in the system file manager. To use `localpaste --backup`, stop any GUI or server using that `DB_PATH` first. Setting `AUTO_BACKUP=true` takes a backup when the standalone server starts against an existing database. LocalPaste has no built-in backup schedule.
 
 By default these snapshots accumulate beside `data.redb`. Set `LOCALPASTE_BACKUP_DIR` to keep them elsewhere, for example on another disk. Set `LOCALPASTE_BACKUP_RETENTION_LIMIT` to a positive count to prune older managed snapshots after a successful backup. Either setting puts new snapshots in a `localpaste-<hash>` subdirectory under the chosen directory or `DB_PATH`. The hash identifies the canonical store path, so moving a store starts a separate series. Adjacent backups, startup repair copies and other stores' snapshots are outside this limit.
 
 LocalPaste stages each snapshot in the destination and publishes `data.redb.backup.<unix-timestamp>.redb` after the snapshot commits and closes. Backups taken in the same second use a numeric suffix. If a process stops during backup, it can leave a `.localpaste-backup-*` staging directory. You can remove that directory once no backup is running.
 
-To restore, work on a copy so the original database and the snapshot stay untouched:
-
-1. Stop the GUI or server that will use the restored database.
-2. Copy the snapshot into a new directory as `data.redb`. Nothing else needs copying: the owner lock and the GUI's `.api-addr` file are created again on start.
-3. Start LocalPaste with `DB_PATH` pointing at that directory and check that the expected pastes and version history are present.
+To restore, stop the GUI or server that will use the restored database. Copy the snapshot alone into a fresh directory as `data.redb` and start LocalPaste with `DB_PATH` pointing at it.
 
 ```bash
 mkdir -p "$HOME/localpaste-restored"
@@ -174,7 +158,7 @@ cp path/to/snapshot.redb "$HOME/localpaste-restored/data.redb"
 DB_PATH="$HOME/localpaste-restored" localpaste
 ```
 
-To inspect the copy in the GUI instead, launch it with the same `DB_PATH`. Opening a snapshot from an older build can run a [startup repair](storage.md#startup-repair), which writes a backup of its own next to the copy. Once the contents look right, keep using the new directory as `DB_PATH`, or move it into the original location after setting the old directory aside.
+Launch the GUI with the same `DB_PATH` to inspect the copy there. Check the expected pastes and version history before using that directory permanently or setting the old directory aside and moving the copy into its place. A snapshot from an older build may require [startup repair](storage.md#startup-repair).
 
 ### Auto-restart on Crash
 
