@@ -55,15 +55,12 @@ pub fn is_loopback_host(host: &str) -> bool {
 /// Panics when `query_lower` is empty; callers handle empty-query policy.
 pub fn find_ascii_case_insensitive_range(content: &str, query_lower: &str) -> Option<Range<usize>> {
     let needle = query_lower.as_bytes();
-    content
-        .as_bytes()
-        .windows(needle.len())
-        .position(|window| {
-            window
-                .iter()
-                .map(u8::to_ascii_lowercase)
-                .eq(needle.iter().copied())
-        })
+    let bytes = content.as_bytes();
+    let last_start = bytes.len().checked_sub(needle.len())?;
+    // Skip directly to plausible starts without allocating a folded copy of the body.
+    let first = needle[0];
+    memchr::memchr2_iter(first, first.to_ascii_uppercase(), &bytes[..=last_start])
+        .find(|&start| bytes[start..start + needle.len()].eq_ignore_ascii_case(needle))
         .map(|start| start..start + needle.len())
 }
 
@@ -116,9 +113,29 @@ pub(crate) fn complete_line_prefix_by_bytes(content: &str, max_bytes: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        complete_line_prefix_by_bytes, is_loopback_host, normalize_optional_nonempty,
-        utf8_prefix_by_bytes,
+        complete_line_prefix_by_bytes, find_ascii_case_insensitive_range, is_loopback_host,
+        normalize_optional_nonempty, utf8_prefix_by_bytes,
     };
+
+    #[test]
+    fn ascii_search_returns_the_first_source_byte_range() {
+        for (body, query) in [
+            ("", "a"),
+            ("ab", "abc"),
+            ("AaAab", "aab"),
+            ("É猫Needle", "needle"),
+            ("É猫NEEDLE and needle", "needle"),
+            ("a...!?A", "!?a"),
+            ("x-x", "-"),
+            ("Kelvin", "k"),
+        ] {
+            let expected = body
+                .to_ascii_lowercase()
+                .find(query)
+                .map(|i| i..i + query.len());
+            assert_eq!(find_ascii_case_insensitive_range(body, query), expected);
+        }
+    }
 
     #[test]
     fn complete_line_samples_preserve_boundaries_and_single_line_prefixes() {

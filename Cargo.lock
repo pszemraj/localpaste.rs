@@ -2491,6 +2491,7 @@ dependencies = [
  "chrono",
  "fs2",
  "magika",
+ "memchr",
  "ort",
  "rand",
  "redb",

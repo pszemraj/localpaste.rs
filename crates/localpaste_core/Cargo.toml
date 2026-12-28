@@ -22,6 +22,7 @@ thiserror = "1.0"
 tracing.workspace = true
 fs2 = "0.4"
 blake3 = "1.5"
+memchr = "2"
 similar = "2.6"
 tempfile.workspace = true
 magika = { workspace = true, optional = true }
