@@ -115,7 +115,7 @@ fn paste_create_get_update_delete_roundtrip() {
     assert_eq!(updated.content, "Updated");
     assert_eq!(updated.name, "updated-name");
 
-    assert!(db.pastes.delete(&paste_id).expect("delete"));
+    assert!(db.pastes.delete(&paste_id, None).expect("delete"));
     assert!(db.pastes.get(&paste_id).expect("get").is_none());
 }
 
@@ -404,7 +404,7 @@ fn delete_removes_version_rows() {
         .expect("paste exists");
     let version_id = versions[0].version_id_ms;
 
-    assert!(db.pastes.delete(&paste_id).expect("delete"));
+    assert!(db.pastes.delete(&paste_id, None).expect("delete"));
     assert!(
         db.pastes
             .list_versions(&paste_id, None)
@@ -464,7 +464,7 @@ fn delete_does_not_require_version_content_payloads() {
     }
     write_txn.commit().expect("commit missing content row");
 
-    assert!(db.pastes.delete(&paste_id).expect("delete"));
+    assert!(db.pastes.delete(&paste_id, None).expect("delete"));
     assert!(
         db.pastes
             .list_versions(&paste_id, None)

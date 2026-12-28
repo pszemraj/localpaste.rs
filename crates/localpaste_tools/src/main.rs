@@ -573,7 +573,8 @@ fn clear_existing_data(db: &Database) -> Result<(usize, usize), AppError> {
             break;
         }
         for paste_id in paste_ids {
-            if TransactionOps::delete_paste_with_folder(db, &paste_id)? {
+            let folder_guard = TransactionOps::acquire_folder_txn_guard(db)?;
+            if db.pastes.delete(&paste_id, Some(&folder_guard))? {
                 deleted_pastes = deleted_pastes.saturating_add(1);
             }
         }

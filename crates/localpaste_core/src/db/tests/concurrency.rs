@@ -144,7 +144,11 @@ fn concurrent_move_and_delete_keep_folder_counts_consistent() {
     let deleter_paste_id = paste_id.clone();
     let deleter = thread::spawn(move || {
         deleter_barrier.wait();
-        TransactionOps::delete_paste_with_folder(&deleter_db, &deleter_paste_id)
+        let folder_guard =
+            TransactionOps::acquire_folder_txn_guard(&deleter_db).expect("folder guard");
+        deleter_db
+            .pastes
+            .delete(&deleter_paste_id, Some(&folder_guard))
     });
 
     let move_result = mover.join().expect("mover join");

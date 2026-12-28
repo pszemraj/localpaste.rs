@@ -1,20 +1,11 @@
 //! Atomic cross-table transaction helpers for folder-affecting mutations.
 
-use super::tables::{
-    FOLDERS, FOLDERS_DELETING, PASTES, PASTES_BY_UPDATED, PASTES_META, PASTE_VERSIONS_CONTENT,
-    PASTE_VERSIONS_META,
-};
+use super::paste::{deserialize_paste, reverse_timestamp_key, write_paste_rows};
+use super::tables::{FOLDERS, FOLDERS_DELETING, PASTES};
 use super::Database;
-use crate::db::paste::{
-    apply_update_request, deserialize_paste, discard_paste_versions_for_delete,
-    prune_and_persist_version_meta, reverse_timestamp_key,
-};
-use crate::db::versioning::{
-    decode_version_meta_list, next_version_meta_for_content, should_record_version,
-};
 use crate::error::AppError;
 use crate::models::folder::Folder;
-use crate::models::paste::{Paste, PasteMeta, UpdatePasteRequest};
+use crate::models::paste::{Paste, UpdatePasteRequest};
 use redb::ReadableTable;
 use std::sync::MutexGuard;
 
@@ -102,37 +93,6 @@ pub(super) fn apply_folder_count_transition(
     Ok(())
 }
 
-struct PersistPasteIndexUpdate<'a> {
-    old_recency_key: Option<u64>,
-    old_folder_id: Option<&'a str>,
-    new_folder_id: Option<&'a str>,
-}
-
-fn persist_paste_with_indexes_and_folder_counts(
-    pastes: &mut redb::Table<&str, &[u8]>,
-    metas: &mut redb::Table<&str, &[u8]>,
-    updated: &mut redb::Table<(u64, &str), ()>,
-    folders: &mut redb::Table<&str, &[u8]>,
-    paste: &Paste,
-    index_update: PersistPasteIndexUpdate<'_>,
-) -> Result<(), AppError> {
-    let paste_id = paste.id.as_str();
-    let encoded_paste = bincode::serialize(paste)?;
-    let encoded_meta = bincode::serialize(&PasteMeta::from(paste))?;
-    if let Some(old_key) = index_update.old_recency_key {
-        let _ = updated.remove((old_key, paste_id))?;
-    }
-    updated.insert((reverse_timestamp_key(paste.updated_at), paste_id), ())?;
-    pastes.insert(paste_id, encoded_paste.as_slice())?;
-    metas.insert(paste_id, encoded_meta.as_slice())?;
-    apply_folder_count_transition(
-        folders,
-        index_update.old_folder_id,
-        index_update.new_folder_id,
-    )?;
-    Ok(())
-}
-
 impl TransactionOps {
     /// Acquire the global folder transaction guard.
     ///
@@ -208,98 +168,20 @@ impl TransactionOps {
 
         let write_txn = db.db.begin_write()?;
         {
-            let mut pastes = write_txn.open_table(PASTES)?;
-            let mut metas = write_txn.open_table(PASTES_META)?;
-            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
             let mut folders = write_txn.open_table(FOLDERS)?;
             let deleting = write_txn.open_table(FOLDERS_DELETING)?;
-
             ensure_folder_assignable_in_txn(&folders, &deleting, folder_id)?;
-            if pastes.get(paste.id.as_str())?.is_some() {
-                return Err(AppError::StorageMessage(format!(
-                    "Paste id '{}' already exists",
-                    paste.id
-                )));
-            }
-
-            persist_paste_with_indexes_and_folder_counts(
-                &mut pastes,
-                &mut metas,
-                &mut updated,
-                &mut folders,
-                &paste,
-                PersistPasteIndexUpdate {
-                    old_recency_key: None,
-                    old_folder_id: None,
-                    new_folder_id: Some(folder_id),
-                },
+            write_paste_rows(
+                &write_txn,
+                &mut write_txn.open_table(PASTES)?,
+                &paste.id,
+                None,
+                Some(&paste),
             )?;
+            apply_folder_count_transition(&mut folders, None, Some(folder_id))?;
         }
         write_txn.commit()?;
         Ok(())
-    }
-
-    /// Atomically delete a paste and decrement folder count when applicable.
-    ///
-    /// # Arguments
-    /// - `db`: Open database handle.
-    /// - `paste_id`: Paste id to remove.
-    ///
-    /// # Returns
-    /// `Ok(true)` when a paste was removed, `Ok(false)` when missing.
-    ///
-    /// # Errors
-    /// Returns an error when storage access or deserialization fails.
-    pub fn delete_paste_with_folder(db: &Database, paste_id: &str) -> Result<bool, AppError> {
-        let guard = Self::acquire_folder_txn_guard(db)?;
-        Self::delete_paste_with_folder_locked(db, &guard, paste_id)
-    }
-
-    /// Delete a paste while holding a folder transaction guard.
-    ///
-    /// # Arguments
-    /// - `db`: Open database handle.
-    /// - `_folder_guard`: Active folder transaction guard for this critical section.
-    /// - `paste_id`: Paste id to remove.
-    ///
-    /// # Returns
-    /// `Ok(true)` when a paste was removed, `Ok(false)` when missing.
-    ///
-    /// # Errors
-    /// Returns an error when storage access or deserialization fails.
-    pub fn delete_paste_with_folder_locked(
-        db: &Database,
-        _folder_guard: &FolderTxnGuard<'_>,
-        paste_id: &str,
-    ) -> Result<bool, AppError> {
-        let write_txn = db.db.begin_write()?;
-        let deleted = {
-            let mut pastes = write_txn.open_table(PASTES)?;
-            let mut metas = write_txn.open_table(PASTES_META)?;
-            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
-            let mut versions_meta = write_txn.open_table(PASTE_VERSIONS_META)?;
-            let mut versions_content = write_txn.open_table(PASTE_VERSIONS_CONTENT)?;
-            let mut folders = write_txn.open_table(FOLDERS)?;
-
-            let Some(old_guard) = pastes.get(paste_id)? else {
-                return Ok(false);
-            };
-            let paste = deserialize_paste(old_guard.value())?;
-            let old_recency_key = reverse_timestamp_key(paste.updated_at);
-            let old_folder_id = paste.folder_id.clone();
-            drop(old_guard);
-
-            let _ = updated.remove((old_recency_key, paste_id))?;
-            let _ = pastes.remove(paste_id)?;
-            let _ = metas.remove(paste_id)?;
-            discard_paste_versions_for_delete(&mut versions_meta, &mut versions_content, paste_id)?;
-
-            apply_folder_count_transition(&mut folders, old_folder_id.as_deref(), None)?;
-            true
-        };
-
-        write_txn.commit()?;
-        Ok(deleted)
     }
 
     /// Atomically move a paste between folders while applying additional updates.
@@ -361,15 +243,9 @@ impl TransactionOps {
         new_folder_id: Option<&str>,
         update_req: UpdatePasteRequest,
     ) -> Result<Option<Paste>, AppError> {
-        let version_interval_secs = db.pastes.version_interval_secs();
-        let version_retention_limit = db.pastes.version_retention_limit();
         let write_txn = db.db.begin_write()?;
         let updated_paste = {
             let mut pastes = write_txn.open_table(PASTES)?;
-            let mut metas = write_txn.open_table(PASTES_META)?;
-            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
-            let mut versions_meta = write_txn.open_table(PASTE_VERSIONS_META)?;
-            let mut versions_content = write_txn.open_table(PASTE_VERSIONS_CONTENT)?;
             let mut folders = write_txn.open_table(FOLDERS)?;
             let deleting = write_txn.open_table(FOLDERS_DELETING)?;
 
@@ -377,77 +253,27 @@ impl TransactionOps {
                 return Ok(None);
             };
             let mut paste = deserialize_paste(old_guard.value())?;
-            let old_folder_id = paste.folder_id.clone();
-            let folder_changing = old_folder_id.as_deref() != new_folder_id;
+            let old_folder_id = paste.folder_id.take();
             let old_recency_key = reverse_timestamp_key(paste.updated_at);
             drop(old_guard);
 
-            if folder_changing {
+            if old_folder_id.as_deref() != new_folder_id {
                 if let Some(new_id) = new_folder_id {
                     ensure_folder_assignable_in_txn(&folders, &deleting, new_id)?;
                 }
             }
 
-            let old_content = paste.content.clone();
-            let old_language = paste.language.clone();
-            let old_language_is_manual = paste.language_is_manual;
-            let old_folder_id_ref = old_folder_id.as_deref();
-            let mut version_items = decode_version_meta_list(
-                versions_meta
-                    .get(paste_id)?
-                    .as_ref()
-                    .map(|value| value.value()),
-            )?;
-            let mut version_meta_dirty = false;
-            apply_update_request(&mut paste, &update_req);
-            paste.folder_id = new_folder_id.map(ToString::to_string);
-            let content_changed = paste.content != old_content;
-
-            if content_changed {
-                let latest = version_items.first();
-                // `apply_update_request` already advanced `paste.updated_at` to
-                // the archival moment for the outgoing head snapshot.
-                let next = next_version_meta_for_content(
-                    old_content.as_str(),
-                    old_language.as_deref(),
-                    old_language_is_manual,
-                    paste.updated_at,
-                    latest,
-                );
-                if should_record_version(latest, &next, version_interval_secs) {
-                    let encoded_content = bincode::serialize(&old_content)?;
-                    versions_content
-                        .insert((paste_id, next.version_id_ms), encoded_content.as_slice())?;
-                    version_items.insert(0, next);
-                    version_meta_dirty = true;
-                }
-            }
-            if version_items.len() > version_retention_limit {
-                version_meta_dirty = true;
-            }
-            if version_meta_dirty {
-                prune_and_persist_version_meta(
-                    &mut versions_meta,
-                    &mut versions_content,
-                    paste_id,
-                    &mut version_items,
-                    version_retention_limit,
-                )?;
-            }
-
-            persist_paste_with_indexes_and_folder_counts(
+            db.pastes
+                .apply_patch_and_archive(&write_txn, paste_id, &mut paste, &update_req)?;
+            paste.folder_id = new_folder_id.map(str::to_string);
+            write_paste_rows(
+                &write_txn,
                 &mut pastes,
-                &mut metas,
-                &mut updated,
-                &mut folders,
-                &paste,
-                PersistPasteIndexUpdate {
-                    old_recency_key: Some(old_recency_key),
-                    old_folder_id: old_folder_id_ref,
-                    new_folder_id,
-                },
+                paste_id,
+                Some(old_recency_key),
+                Some(&paste),
             )?;
-
+            apply_folder_count_transition(&mut folders, old_folder_id.as_deref(), new_folder_id)?;
             Some(paste)
         };
 

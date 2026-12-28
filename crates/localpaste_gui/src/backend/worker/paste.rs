@@ -399,7 +399,10 @@ pub(super) fn handle_delete_paste(state: &mut WorkerState, id: String) {
                     "delete undo staging could not copy historical version content; deleting without undo: {}",
                     err
                 );
-                TransactionOps::delete_paste_with_folder_locked(&state.db, &folder_guard, &id)
+                state
+                    .db
+                    .pastes
+                    .delete(&id, Some(&folder_guard))
                     .map(DeletePasteOutcome::WithoutUndo)
             }
             Err(err) => Err(err),

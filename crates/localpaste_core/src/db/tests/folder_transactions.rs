@@ -546,7 +546,11 @@ fn delete_uses_folder_from_deleted_record_not_stale_context() {
     .expect("move")
     .expect("paste exists");
 
-    let deleted = TransactionOps::delete_paste_with_folder(db, &fixture.paste_id).expect("delete");
+    let folder_guard = TransactionOps::acquire_folder_txn_guard(db).expect("folder guard");
+    let deleted = db
+        .pastes
+        .delete(&fixture.paste_id, Some(&folder_guard))
+        .expect("delete");
     assert!(deleted);
 
     let old_after = db
@@ -603,7 +607,11 @@ fn delete_with_folder_does_not_require_version_content_payloads() {
     }
     write_txn.commit().expect("commit missing content row");
 
-    let deleted = TransactionOps::delete_paste_with_folder(db, &fixture.paste_id).expect("delete");
+    let folder_guard = TransactionOps::acquire_folder_txn_guard(db).expect("folder guard");
+    let deleted = db
+        .pastes
+        .delete(&fixture.paste_id, Some(&folder_guard))
+        .expect("delete");
     assert!(deleted);
     assert!(db
         .pastes
@@ -887,7 +895,7 @@ fn direct_folder_affecting_paste_ops_are_rejected() {
 
     let delete_err = db
         .pastes
-        .delete(&paste_id)
+        .delete(&paste_id, None)
         .expect_err("direct folder delete should be rejected");
     assert!(matches!(delete_err, AppError::BadRequest(_)));
 

@@ -523,7 +523,7 @@ pub async fn delete_paste(
             "Paste is currently open for editing.",
             None,
         )?;
-        crate::db::TransactionOps::delete_paste_with_folder_locked(&state.db, &folder_guard, &id)?
+        state.db.pastes.delete(&id, Some(&folder_guard))?
     };
 
     if deleted {

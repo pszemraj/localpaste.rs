@@ -1,7 +1,11 @@
 //! Helper functions shared by paste storage operations.
 
+use crate::db::tables::{
+    PASTES_BY_UPDATED, PASTES_META, PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META,
+};
 use crate::db::versioning::{
-    decode_version_meta_list, encode_version_meta_list, prune_version_meta_to_limit,
+    decode_version_meta_list, encode_version_meta_list, next_version_meta_for_content,
+    should_record_version,
 };
 use crate::detection::auto_detect_language;
 use crate::error::AppError;
@@ -24,66 +28,147 @@ pub(crate) fn reverse_timestamp_key(updated_at: DateTime<Utc>) -> u64 {
     u64::MAX.saturating_sub(millis)
 }
 
-/// Removes all historical version rows for a paste without loading contents.
-///
-/// This is the non-undo delete path. It only needs the metadata row to discover
-/// version ids, then removes matching content rows opportunistically.
+/// Write or remove a paste and its active indexes in a transaction.
 ///
 /// # Arguments
-/// - `versions_meta`: Open mutable version metadata table.
-/// - `versions_content`: Open mutable version content table.
-/// - `paste_id`: Paste id whose version rows should be removed.
+/// - `txn`: Open write transaction.
+/// - `pastes`: Canonical paste table in that transaction.
+/// - `id`: Canonical row key.
+/// - `old_recency_key`: Previous recency key for updates and removals.
+/// - `paste`: New row when inserting or updating.
 ///
 /// # Returns
-/// `Ok(())` when all reachable version rows have been removed.
+/// `Ok(())` after updating all three tables.
 ///
 /// # Errors
-/// Returns an error when storage access or metadata decoding fails.
-pub(crate) fn discard_paste_versions_for_delete(
-    versions_meta: &mut redb::Table<&str, &[u8]>,
-    versions_content: &mut redb::Table<(&str, u64), &[u8]>,
-    paste_id: &str,
+/// Returns an error on duplicate insert, encoding or table access failure.
+pub(crate) fn write_paste_rows(
+    txn: &redb::WriteTransaction,
+    pastes: &mut redb::Table<&str, &[u8]>,
+    id: &str,
+    old_recency_key: Option<u64>,
+    paste: Option<&Paste>,
 ) -> Result<(), AppError> {
-    let version_items = decode_version_meta_list(
-        versions_meta
-            .get(paste_id)?
-            .as_ref()
-            .map(|value| value.value()),
-    )?;
-    for version in version_items {
-        let _ = versions_content.remove((paste_id, version.version_id_ms))?;
+    let mut updated = txn.open_table(PASTES_BY_UPDATED)?;
+    let mut metas = txn.open_table(PASTES_META)?;
+    let new_key = paste.map(|paste| reverse_timestamp_key(paste.updated_at));
+    if let Some(old_key) = old_recency_key.filter(|&old_key| Some(old_key) != new_key) {
+        let _ = updated.remove((old_key, id))?;
     }
-    let _ = versions_meta.remove(paste_id)?;
+    if let Some((paste, key)) = paste.zip(new_key) {
+        if old_recency_key.is_none() && pastes.get(id)?.is_some() {
+            return Err(AppError::StorageMessage(format!(
+                "Paste id '{}' already exists",
+                id
+            )));
+        }
+        updated.insert((key, id), ())?;
+        metas.insert(id, bincode::serialize(&PasteMeta::from(paste))?.as_slice())?;
+        pastes.insert(id, bincode::serialize(paste)?.as_slice())?;
+    } else {
+        let _ = metas.remove(id)?;
+        let _ = pastes.remove(id)?;
+    }
     Ok(())
 }
 
-/// Prune version metadata/content rows to the configured retention limit and persist metadata.
-///
-/// # Arguments
-/// - `versions_meta`: Open mutable version metadata table.
-/// - `versions_content`: Open mutable version content table.
-/// - `paste_id`: Paste id whose version rows should be pruned.
-/// - `version_items`: Newest-first version metadata rows to prune in place.
-/// - `retention_limit`: Maximum number of newest snapshots to retain.
-///
-/// # Returns
-/// `Ok(())` after pruned content rows are removed and metadata is persisted.
-///
-/// # Errors
-/// Returns an error when content removal, metadata encoding, or metadata persistence fails.
-pub(crate) fn prune_and_persist_version_meta(
-    versions_meta: &mut redb::Table<&str, &[u8]>,
-    versions_content: &mut redb::Table<(&str, u64), &[u8]>,
-    paste_id: &str,
-    version_items: &mut Vec<VersionMeta>,
-    retention_limit: usize,
-) -> Result<(), AppError> {
-    for pruned in prune_version_meta_to_limit(version_items, retention_limit) {
-        let _ = versions_content.remove((paste_id, pruned.version_id_ms))?;
+/// Open tables and metadata for a paste's history within one write.
+pub(super) struct PasteVersionHistory<'txn, 'id> {
+    table: redb::Table<'txn, &'static str, &'static [u8]>,
+    pub(super) contents: redb::Table<'txn, (&'static str, u64), &'static [u8]>,
+    pub(super) versions: Vec<VersionMeta>,
+    id: &'id str,
+}
+
+impl<'txn, 'id> PasteVersionHistory<'txn, 'id> {
+    /// Open version rows for a paste in the current write transaction.
+    ///
+    /// # Arguments
+    /// - `txn`: The active write transaction.
+    /// - `id`: Canonical paste id.
+    ///
+    /// # Returns
+    /// Decoded metadata and the tables used to write versions.
+    ///
+    /// # Errors
+    /// Returns an error on table access or when metadata cannot be decoded.
+    pub(super) fn open(txn: &'txn redb::WriteTransaction, id: &'id str) -> Result<Self, AppError> {
+        let table = txn.open_table(PASTE_VERSIONS_META)?;
+        let contents = txn.open_table(PASTE_VERSIONS_CONTENT)?;
+        let versions =
+            decode_version_meta_list(table.get(id)?.as_ref().map(|value| value.value()))?;
+        Ok(Self {
+            table,
+            contents,
+            versions,
+            id,
+        })
     }
-    let encoded_versions = encode_version_meta_list(version_items)?;
-    versions_meta.insert(paste_id, encoded_versions.as_slice())?;
-    Ok(())
+
+    /// Record a new outgoing snapshot when it satisfies the archival policy.
+    ///
+    /// # Arguments
+    /// - `content`: Outgoing content.
+    /// - `language`: Outgoing language.
+    /// - `manual`: Whether that language is locked.
+    /// - `now`: Snapshot time.
+    /// - `interval`: Autosave interval, or `None` for a restore.
+    ///
+    /// # Returns
+    /// Whether a version was inserted.
+    ///
+    /// # Errors
+    /// Returns an error when encoding or the stored write fails.
+    pub(super) fn archive(
+        &mut self,
+        content: &str,
+        language: Option<&str>,
+        manual: bool,
+        now: DateTime<Utc>,
+        interval: Option<u64>,
+    ) -> Result<bool, AppError> {
+        let latest = self.versions.first();
+        let next = next_version_meta_for_content(content, language, manual, now, latest);
+        let record = match interval {
+            Some(min_secs) => should_record_version(latest, &next, min_secs),
+            None => !latest.is_some_and(|last| {
+                last.content_hash == next.content_hash
+                    && last.language == next.language
+                    && last.language_is_manual == manual
+            }),
+        };
+        if record {
+            let bytes = bincode::serialize(content)?;
+            self.contents
+                .insert((self.id, next.version_id_ms), bytes.as_slice())?;
+            self.versions.insert(0, next);
+        }
+        Ok(record)
+    }
+
+    /// Prune and persist version rows.
+    ///
+    /// # Arguments
+    /// - `retention_limit`: Number of newest snapshots to keep. Zero removes the history row.
+    ///
+    /// # Returns
+    /// `Ok(())` after pruning content and writing retained metadata.
+    ///
+    /// # Errors
+    /// Returns an error on table access or metadata encoding.
+    pub(super) fn persist(mut self, retention_limit: usize) -> Result<(), AppError> {
+        let keep = retention_limit.min(self.versions.len());
+        for pruned in self.versions.drain(keep..) {
+            let _ = self.contents.remove((self.id, pruned.version_id_ms))?;
+        }
+        if retention_limit == 0 {
+            self.table.remove(self.id)?;
+            return Ok(());
+        }
+        let encoded = encode_version_meta_list(&self.versions)?;
+        self.table.insert(self.id, encoded.as_slice())?;
+        Ok(())
+    }
 }
 
 /// Applies an [`UpdatePasteRequest`] onto an existing [`Paste`] in place.

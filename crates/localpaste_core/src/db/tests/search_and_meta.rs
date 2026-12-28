@@ -607,7 +607,7 @@ fn meta_indexes_stay_consistent_after_update_and_delete() {
     assert_eq!(updated.content_len, "updated body".len());
     assert_eq!(updated.tags, vec!["tag".to_string()]);
 
-    db.pastes.delete(&paste_id).expect("delete");
+    db.pastes.delete(&paste_id, None).expect("delete");
     let metas_after_delete = db.pastes.list_meta(10, None).expect("list");
     assert!(!metas_after_delete.into_iter().any(|m| m.id == paste_id));
 }

@@ -2,31 +2,40 @@
 
 use super::tables::{
     DELETED_PASTES, DELETED_PASTE_VERSIONS_CONTENT, DELETED_PASTE_VERSIONS_META, FOLDERS,
-    FOLDERS_DELETING, PASTES, PASTES_BY_UPDATED, PASTES_META, PASTE_VERSIONS_CONTENT,
-    PASTE_VERSIONS_META,
+    FOLDERS_DELETING, PASTES, PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META,
 };
 use super::transactions::{apply_folder_count_transition, FolderTxnGuard, TransactionOps};
 use super::Database;
-use crate::db::paste::{deserialize_paste, reverse_timestamp_key};
+use crate::db::paste::{deserialize_paste, reverse_timestamp_key, write_paste_rows};
 use crate::db::time_util::unix_timestamp_millis;
 use crate::db::versioning::{decode_version_meta_list, encode_version_meta_list};
 use crate::error::AppError;
-use crate::models::paste::{DeletedPasteRecord, Paste, PasteMeta};
+use crate::models::paste::{DeletedPasteRecord, Paste};
 use redb::{ReadableDatabase, ReadableTable};
 use std::time::SystemTime;
 
-fn collect_deleted_version_content_ids(
-    deleted_versions_content: &redb::Table<(&str, u64), &[u8]>,
-    token: &str,
-) -> Result<Vec<u64>, AppError> {
-    let mut ids = Vec::new();
-    for row in deleted_versions_content.range((token, 0)..=(token, u64::MAX))? {
-        let (key, _) = row?;
-        let (row_token, version_id_ms) = key.value();
-        debug_assert_eq!(row_token, token);
-        ids.push(version_id_ms);
+fn move_version_history(
+    from_meta: &mut redb::Table<&str, &[u8]>,
+    from_content: &mut redb::Table<(&str, u64), &[u8]>,
+    from_id: &str,
+    to_meta: &mut redb::Table<&str, &[u8]>,
+    to_content: &mut redb::Table<(&str, u64), &[u8]>,
+    to_id: &str,
+    missing_version: impl Fn(u64) -> AppError,
+) -> Result<(), AppError> {
+    let versions =
+        decode_version_meta_list(from_meta.get(from_id)?.as_ref().map(|value| value.value()))?;
+    for version in &versions {
+        let id = version.version_id_ms;
+        let content = from_content
+            .remove((from_id, id))?
+            .ok_or_else(|| missing_version(id))?;
+        to_content.insert((to_id, id), content.value())?;
     }
-    Ok(ids)
+    let _ = from_meta.remove(from_id)?;
+    let encoded = encode_version_meta_list(&versions)?;
+    to_meta.insert(to_id, encoded.as_slice())?;
+    Ok(())
 }
 
 fn remove_deleted_paste_undo_rows(
@@ -35,7 +44,6 @@ fn remove_deleted_paste_undo_rows(
     deleted_versions_content: &mut redb::Table<(&str, u64), &[u8]>,
     token: &str,
 ) -> Result<bool, AppError> {
-    let version_content_ids = collect_deleted_version_content_ids(deleted_versions_content, token)?;
     let removed_paste = deleted_pastes.remove(token)?.is_some();
     if let Some(meta_guard) = deleted_versions_meta.remove(token)? {
         if let Err(err) = decode_version_meta_list(Some(meta_guard.value())) {
@@ -45,9 +53,7 @@ fn remove_deleted_paste_undo_rows(
             );
         }
     }
-    for version_id_ms in version_content_ids {
-        let _ = deleted_versions_content.remove((token, version_id_ms))?;
-    }
+    deleted_versions_content.retain_in((token, 0)..=(token, u64::MAX), |_, _| false)?;
     Ok(removed_paste)
 }
 
@@ -105,8 +111,6 @@ impl TransactionOps {
         let write_txn = db.db.begin_write()?;
         let deleted = {
             let mut pastes = write_txn.open_table(PASTES)?;
-            let mut metas = write_txn.open_table(PASTES_META)?;
-            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
             let mut versions_meta = write_txn.open_table(PASTE_VERSIONS_META)?;
             let mut versions_content = write_txn.open_table(PASTE_VERSIONS_CONTENT)?;
             let mut folders = write_txn.open_table(FOLDERS)?;
@@ -129,45 +133,32 @@ impl TransactionOps {
             let old_folder_id = paste.folder_id.clone();
             drop(old_guard);
 
-            let version_items = decode_version_meta_list(
-                versions_meta
-                    .get(paste_id)?
-                    .as_ref()
-                    .map(|value| value.value()),
+            move_version_history(
+                &mut versions_meta,
+                &mut versions_content,
+                paste_id,
+                &mut deleted_versions_meta,
+                &mut deleted_versions_content,
+                undo_token,
+                |version_id_ms| AppError::VersionContentMissing {
+                    paste_id: paste_id.to_owned(),
+                    version_id_ms,
+                },
             )?;
-            for version in &version_items {
-                let Some(content_guard) =
-                    versions_content.get((paste_id, version.version_id_ms))?
-                else {
-                    return Err(AppError::VersionContentMissing {
-                        paste_id: paste_id.to_string(),
-                        version_id_ms: version.version_id_ms,
-                    });
-                };
-                let content_bytes = content_guard.value().to_vec();
-                drop(content_guard);
-                deleted_versions_content.insert(
-                    (undo_token, version.version_id_ms),
-                    content_bytes.as_slice(),
-                )?;
-            }
 
             let deleted_record = DeletedPasteRecord {
-                paste: paste.clone(),
+                paste,
                 expires_at_ms,
             };
             let encoded_record = bincode::serialize(&deleted_record)?;
-            let encoded_versions = encode_version_meta_list(&version_items)?;
             deleted_pastes.insert(undo_token, encoded_record.as_slice())?;
-            deleted_versions_meta.insert(undo_token, encoded_versions.as_slice())?;
-
-            let _ = updated.remove((old_recency_key, paste_id))?;
-            let _ = pastes.remove(paste_id)?;
-            let _ = metas.remove(paste_id)?;
-            let _ = versions_meta.remove(paste_id)?;
-            for version in version_items {
-                let _ = versions_content.remove((paste_id, version.version_id_ms))?;
-            }
+            write_paste_rows(
+                &write_txn,
+                &mut pastes,
+                paste_id,
+                Some(old_recency_key),
+                None,
+            )?;
             apply_folder_count_transition(&mut folders, old_folder_id.as_deref(), None)?;
             true
         };
@@ -335,33 +326,11 @@ impl TransactionOps {
         db: &Database,
         undo_token: &str,
     ) -> Result<Option<Paste>, AppError> {
-        let guard = Self::acquire_folder_txn_guard(db)?;
-        Self::restore_deleted_paste_by_token_locked(db, &guard, undo_token)
-    }
-
-    /// Restore a staged deleted paste by token while holding the folder guard.
-    ///
-    /// # Arguments
-    /// - `db`: Open database handle.
-    /// - `_folder_guard`: Active folder transaction guard for this critical section.
-    /// - `undo_token`: Token emitted by a prior staged delete.
-    ///
-    /// # Returns
-    /// `Ok(Some(paste))` when restored, `Ok(None)` when the token is absent.
-    ///
-    /// # Errors
-    /// Returns an error when storage access fails or the paste id already exists.
-    pub fn restore_deleted_paste_by_token_locked(
-        db: &Database,
-        _folder_guard: &FolderTxnGuard<'_>,
-        undo_token: &str,
-    ) -> Result<Option<Paste>, AppError> {
+        let _folder_guard = Self::acquire_folder_txn_guard(db)?;
         let now_ms = unix_timestamp_millis(SystemTime::now())?;
         let write_txn = db.db.begin_write()?;
         let restored = {
             let mut pastes = write_txn.open_table(PASTES)?;
-            let mut metas = write_txn.open_table(PASTES_META)?;
-            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
             let mut versions_meta = write_txn.open_table(PASTE_VERSIONS_META)?;
             let mut versions_content = write_txn.open_table(PASTE_VERSIONS_CONTENT)?;
             let mut folders = write_txn.open_table(FOLDERS)?;
@@ -392,24 +361,20 @@ impl TransactionOps {
                         paste.id
                     )));
                 }
-                let version_items = decode_version_meta_list(
-                    deleted_versions_meta
-                        .get(undo_token)?
-                        .as_ref()
-                        .map(|value| value.value()),
-                )?;
-                let mut version_contents = Vec::with_capacity(version_items.len());
-                for version in &version_items {
-                    let Some(content_guard) =
-                        deleted_versions_content.get((undo_token, version.version_id_ms))?
-                    else {
-                        return Err(AppError::StorageMessage(format!(
+                move_version_history(
+                    &mut deleted_versions_meta,
+                    &mut deleted_versions_content,
+                    undo_token,
+                    &mut versions_meta,
+                    &mut versions_content,
+                    &paste.id,
+                    |version_id_ms| {
+                        AppError::StorageMessage(format!(
                             "Missing staged version content for undo token '{}' version {}",
-                            undo_token, version.version_id_ms
-                        )));
-                    };
-                    version_contents.push((version.version_id_ms, content_guard.value().to_vec()));
-                }
+                            undo_token, version_id_ms
+                        ))
+                    },
+                )?;
 
                 let restore_folder = match paste.folder_id.as_deref() {
                     Some(folder_id)
@@ -422,20 +387,7 @@ impl TransactionOps {
                 };
                 paste.folder_id = restore_folder;
 
-                let encoded_paste = bincode::serialize(&paste)?;
-                let encoded_meta = bincode::serialize(&PasteMeta::from(&paste))?;
-                let encoded_versions = encode_version_meta_list(&version_items)?;
-                pastes.insert(paste.id.as_str(), encoded_paste.as_slice())?;
-                metas.insert(paste.id.as_str(), encoded_meta.as_slice())?;
-                updated.insert(
-                    (reverse_timestamp_key(paste.updated_at), paste.id.as_str()),
-                    (),
-                )?;
-                versions_meta.insert(paste.id.as_str(), encoded_versions.as_slice())?;
-                for (version_id_ms, content_bytes) in version_contents {
-                    versions_content
-                        .insert((paste.id.as_str(), version_id_ms), content_bytes.as_slice())?;
-                }
+                write_paste_rows(&write_txn, &mut pastes, &paste.id, None, Some(&paste))?;
 
                 let _ = remove_deleted_paste_undo_rows(
                     &mut deleted_pastes,

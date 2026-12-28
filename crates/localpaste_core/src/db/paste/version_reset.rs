@@ -1,13 +1,12 @@
 //! Restore and hard-reset operations for paste version history.
 
-use super::{deserialize_paste, prune_and_persist_version_meta, reverse_timestamp_key, PasteDb};
+use super::{
+    deserialize_paste, reverse_timestamp_key, write_paste_rows, PasteDb, PasteVersionHistory,
+};
 use crate::{
-    db::{
-        tables::*,
-        versioning::{decode_version_meta_list, next_version_meta_for_content},
-    },
+    db::{tables::*, versioning::decode_version_meta_list},
     error::AppError,
-    models::paste::{is_markdown_content, Paste, PasteMeta, RestoreDraft},
+    models::paste::{is_markdown_content, Paste, RestoreDraft},
     validation::{ensure_paste_content_size, ensure_paste_content_size_bytes},
 };
 use chrono::Utc;
@@ -130,10 +129,6 @@ impl PasteDb {
         let write_txn = self.db.begin_write()?;
         let updated_paste = {
             let mut pastes = write_txn.open_table(PASTES)?;
-            let mut metas = write_txn.open_table(PASTES_META)?;
-            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
-            let mut versions_meta = write_txn.open_table(PASTE_VERSIONS_META)?;
-            let mut versions_content = write_txn.open_table(PASTE_VERSIONS_CONTENT)?;
 
             let Some(paste_guard) = pastes.get(paste_id)? else {
                 return Ok(None);
@@ -142,13 +137,9 @@ impl PasteDb {
             let old_recency_key = reverse_timestamp_key(paste.updated_at);
             drop(paste_guard);
 
-            let mut version_items = decode_version_meta_list(
-                versions_meta
-                    .get(paste_id)?
-                    .as_ref()
-                    .map(|value| value.value()),
-            )?;
-            let Some((target_index, target_meta)) = version_items
+            let mut history = PasteVersionHistory::open(&write_txn, paste_id)?;
+            let Some((target_index, target_meta)) = history
+                .versions
                 .iter()
                 .enumerate()
                 .find(|(_, item)| item.version_id_ms == version_id_ms)
@@ -157,7 +148,7 @@ impl PasteDb {
             };
             let target_meta = target_meta.clone();
 
-            let Some(content_guard) = versions_content.get((paste_id, version_id_ms))? else {
+            let Some(content_guard) = history.contents.get((paste_id, version_id_ms))? else {
                 return Ok(None);
             };
             let target_content: String = bincode::deserialize(content_guard.value())?;
@@ -168,8 +159,8 @@ impl PasteDb {
             match action {
                 VersionAction::HardReset => {
                     // The target becomes the head. Discard it and all newer history.
-                    for removed in version_items.drain(..=target_index) {
-                        versions_content.remove((paste_id, removed.version_id_ms))?;
+                    for removed in history.versions.drain(..=target_index) {
+                        history.contents.remove((paste_id, removed.version_id_ms))?;
                     }
                 }
                 VersionAction::Restore(draft) => {
@@ -197,25 +188,7 @@ impl PasteDb {
                         {
                             continue;
                         }
-                        let latest = version_items.first();
-                        let next = next_version_meta_for_content(
-                            content,
-                            language,
-                            manual,
-                            restored_at,
-                            latest,
-                        );
-                        if latest.is_some_and(|last| {
-                            last.content_hash == next.content_hash
-                                && last.language == next.language
-                                && last.language_is_manual == manual
-                        }) {
-                            continue;
-                        }
-                        let bytes = bincode::serialize(content)?;
-                        versions_content
-                            .insert((paste_id, next.version_id_ms), bytes.as_slice())?;
-                        version_items.insert(0, next);
+                        history.archive(content, language, manual, restored_at, None)?;
                     }
                     if let Some(draft) = draft {
                         if let Some(name) = draft.name {
@@ -238,21 +211,15 @@ impl PasteDb {
             paste.language_is_manual = target_meta.language_is_manual;
             paste.updated_at = restored_at;
 
-            let encoded_paste = bincode::serialize(&paste)?;
-            let encoded_meta = bincode::serialize(&PasteMeta::from(&paste))?;
-            let new_recency_key = reverse_timestamp_key(paste.updated_at);
-            pastes.insert(paste_id, encoded_paste.as_slice())?;
-            metas.insert(paste_id, encoded_meta.as_slice())?;
-            let _ = updated.remove((old_recency_key, paste_id))?;
-            updated.insert((new_recency_key, paste_id), ())?;
-
-            prune_and_persist_version_meta(
-                &mut versions_meta,
-                &mut versions_content,
+            write_paste_rows(
+                &write_txn,
+                &mut pastes,
                 paste_id,
-                &mut version_items,
-                self.version_retention_limit(),
+                Some(old_recency_key),
+                Some(&paste),
             )?;
+
+            history.persist(self.version_retention_limit())?;
 
             Some(paste)
         };

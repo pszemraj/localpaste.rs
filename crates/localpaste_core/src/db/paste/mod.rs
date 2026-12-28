@@ -12,9 +12,8 @@ use crate::{
     },
     db::{
         tables::*,
-        versioning::{
-            decode_version_meta_list, next_version_meta_for_content, should_record_version,
-        },
+        transactions::{apply_folder_count_transition, FolderTxnGuard},
+        versioning::decode_version_meta_list,
     },
     error::AppError,
     models::paste::*,
@@ -26,12 +25,12 @@ use std::sync::Arc;
 
 use self::helpers::{
     deserialize_meta, finalize_meta_search_results, meta_matches_filters, push_ranked_meta_top_k,
-    score_meta_match, score_paste_match,
+    score_meta_match, score_paste_match, PasteVersionHistory,
 };
 
-pub(crate) use self::helpers::discard_paste_versions_for_delete;
-pub(crate) use self::helpers::prune_and_persist_version_meta;
-pub(crate) use self::helpers::{apply_update_request, deserialize_paste, reverse_timestamp_key};
+pub(crate) use self::helpers::{
+    apply_update_request, deserialize_paste, reverse_timestamp_key, write_paste_rows,
+};
 
 /// Accessor for paste-related redb tables.
 pub struct PasteDb {
@@ -194,27 +193,14 @@ impl PasteDb {
             paste.folder_id.is_some(),
             "Direct folder assignment via PasteDb::create is not allowed; use TransactionOps::create_paste_with_folder",
         )?;
-        let encoded_paste = bincode::serialize(paste)?;
-        let meta = PasteMeta::from(paste);
-        let encoded_meta = bincode::serialize(&meta)?;
-        let recency_key = reverse_timestamp_key(paste.updated_at);
         let write_txn = self.db.begin_write()?;
-        {
-            let mut pastes = write_txn.open_table(PASTES)?;
-            let mut metas = write_txn.open_table(PASTES_META)?;
-            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
-
-            if pastes.get(paste.id.as_str())?.is_some() {
-                return Err(AppError::StorageMessage(format!(
-                    "Paste id '{}' already exists",
-                    paste.id
-                )));
-            }
-
-            pastes.insert(paste.id.as_str(), encoded_paste.as_slice())?;
-            metas.insert(paste.id.as_str(), encoded_meta.as_slice())?;
-            updated.insert((recency_key, paste.id.as_str()), ())?;
-        }
+        write_paste_rows(
+            &write_txn,
+            &mut write_txn.open_table(PASTES)?,
+            &paste.id,
+            None,
+            Some(paste),
+        )?;
         write_txn.commit()?;
         Ok(())
     }
@@ -254,15 +240,9 @@ impl PasteDb {
             update.folder_id.is_some(),
             "Direct folder updates via PasteDb::update are not allowed; use TransactionOps::move_paste_between_folders",
         )?;
-        let version_interval_secs = self.version_interval_secs();
         let write_txn = self.db.begin_write()?;
-        let updated_paste = {
+        let paste = {
             let mut pastes = write_txn.open_table(PASTES)?;
-            let mut metas = write_txn.open_table(PASTES_META)?;
-            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
-            let mut versions_meta = write_txn.open_table(PASTE_VERSIONS_META)?;
-            let mut versions_content = write_txn.open_table(PASTE_VERSIONS_CONTENT)?;
-
             let Some(old_guard) = pastes.get(id)? else {
                 return Ok(None);
             };
@@ -270,104 +250,119 @@ impl PasteDb {
             let old_recency_key = reverse_timestamp_key(paste.updated_at);
             drop(old_guard);
 
-            let old_content = paste.content.clone();
-            let old_language = paste.language.clone();
-            let old_language_is_manual = paste.language_is_manual;
-            let mut version_items = decode_version_meta_list(
-                versions_meta.get(id)?.as_ref().map(|value| value.value()),
+            self.apply_patch_and_archive(&write_txn, id, &mut paste, &update)?;
+            write_paste_rows(
+                &write_txn,
+                &mut pastes,
+                id,
+                Some(old_recency_key),
+                Some(&paste),
             )?;
-            let mut version_meta_dirty = false;
-            apply_update_request(&mut paste, &update);
-            let content_changed = paste.content != old_content;
-
-            if content_changed {
-                let latest = version_items.first();
-                // `apply_update_request` already advanced `paste.updated_at` to
-                // the archival moment for the outgoing head snapshot.
-                let next = next_version_meta_for_content(
-                    old_content.as_str(),
-                    old_language.as_deref(),
-                    old_language_is_manual,
-                    paste.updated_at,
-                    latest,
-                );
-                if should_record_version(latest, &next, version_interval_secs) {
-                    let encoded_content = bincode::serialize(&old_content)?;
-                    versions_content
-                        .insert((id, next.version_id_ms), encoded_content.as_slice())?;
-                    version_items.insert(0, next);
-                    version_meta_dirty = true;
-                }
-            }
-            if version_items.len() > self.version_retention_limit() {
-                version_meta_dirty = true;
-            }
-            if version_meta_dirty {
-                prune_and_persist_version_meta(
-                    &mut versions_meta,
-                    &mut versions_content,
-                    id,
-                    &mut version_items,
-                    self.version_retention_limit(),
-                )?;
-            }
-
-            let encoded_paste = bincode::serialize(&paste)?;
-            let meta = PasteMeta::from(&paste);
-            let encoded_meta = bincode::serialize(&meta)?;
-            let new_recency_key = reverse_timestamp_key(paste.updated_at);
-
-            pastes.insert(id, encoded_paste.as_slice())?;
-            metas.insert(id, encoded_meta.as_slice())?;
-            if old_recency_key != new_recency_key {
-                let _ = updated.remove((old_recency_key, id))?;
-            }
-            updated.insert((new_recency_key, id), ())?;
-
-            Some(paste)
+            paste
         };
-
         write_txn.commit()?;
-        Ok(updated_paste)
+        Ok(Some(paste))
+    }
+
+    /// Apply a patch and retain any new historical snapshot in the same write transaction.
+    ///
+    /// # Arguments
+    /// - `txn`: Open write transaction.
+    /// - `id`: Canonical paste id.
+    /// - `paste`: Mutable working copy of the stored paste.
+    /// - `update`: Patch to apply.
+    ///
+    /// # Returns
+    /// `Ok(())` after applying the patch and retaining history.
+    ///
+    /// # Errors
+    /// Returns an error when version rows cannot be opened, decoded or written.
+    pub(super) fn apply_patch_and_archive(
+        &self,
+        txn: &redb::WriteTransaction,
+        id: &str,
+        paste: &mut Paste,
+        update: &UpdatePasteRequest,
+    ) -> Result<(), AppError> {
+        let mut history = PasteVersionHistory::open(txn, id)?;
+        let previous = if update
+            .content
+            .as_ref()
+            .is_some_and(|content| content != &paste.content)
+        {
+            Some((
+                std::mem::take(&mut paste.content),
+                paste.language.clone(),
+                paste.language_is_manual,
+            ))
+        } else {
+            None
+        };
+        apply_update_request(paste, update);
+
+        let mut dirty = false;
+        if let Some((content, language, manual)) = previous {
+            dirty = history.archive(
+                &content,
+                language.as_deref(),
+                manual,
+                paste.updated_at,
+                Some(self.version_interval_secs()),
+            )?;
+        }
+        if dirty || history.versions.len() > self.version_retention_limit() {
+            history.persist(self.version_retention_limit())?;
+        }
+        Ok(())
     }
 
     /// Delete a paste by id.
+    ///
+    /// # Arguments
+    /// - `id`: Canonical paste id.
+    /// - `folder_guard`: Required for deletion of a foldered paste.
     ///
     /// # Returns
     /// `true` when a row was deleted, otherwise `false`.
     ///
     /// # Errors
-    /// Returns an error when storage or deserialization fails.
-    pub fn delete(&self, id: &str) -> Result<bool, AppError> {
+    /// Returns an error when a foldered paste lacks a guard or storage fails.
+    pub fn delete(
+        &self,
+        id: &str,
+        folder_guard: Option<&FolderTxnGuard<'_>>,
+    ) -> Result<bool, AppError> {
         let write_txn = self.db.begin_write()?;
-        let deleted = {
+        {
             let mut pastes = write_txn.open_table(PASTES)?;
-            let mut metas = write_txn.open_table(PASTES_META)?;
-            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
-            let mut versions_meta = write_txn.open_table(PASTE_VERSIONS_META)?;
-            let mut versions_content = write_txn.open_table(PASTE_VERSIONS_CONTENT)?;
-
-            let Some(old_guard) = pastes.get(id)? else {
+            let Some(guard) = pastes.get(id)? else {
                 return Ok(false);
             };
-            let paste = deserialize_paste(old_guard.value())?;
-            Self::reject_direct_folder_operation(
-                paste.folder_id.is_some(),
-                "Direct deletion of foldered pastes via PasteDb::delete is not allowed; \
-                 use TransactionOps::delete_paste_with_folder",
+            let paste = deserialize_paste(guard.value())?;
+            drop(guard);
+            if let Some(folder_id) = paste.folder_id.as_deref() {
+                if folder_guard.is_none() {
+                    return Err(AppError::BadRequest(
+                        "Deleting a foldered paste requires a folder transaction guard".to_owned(),
+                    ));
+                }
+                apply_folder_count_transition(
+                    &mut write_txn.open_table(FOLDERS)?,
+                    Some(folder_id),
+                    None,
+                )?;
+            }
+            write_paste_rows(
+                &write_txn,
+                &mut pastes,
+                id,
+                Some(reverse_timestamp_key(paste.updated_at)),
+                None,
             )?;
-            let recency_key = reverse_timestamp_key(paste.updated_at);
-            drop(old_guard);
-
-            let _ = updated.remove((recency_key, id))?;
-            let _ = pastes.remove(id)?;
-            let _ = metas.remove(id)?;
-            discard_paste_versions_for_delete(&mut versions_meta, &mut versions_content, id)?;
-            true
-        };
-
+            PasteVersionHistory::open(&write_txn, id)?.persist(0)?;
+        }
         write_txn.commit()?;
-        Ok(deleted)
+        Ok(true)
     }
 
     fn normalized_version_limit(limit: Option<usize>) -> usize {
