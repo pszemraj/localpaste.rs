@@ -18,7 +18,9 @@ See the [performance runbook](gui-perf-protocol.md#runbook) for trace setup. Set
 | `Ctrl/Cmd+I` | Toggle Properties. |
 | `F1` | Toggle searchable shortcut help. |
 
-On Windows and Linux, `Ctrl+Delete` deletes the selected paste outside text fields and popups. Delete means forward Delete. In the editor it deletes the next word, and `Ctrl+Backspace` deletes the preceding word. On macOS use `Cmd+Backspace` or `Cmd+Delete` to delete a paste. In text fields `Cmd+Backspace` deletes to the start of the line. The paste deletion chords do nothing while a popup is open. [Windows treats](https://github.com/emilk/egui/blob/0.36.2/crates/egui-winit/src/lib.rs) `Shift+Delete`, including `Ctrl+Shift+Delete`, as Cut and leaves the buffer alone without a selection. Linux retains forward word deletion for `Ctrl+Shift+Delete`.
+Outside text fields and popups, delete the selected paste with `Ctrl+Delete` on Windows and Linux or `Cmd+Backspace` or `Cmd+Delete` on macOS. In the editor, `Ctrl+Delete` and `Ctrl+Backspace` delete the next and previous word on Windows and Linux. On macOS, `Cmd+Backspace` deletes to the start of the line.
+
+[Windows treats](https://github.com/emilk/egui/blob/0.36.2/crates/egui-winit/src/lib.rs) `Shift+Delete`, including `Ctrl+Shift+Delete`, as Cut, which requires a selection. On Linux, `Ctrl+Shift+Delete` still deletes the next word.
 
 In the focused editor, `Ctrl/Cmd+A/C/X/Z/Y` select all, copy, cut, undo, and redo. `Ctrl/Cmd+Shift+Z` also redoes. Undoing a deletion, cut, or selection replacement restores the text and its original selection direction. Undo keeps up to 500 steps and 8 MiB of inserted and removed text. The latest edit is always kept, even if it displaces all earlier steps.
 
@@ -52,7 +54,9 @@ The navigation probe writes per-frame NDJSON for native keyboard focus and caret
 - macOS runner: [../../tools/nav_probe_run_macos.sh](../../tools/nav_probe_run_macos.sh), with the `paste_*` helper [../../tools/nav_probe_paste_macos.py](../../tools/nav_probe_paste_macos.py)
 - Windows runner: [../../tools/nav_probe_run_windows.ps1](../../tools/nav_probe_run_windows.ps1)
 
-For navigation scenarios, the runners seed disposable data under `target/`, wait for a frame with virtual-editor keyboard focus, inject native chords, and record NDJSON. The runners stop the GUI after collecting evidence. On Windows, `-GracefulShutdown` requests a normal window close. Use `--help` on Unix or `Get-Command ./tools/nav_probe_run_windows.ps1 -Syntax` on Windows for options. Use `--list` or `-List` to list selected scenarios. Windows runs write a `*.manifest.json` beside the log and `-Assert` verifies it. See the [checker options](../../tools/nav_probe_assert.py) to re-verify a saved bundle.
+For navigation scenarios, the runners seed disposable data under `target/`, wait for a frame with virtual-editor keyboard focus, inject native chords, and record NDJSON. They stop the GUI after recording the result.
+
+On Windows, `-GracefulShutdown` requests a normal window close. Use `--help` on Unix or `Get-Command ./tools/nav_probe_run_windows.ps1 -Syntax` on Windows for options. Use `--list` or `-List` to list selected scenarios. Windows runs write a `*.manifest.json` beside the log and `-Assert` verifies it. See the [checker options](../../tools/nav_probe_assert.py) to re-verify a saved bundle.
 
 Linux navigation scenarios require an X11 session and `xdotool`. Use the same probe environment variables to check Wayland manually, where compositor policy restricts synthetic input. The runner sets `LOCALPASTE_LINUX_DESKTOP_ENTRY=off` to keep desktop integration out of probe runs. It defaults to `LIBGL_ALWAYS_SOFTWARE=1` and `WGPU_BACKEND=gl` to avoid host GPU/EGL startup noise. Set either variable beforehand to override.
 
@@ -75,7 +79,9 @@ tools/nav_probe_run_macos.sh --build --assert --only cmd_up_from_middle --summar
 tools/nav_probe_run_macos.sh --build --assert --summary
 ```
 
-macOS `paste_*` scenarios use persisted fixtures and the `LocalPasteReview` test bundle, with a fresh temporary `DB_PATH` and the loopback endpoint published by the GUI. The helper types and pastes through native events, reads bodies and metadata through the embedded API, and checks them again after restarting the GUI. App switch scenarios use `Cmd+Tab` and copy synthetic text from a new Safari window. Safari must already be running. Only that window is closed. Every clipboard item and representation is privately backed up and restored byte for byte, unless outside clipboard activity has superseded the test copy.
+macOS `paste_*` scenarios use persisted fixtures and the `LocalPasteReview` test bundle, with a fresh temporary `DB_PATH` and the loopback endpoint published by the GUI. The helper types and pastes through native events, reads bodies and metadata through the embedded API, and checks them again after restarting the GUI.
+
+App switch scenarios use `Cmd+Tab` and copy synthetic text from a new Safari window. Safari must already be running. Only that window is closed. Every clipboard item and representation is privately backed up and restored byte for byte, unless outside clipboard activity has superseded the test copy.
 
 Use `--key-delay-ms 80` for a held chord or `--key-delay-ms 0` for rapid release. In paste scenarios only the paste chord uses that delay. Setup chords use an 80 ms hold. With `--capture`, the runner writes `<log stem>.capture.json` beside the log with the scenario and isolated endpoint, then waits for `<log stem>.continue`. Completed paste records contain the synthetic API readback and restart comparison. An unmet native precondition fails the assertion. The no-open scenario uses the one-shot selection setup flag to bypass normal startup selection.
 
@@ -126,7 +132,9 @@ Title, language, Apply, and up to three tag chips share the toolbar with Copy, F
 
 Title changes commit on `Enter` or blur. `Escape` in the title, Properties Name, or Tags restores the value from when the field gained focus. Edits elsewhere stay dirty. Metadata saves include [the language](../language-detection.md#normalization-contract) only when it was edited, preserving a language detected while editing titles or tags.
 
-The toolbar and Properties language menus support type-ahead. Typing a case-insensitive label prefix selects and reveals it. Whitespace is ignored, and symbols work in prefixes such as `c#` or `c+`. Repeating a character cycles through matching choices. For example, `p` cycles Perl, Plain text, and PowerShell. `a` selects Auto. An unmatched prefix keeps the choice. The buffer resets after one second of inactivity and when the menu closes. `Enter`, an outside click, or another input taking focus keeps the choice. `Escape` restores the opening choice, using the saved language if no draft change existed when the menu opened. A canceled type-ahead change does not save.
+In the toolbar and Properties language menus, type a label prefix to reveal and select a match. Matching ignores case and whitespace and accepts symbols such as `c#` or `c+`. Repeat a character to cycle through matches. For example, `p` cycles through Perl, Plain text and PowerShell, and `a` selects Auto.
+
+An unmatched prefix leaves the choice alone. The prefix clears after a second of inactivity or when the menu closes. Press `Enter`, click outside or move focus to accept the choice. Press `Escape` to restore the choice at opening without saving the change.
 
 With no paste selected, the editor says **Select a paste from the sidebar** and shows [shortcut hints](#discovery-overlays-and-help).
 
@@ -134,7 +142,9 @@ Typing, paste, and navigation reveal the caret. Document jumps and Find center i
 
 Dragging from the editor extends the selection beyond the viewport or window and autoscrolls until a document edge. Pressing below the last line anchors at EOF. Overlay clicks and the floating scrollbar preserve the selection. The scrollbar hit strip includes its expanded hover width and outer margin.
 
-In a paste whose current language is Markdown (including the `md` alias), pasting a single HTTP(S) URL over a non-empty selection inserts `[selection](URL)` as one undoable edit. Escaping, inline code, and line-break handling live in `format_markdown_link`. Whitespace and line breaks at either end of the selection stay outside the brackets, so a triple-clicked line keeps its trailing newline. Other languages, empty or whitespace-only selections, selections that are themselves URLs, and non-URL clipboard text paste normally, so selecting the destination of an existing link and pasting a URL swaps it rather than nesting a new link.
+In Markdown (including `md`), pasting one HTTP(S) URL over selected text inserts `[selection](URL)` as one undoable edit. [`format_markdown_link`](../../crates/localpaste_gui/src/app/util.rs) handles escaping and inline code. Surrounding whitespace and line breaks stay outside the brackets, including the trailing newline of a triple-clicked line.
+
+An empty selection, only whitespace or an existing URL gets a normal paste. This lets you replace the destination of a link. Other languages and non-URL clipboard text also paste normally.
 
 ### Search and paste picker
 
@@ -166,7 +176,7 @@ The palette offers Duplicate once the selected paste body has loaded. It copies 
 
 The palette, picker, and help are mutually exclusive. Their query owns the keyboard. `Escape` or the toggle shortcut returns focus to the originating input if it still exists. Input batched around transitions keeps arrival order. `Enter` applies the preceding query before routing later input, and commands that open another workflow keep that workflow's focus.
 
-Closing the window waits for retained input or an active restore before [saving on exit](../architecture.md#gui-save-pipeline). If the wait exceeds two seconds or a backup is in progress, the window stays open. Close it again after the operation finishes. A Cut must reach the clipboard before the app saves its deletion. If the input still waits after the shutdown timeout, the app cancels closing and retains the input. When exit bypasses this drain, the app leaves an unreplayed batch with a Cut unapplied.
+Closing the window waits for retained input or an active restore before [saving on exit](../architecture.md#gui-save-pipeline). If the wait exceeds two seconds or a backup is in progress, the window stays open. Close it again after the operation finishes. A Cut must reach the clipboard before the app saves its deletion. If the app exits before replaying the input, it leaves the batch containing Cut unapplied.
 
 Discovery blocks background New, Paste into Editor, Save, Delete, sidebar focus, and Properties shortcuts. It also cancels delayed **Paste as new paste** replies. Commands chosen in the palette remain available. See [Diff and History restrictions](#diff-and-history-workflows).
 
@@ -178,7 +188,9 @@ The [backup commands](../deployment.md#backups) work with or without a selected 
 
 ### Status and notifications
 
-Routine confirmations and progress appear in the status bar. Warnings, failures, and refused actions also raise a toast and use the status bar's attention color. Deletion offers [Undo](../storage.md#delete-undo-staging) when staging succeeds. Otherwise it reports `Paste deleted. Undo unavailable.` Toasts stack above the status bar, newest nearest it. They stay above Diff and History even when one is raised, and below popups, menus, and tooltips. In [`state_feedback.rs`](../../crates/localpaste_gui/src/app/state_feedback.rs), `set_status` updates only the status bar. `notify` also adds a toast and accepts an optional action.
+Routine confirmations and progress appear in the status bar. Warnings, failures, and refused actions also raise a toast and use the status bar's attention color. Deletion offers [Undo](../storage.md#delete-undo-staging) when staging succeeds. Otherwise it reports `Paste deleted. Undo unavailable.`
+
+Toasts stack above the status bar, newest nearest it. They stay above Diff and History even when one is raised, and below popups, menus, and tooltips. In [`state_feedback.rs`](../../crates/localpaste_gui/src/app/state_feedback.rs), `set_status` updates only the status bar. `notify` also adds a toast and accepts an optional action.
 
 ### Startup and styling
 
@@ -190,7 +202,13 @@ Floating windows use [`ModalWindowExt::show_modal`](../../crates/localpaste_gui/
 
 Startup reopens the paste that was open when the app last closed, along with the smart and language filters. If that paste no longer exists, for example after `lpaste delete` while the app was closed, the selection clears without a deletion message. A paste deleted while open still reports it.
 
-GUI state belongs to the database it was saved with: the open paste and filters above, plus eframe's window size and position and egui memory such as zoom, floating-window positions, and scroll offsets. The default store keeps it in eframe's per-user file (macOS `~/Library/Application Support/LocalPaste.rs/app.ron`, Linux `~/.local/share/io.github.pszemraj.localpaste/app.ron` or under `XDG_DATA_HOME`, Windows `%APPDATA%\LocalPaste.rs\data\app.ron`). Any other `DB_PATH` keeps it in `DB_PATH/gui-state.ron`, so a second store, a dev build, or a probe run never reads or overwrites the default store's GUI state. A `DB_PATH` that resolves to the default store, including a symlink to the [active platform default](../storage.md#choosing-a-database), counts as the default ([`is_default_db_path`](../../crates/localpaste_core/src/config/default_store.rs)).
+The open paste, filters, window geometry, zoom and scroll offsets belong to the selected database. A custom store uses `DB_PATH/gui-state.ron`. A [path or symlink](../../crates/localpaste_core/src/config/default_store.rs) that resolves to the [platform default](../storage.md#choosing-a-database) uses eframe's per-user file.
+
+| Platform | GUI state for the default store |
+| --- | --- |
+| Linux | `$XDG_DATA_HOME/io.github.pszemraj.localpaste/app.ron` or `~/.local/share/io.github.pszemraj.localpaste/app.ron` |
+| macOS | `~/Library/Application Support/LocalPaste.rs/app.ron` |
+| Windows | `%APPDATA%\LocalPaste.rs\data\app.ron` |
 
 ## Diff and history workflows
 
@@ -238,10 +256,10 @@ Run these checks after changes to detection, highlighting, or filters.
    The short example stays below the [detection minimum](../language-detection.md#detection-flow) even when split into three lines. A long single line also stays `auto`. Replace the short example with the complete Rust snippet and expect `rust`.
 
 3. Open Properties, set the language to **Plain text**, save, and confirm that the chip reads `plain`.
-4. With that same paste still manual plain, edit content into the Rust example above and verify language remains `plain`.
-5. Switch language back to `Auto`, save, and verify the language chip shows unresolved auto state.
-6. Make a content edit and verify auto-detection resolves and locks to `rust`.
-7. Validate alias interoperability in UI filtering:
+4. Replace the body with the Rust example and check that the chip stays `plain`.
+5. Select **Auto**, save, and check that the chip reads `auto`.
+6. Edit the body and check that detection locks the language to `rust`.
+7. Check language aliases in the sidebar.
    - Set active language filter to `cs`. Verify both `csharp` and `cs` pastes remain visible.
    - Set active language filter to `shell`. Verify `bash`/`sh` labeled content matches.
 8. Check the [resolver's expected language mappings](../language-detection.md#gui-highlight-resolution), including unsupported labels that render as plain text. In Markdown, exercise the [list, quote, and fence cases](highlighting.md#markdown-grammar) below.

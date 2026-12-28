@@ -29,7 +29,9 @@ If the build fails after publication, the release stays public without the new a
 
 Each job builds `localpaste-gui` in release mode. The prepare helper stages it as `localpaste` (`localpaste.exe` on Windows) beside the license and fills the release version into the platform's packager config. After `cargo-packager` builds the installer, the collect helper creates the archive and assigns the [release asset names](../release-gui.md).
 
-Before upload, the Windows job uses administrative extraction to check that the MSI places `localpaste.exe` beside the required runtime DLLs. The Linux job checks the AppImage runtime version, the extracted executable and the desktop entry. The macOS job verifies the DMG image and checks signing when enabled. Look in `dist/stage/<asset-suffix>` for the inputs, `dist/packager/<asset-suffix>` for packager output, and `dist/release/<asset-suffix>` for collected assets. The workflow summary lists the source commit, resolved version, and packager outputs to help match a failure to the relevant files.
+Before upload, the Windows job uses administrative extraction to check that the MSI places `localpaste.exe` beside the required runtime DLLs. The Linux job checks the AppImage runtime version, the extracted executable and the desktop entry. The macOS job verifies the DMG image and checks signing when enabled.
+
+Look in `dist/stage/<asset-suffix>` for the inputs, `dist/packager/<asset-suffix>` for packager output, and `dist/release/<asset-suffix>` for collected assets. The workflow summary lists the source commit, resolved version, and packager outputs to help match a failure to the relevant files.
 
 Use the [Windows installer taskbar check](gui-notes.md#windows-installer-taskbar-check) for Start menu launching, pinning, and upgrades.
 

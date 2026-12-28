@@ -34,7 +34,7 @@ A syntect context with external backreferences, such as an open Markdown list or
 
 The parser cache budget is the larger of `HIGHLIGHT_STATE_BUDGET_FLOOR` and the text length times `HIGHLIGHT_STATE_BYTES_PER_TEXT_BYTE`. The worker measures each distinct state before copying it. On overflow it clears the cache and finishes with the live parser, returning a full render. That pass cannot seed later patches. The next pass tries caching again.
 
-Cached lines are reused in one of two ways. The single-edit fast path applies when the request's base matches the cache, the line count is unchanged, the revision is exactly one past the cached revision, and an edit hint is present. Lines before the hint are taken from the cache without inspection, and highlighting restarts at the edit line. Once past the lines the edit can touch, the first line whose hash and starting parser state both match the cache lets the worker take the remaining tail from the cache. A matching line inside the edit span proves nothing about the lines after it: indenting a block, for example, can leave a blank line in the middle unchanged.
+The single-edit fast path requires a matching cache base, an unchanged line count, one revision since the cached render and an edit hint. The worker reuses earlier lines and resumes highlighting at the edit. It can reuse the remaining lines once both the hash and starting parser state match past the edit span. A blank line inside a block can stay unchanged even when the rest of the block is indented.
 
 Every other request takes the general path. Cached lines are aligned to the new text by matching the common prefix and suffix of line hashes, and each reused line keeps its original index. A line is reused only when its hash matches and the parser state entering it equals the state its original predecessor left. Without that check, deleting a line could splice on a suffix carrying the state of the deleted line, such as the state inside a removed Markdown code fence.
 
@@ -58,7 +58,9 @@ Startup gives the worker an `egui::Context` clone. After a successful reply send
 
 ## Markdown grammar
 
-The Markdown grammar loads its static rules from [`LocalPaste-Markdown.sublime-syntax`](../../crates/localpaste_gui/assets/LocalPaste-Markdown.sublime-syntax), and `settings()` in `highlight/markdown.rs` appends the list contexts when the grammar loads. They are generated because a backreference can repeat an item's exact whitespace but cannot turn a variable-width ordered marker into a column count or measure tab stops, so one set of contexts is produced for each content column an item can have. As in CommonMark, a tab advances to the next multiple of four columns, so a continuation line indented with spaces, tabs, or both stays in the item once it reaches that column. The default tab nesting of Obsidian and Logseq therefore stays list content rather than becoming indented code. Items nested by whole tab stops keep that leading whitespace through a backreference, and their continuation lines repeat it exactly.
+[Static Markdown rules](../../crates/localpaste_gui/assets/LocalPaste-Markdown.sublime-syntax) handle the base grammar. [`settings()`](../../crates/localpaste_gui/src/app/highlight/markdown.rs) generates list contexts for each possible content column. A backreference can repeat exact whitespace but cannot calculate the width of an ordered marker or expand tabs.
+
+A tab advances to the next multiple of four columns. Continuation lines stay in the item once their spaces and tabs reach its content column. This keeps tab-nested lists from Obsidian and Logseq out of indented code blocks. For items nested by whole tab stops, a backreference requires continuation lines to repeat the leading whitespace exactly.
 
 A fence closes on the same delimiter character repeated at least as many times as in the opener. The body uses one code color without embedded-language highlighting.
 
