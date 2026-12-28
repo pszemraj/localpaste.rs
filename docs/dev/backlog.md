@@ -8,7 +8,6 @@
 - [ ] Split `LocalPasteApp` into domain state groups (`EditorState`, `HighlightState`, `SearchState`, `UiState`) to reduce coupling and simplify test harness construction.
 - [ ] Extract the virtual input-routing/control-flow block from `LocalPasteApp::ui` into a dedicated per-frame input pipeline API.
 - [ ] Split the remaining files above the 900-line warning threshold by responsibility: `localpaste_gui/src/app/highlight/mod.rs`, `localpaste_gui/src/app/tests/highlight_behaviors.rs`, and `localpaste_tools/src/main.rs`. They remain below the 1000-line cap; defer this unrelated refactor until work in those modules can validate each extraction.
-- [ ] Preserve New's editor-focus intent through save-before-selection transitions, and define how typing or paste during that loading gap should behave. The existing path returns before setting the New focus request when a save is outstanding; reproduce native event delivery before changing input buffering.
 - [ ] Add local perf microbench coverage (list-from-metadata and highlight/layout paths) to catch regressions earlier than manual perf runs.
 - [~] Reduce highlight request payload churn and revisit debounce tuning using fresh perf traces.
 - [~] Reduce the fallback `base.lines.clone()` in `queue_highlight_patch` for very large files while preserving the displayed render until its replacement is ready.

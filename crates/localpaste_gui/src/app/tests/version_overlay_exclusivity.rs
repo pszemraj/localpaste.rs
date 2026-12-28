@@ -138,13 +138,15 @@ fn refused_version_overlay_selection_preserves_picker_pin_and_queued_state() {
         harness.app.version_ui.history_modal_open = history;
         harness.app.version_ui.diff_modal_open = !history;
         harness.app.pending_selection_id = Some("queued".into());
-        harness.app.pending_picker_open = Some(PendingPickerOpen {
-            id: "queued".into(),
-            query: "needle".into(),
-            scope: SearchScope::Body,
-            case_sensitive: true,
+        harness.app.pending_editor_open = Some(PendingEditorOpen {
+            target: EditorOpenTarget::Picker {
+                id: "queued".into(),
+                query: "needle".into(),
+                scope: SearchScope::Body,
+                case_sensitive: true,
+            },
             input_events: vec![egui::Event::Text("retained input".into())],
-            input_ready: false,
+            ready_epoch: None,
         });
         harness.app.pending_delete_id = Some("alpha".into());
 
@@ -154,16 +156,21 @@ fn refused_version_overlay_selection_preserves_picker_pin_and_queued_state() {
             assert_eq!(harness.app.picker_selection_pin.as_deref(), Some("alpha"));
             assert_eq!(harness.app.pending_selection_id.as_deref(), Some("queued"));
             assert_eq!(harness.app.pending_delete_id.as_deref(), Some("alpha"));
-            let opening = harness.app.pending_picker_open.as_ref().unwrap();
-            assert_eq!(opening.id, "queued");
-            assert_eq!(opening.query, "needle");
-            assert_eq!(opening.scope, SearchScope::Body);
-            assert!(opening.case_sensitive);
+            let opening = harness.app.pending_editor_open.as_ref().unwrap();
+            assert_eq!(
+                opening.target,
+                EditorOpenTarget::Picker {
+                    id: "queued".into(),
+                    query: "needle".into(),
+                    scope: SearchScope::Body,
+                    case_sensitive: true
+                }
+            );
             assert_eq!(
                 opening.input_events,
                 vec![egui::Event::Text("retained input".into())]
             );
-            assert!(!opening.input_ready);
+            assert!(opening.ready_epoch.is_none());
             assert!(harness.cmd_rx.try_recv().is_err());
         }
 
@@ -257,9 +264,10 @@ fn paste_created_during_version_overlay_defers_selection_until_overlay_closes() 
 
     let mut created = Paste::new("new-content".to_string(), "new-note".to_string());
     created.id = "new-id".to_string();
-    harness
-        .app
-        .apply_event(CoreEvent::PasteCreated { paste: created });
+    harness.app.apply_event(CoreEvent::PasteCreated {
+        request_id: None,
+        paste: created,
+    });
 
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     assert!(harness.app.version_ui.history_modal_open);

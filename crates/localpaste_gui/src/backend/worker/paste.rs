@@ -123,10 +123,15 @@ fn handle_get_paste_for_route(state: &mut WorkerState, id: String, route: PasteL
 ///
 /// # Arguments
 /// - `state`: Worker state containing db and event channel handles.
+/// - `request_id`: Editor creation request to acknowledge.
 /// - `content`: Paste body content.
-pub(super) fn handle_create_paste(state: &mut WorkerState, content: String) {
+pub(super) fn handle_create_paste(state: &mut WorkerState, request_id: u64, content: String) {
     if let Some(message) = paste_content_size_error(content.len(), state.max_paste_size) {
-        send_error(&state.evt_tx, CoreErrorSource::Other, message);
+        send_error(
+            &state.evt_tx,
+            CoreErrorSource::CreatePaste(request_id),
+            message,
+        );
         return;
     }
     let inferred = auto_detect_language(&content);
@@ -136,13 +141,16 @@ pub(super) fn handle_create_paste(state: &mut WorkerState, content: String) {
     match state.db.pastes.create(&paste) {
         Ok(()) => {
             state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteCreated { paste });
+            let _ = state.evt_tx.send(CoreEvent::PasteCreated {
+                request_id: Some(request_id),
+                paste,
+            });
         }
         Err(err) => {
             error!("backend create failed: {}", err);
             send_error(
                 &state.evt_tx,
-                CoreErrorSource::Other,
+                CoreErrorSource::CreatePaste(request_id),
                 format!("Create failed: {}", err),
             );
         }
@@ -604,7 +612,10 @@ pub(super) fn handle_duplicate_paste_version(
     ) {
         Ok(Some(paste)) => {
             state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteCreated { paste });
+            let _ = state.evt_tx.send(CoreEvent::PasteCreated {
+                request_id: None,
+                paste,
+            });
         }
         Ok(None) => match state.db.pastes.get(id.as_str()) {
             Ok(Some(_)) => send_error(

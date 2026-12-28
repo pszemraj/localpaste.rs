@@ -43,7 +43,7 @@ pub enum CoreCmd {
     /// Load a comparison target for the detached diff modal.
     GetDiffTargetPaste { id: String },
     /// Create a new paste with the provided content.
-    CreatePaste { content: String },
+    CreatePaste { request_id: u64, content: String },
     /// Persist updated content for an existing paste using a rope snapshot.
     ///
     /// This keeps rope->string materialization off the UI thread.
@@ -174,7 +174,11 @@ pub enum CoreEvent {
     /// Loading a detached diff target failed due to backend/storage error.
     DiffTargetLoadFailed { id: String, message: String },
     /// Response containing a newly created paste.
-    PasteCreated { paste: Paste },
+    PasteCreated {
+        /// Creation request to complete, or None for a History duplicate.
+        request_id: Option<u64>,
+        paste: Paste,
+    },
     /// Response confirming a paste was updated.
     PasteSaved { paste: Paste },
     /// Response confirming a paste was restored to a historical version.
@@ -238,6 +242,7 @@ pub enum CoreEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreErrorSource {
     Other,
+    CreatePaste(u64),
     SaveContent,
     SaveMetadata,
 }

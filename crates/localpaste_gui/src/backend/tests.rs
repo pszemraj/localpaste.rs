@@ -29,6 +29,26 @@ fn recv_event(rx: &crossbeam_channel::Receiver<CoreEvent>) -> CoreEvent {
         .expect("expected backend event")
 }
 
+fn create_test_paste(backend: &BackendHandle, content: &str) -> Paste {
+    backend
+        .cmd_tx
+        .send(CoreCmd::CreatePaste {
+            request_id: 42,
+            content: content.into(),
+        })
+        .expect("send create");
+    match recv_event(&backend.evt_rx) {
+        CoreEvent::PasteCreated {
+            request_id: Some(42),
+            paste,
+        } => {
+            assert_eq!(paste.content, content);
+            paste
+        }
+        other => panic!("unexpected event: {:?}", other),
+    }
+}
+
 fn expect_error_contains(rx: &crossbeam_channel::Receiver<CoreEvent>, expected_fragment: &str) {
     match recv_event(rx) {
         CoreEvent::Error { message, .. } => {
@@ -349,20 +369,9 @@ fn backend_restore_refreshes_versions_with_full_history_window_limit() {
 fn backend_creates_updates_and_deletes_paste() {
     let TestDb { _dir: _guard, db } = setup_db();
     let backend = spawn_backend(db, 10 * 1024 * 1024);
-    backend
-        .cmd_tx
-        .send(CoreCmd::CreatePaste {
-            content: "fn main() {\n    println!(\"hi\");\n}".to_string(),
-        })
-        .expect("send create");
-    let created_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => {
-            assert_eq!(paste.content, "fn main() {\n    println!(\"hi\");\n}");
-            assert!(paste.language.is_none() && !paste.language_is_manual);
-            paste.id
-        }
-        other => panic!("unexpected event: {:?}", other),
-    };
+    let paste = create_test_paste(&backend, "fn main() {\n    println!(\"hi\");\n}");
+    assert!(paste.language.is_none() && !paste.language_is_manual);
+    let created_id = paste.id;
     for (content, language) in [
         (
             "fn main() { println!(\"this one-line source has more than sixty-four characters\"); }",
@@ -433,22 +442,10 @@ fn backend_create_uses_random_name_instead_of_content_first_line() {
     let backend = spawn_backend(db, 10 * 1024 * 1024);
     let content = "this line should not become title\nprint('hello')";
 
-    backend
-        .cmd_tx
-        .send(CoreCmd::CreatePaste {
-            content: content.to_string(),
-        })
-        .expect("send create");
-
-    match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => {
-            assert_eq!(paste.content, content);
-            assert_ne!(paste.name, "this line should not become title");
-            assert!(paste.name.contains('-'));
-            assert!(!paste.name.contains(' '));
-        }
-        other => panic!("unexpected event: {:?}", other),
-    }
+    let paste = create_test_paste(&backend, content);
+    assert_ne!(paste.name, "this line should not become title");
+    assert!(paste.name.contains('-'));
+    assert!(!paste.name.contains(' '));
 }
 
 #[test]
@@ -456,16 +453,7 @@ fn backend_virtual_update_persists_content() {
     let TestDb { _dir: _guard, db } = setup_db();
     let backend = spawn_backend(db, 10 * 1024 * 1024);
 
-    backend
-        .cmd_tx
-        .send(CoreCmd::CreatePaste {
-            content: "hello".to_string(),
-        })
-        .expect("send create");
-    let created_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
-        other => panic!("unexpected event: {:?}", other),
-    };
+    let created_id = create_test_paste(&backend, "hello").id;
 
     backend
         .cmd_tx
@@ -491,30 +479,19 @@ fn backend_rejects_oversize_create_and_update() {
     backend
         .cmd_tx
         .send(CoreCmd::CreatePaste {
+            request_id: 1,
             content: "123456789".to_string(),
         })
         .expect("send oversize create");
     match recv_event(&backend.evt_rx) {
         CoreEvent::Error { source, message } => {
-            assert_eq!(source, CoreErrorSource::Other);
+            assert_eq!(source, CoreErrorSource::CreatePaste(1));
             assert!(message.contains("maximum of 8 bytes"));
         }
         other => panic!("unexpected event: {:?}", other),
     }
 
-    backend
-        .cmd_tx
-        .send(CoreCmd::CreatePaste {
-            content: "ok".to_string(),
-        })
-        .expect("send valid create");
-    let created_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => {
-            assert_eq!(paste.content, "ok");
-            paste.id
-        }
-        other => panic!("unexpected event: {:?}", other),
-    };
+    let created_id = create_test_paste(&backend, "ok").id;
 
     backend
         .cmd_tx
@@ -579,16 +556,7 @@ fn backend_delete_paste_updates_folder_count() {
         other => panic!("unexpected event: {:?}", other),
     };
 
-    backend
-        .cmd_tx
-        .send(CoreCmd::CreatePaste {
-            content: "print('hello')".to_string(),
-        })
-        .expect("send create paste");
-    let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
-        other => panic!("unexpected event: {:?}", other),
-    };
+    let paste_id = create_test_paste(&backend, "print('hello')").id;
 
     backend
         .cmd_tx
@@ -768,17 +736,7 @@ fn backend_updates_paste_metadata() {
         other => panic!("unexpected event: {:?}", other),
     };
 
-    backend
-        .cmd_tx
-        .send(CoreCmd::CreatePaste {
-            content: "print('hi')".to_string(),
-        })
-        .expect("send create paste");
-
-    let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
-        other => panic!("unexpected event: {:?}", other),
-    };
+    let paste_id = create_test_paste(&backend, "print('hi')").id;
 
     backend
         .cmd_tx

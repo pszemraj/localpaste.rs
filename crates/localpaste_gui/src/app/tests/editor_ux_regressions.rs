@@ -373,7 +373,7 @@ fn native_markdown_url_paste_uses_editor_ownership_and_reveals_the_link() {
     );
     assert_eq!(harness.app.active_snapshot(), before);
     assert!(harness.cmd_rx.try_iter().any(
-        |cmd| matches!(cmd, CoreCmd::CreatePaste { content } if content == "https://new.test")
+        |cmd| matches!(cmd, CoreCmd::CreatePaste { content, .. } if content == "https://new.test")
     ));
 }
 

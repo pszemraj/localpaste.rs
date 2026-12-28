@@ -525,7 +525,7 @@ fn hidden_metadata_draft_remains_locked_until_the_latest_save_ack() {
 }
 
 #[test]
-fn refused_mutating_target_preserves_hidden_document_and_pending_picker_input() {
+fn refused_mutating_target_preserves_hidden_document_and_pending_editor_input() {
     let (mut harness, _event_tx) = make_app_with_event_tx();
     harness.app.picker_selection_pin = Some("alpha".into());
     harness.app.pastes = vec![test_summary("gamma", "Gamma", None, 4)].into();
@@ -533,13 +533,15 @@ fn refused_mutating_target_preserves_hidden_document_and_pending_picker_input() 
     harness.app.pending_selection_id = Some("queued".into());
     harness.app.pending_picker_selection_pin = Some("queued".into());
     harness.app.pending_delete_id = Some("alpha".into());
-    harness.app.pending_picker_open = Some(PendingPickerOpen {
-        id: "alpha".into(),
-        query: "needle".into(),
-        scope: SearchScope::Body,
-        case_sensitive: true,
+    harness.app.pending_editor_open = Some(PendingEditorOpen {
+        target: EditorOpenTarget::Picker {
+            id: "alpha".into(),
+            query: "needle".into(),
+            scope: SearchScope::Body,
+            case_sensitive: true,
+        },
         input_events: vec![egui::Event::Text("retained".into())],
-        input_ready: false,
+        ready_epoch: None,
     });
     let locks = harness.app.locks.clone();
     let _mutation = locks.begin_mutation("beta").unwrap();
@@ -553,16 +555,21 @@ fn refused_mutating_target_preserves_hidden_document_and_pending_picker_input() 
         Some("queued")
     );
     assert_eq!(harness.app.pending_delete_id.as_deref(), Some("alpha"));
-    let pending = harness.app.pending_picker_open.as_ref().unwrap();
-    assert_eq!(pending.id, "alpha");
-    assert_eq!(pending.query, "needle");
-    assert_eq!(pending.scope, SearchScope::Body);
-    assert!(pending.case_sensitive);
+    let pending = harness.app.pending_editor_open.as_ref().unwrap();
+    assert_eq!(
+        pending.target,
+        EditorOpenTarget::Picker {
+            id: "alpha".into(),
+            query: "needle".into(),
+            scope: SearchScope::Body,
+            case_sensitive: true
+        }
+    );
     assert_eq!(
         pending.input_events,
         vec![egui::Event::Text("retained".into())]
     );
-    assert!(!pending.input_ready);
+    assert!(pending.ready_epoch.is_none());
     // Reconcile the hidden document after unrelated previously accepted work ends.
     harness.app.pending_selection_id = None;
     harness.app.pending_picker_selection_pin = None;
@@ -632,7 +639,7 @@ fn deferred_target_lock_refusal_preserves_hidden_document_after_content_or_metad
                     );
                     assert!(harness.app.pending_selection_id.is_none());
                     assert!(harness.app.pending_picker_selection_pin.is_none());
-                    assert_eq!(harness.app.pending_picker_open.is_some(), picker);
+                    assert_eq!(harness.app.pending_editor_open.is_some(), picker);
                     assert!(!harness.app.locks.is_locked("alpha").unwrap());
                     assert!(harness.app.locks.is_locked("beta").unwrap());
                     assert!(
@@ -646,7 +653,7 @@ fn deferred_target_lock_refusal_preserves_hidden_document_after_content_or_metad
                 assert_eq!(harness.app.active_snapshot(), expected_content);
                 assert!(harness.app.locks.is_locked("alpha").unwrap());
                 assert!(harness.app.pending_selection_id.is_none());
-                assert!(harness.app.pending_picker_open.is_none());
+                assert!(harness.app.pending_editor_open.is_none());
                 assert!(harness.app.pending_picker_selection_pin.is_none());
                 assert!(harness.cmd_rx.try_recv().is_err());
             }
@@ -685,7 +692,7 @@ fn deferred_picker_target_survives_input_transfer_before_save_ack() {
             }
             harness.app.raw_input_hook(&ctx, &mut input);
             assert_eq!(
-                harness.app.pending_picker_open.is_some(),
+                harness.app.pending_editor_open.is_some(),
                 transfer.is_none()
             );
             harness.app.apply_event(if metadata {
@@ -760,7 +767,7 @@ fn native_paste_during_deferred_picker_open_retains_editor_paste_input() {
         assert_eq!(
             harness
                 .app
-                .pending_picker_open
+                .pending_editor_open
                 .as_ref()
                 .unwrap()
                 .input_events,

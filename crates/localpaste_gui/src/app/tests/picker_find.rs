@@ -207,10 +207,10 @@ fn picker_find_discards_superseded_opens() {
     harness.app.set_paste_picker_query("needle".into());
     harness.app.open_palette_selection("picked".into());
     let _ = recv_cmd(&harness.cmd_rx);
-    assert!(harness.app.pending_picker_open.is_some());
+    assert!(harness.app.pending_editor_open.is_some());
     assert!(harness.app.select_paste("other".into()));
     let _ = recv_cmd(&harness.cmd_rx);
-    assert!(harness.app.pending_picker_open.is_none());
+    assert!(harness.app.pending_editor_open.is_none());
 
     let mut stale = Paste::new("needle".into(), "Picked".into());
     stale.id = "picked".into();

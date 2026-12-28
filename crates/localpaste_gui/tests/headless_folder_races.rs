@@ -23,11 +23,12 @@ fn backend_virtual_update_and_api_delete_race_keeps_consistent_visibility() {
     backend
         .cmd_tx
         .send(CoreCmd::CreatePaste {
+            request_id: 1,
             content: "race-seed".to_string(),
         })
         .expect("create seed");
     let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
+        CoreEvent::PasteCreated { paste, .. } => paste.id,
         other => panic!("unexpected event: {:?}", other),
     };
 
@@ -338,11 +339,12 @@ fn folder_delete_marker_rejects_new_assignments_server_and_gui() {
     backend
         .cmd_tx
         .send(CoreCmd::CreatePaste {
+            request_id: 1,
             content: "gui-seed".to_string(),
         })
         .expect("create paste");
     let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
+        CoreEvent::PasteCreated { paste, .. } => paste.id,
         other => panic!("unexpected event: {:?}", other),
     };
 

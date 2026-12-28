@@ -308,8 +308,11 @@ fn dispatch_command(state: &mut WorkerState, cmd: CoreCmd) -> bool {
             paste::handle_get_diff_target_paste(state, id);
             true
         }
-        CoreCmd::CreatePaste { content } => {
-            paste::handle_create_paste(state, content);
+        CoreCmd::CreatePaste {
+            request_id,
+            content,
+        } => {
+            paste::handle_create_paste(state, request_id, content);
             true
         }
         CoreCmd::UpdatePasteVirtual { id, content } => {

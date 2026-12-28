@@ -21,7 +21,7 @@ impl LocalPasteApp {
             || !self.deferred_discovery_events.is_empty()
             || self.deferred_editor_input_awaits_load()
             || self
-                .pending_picker_open
+                .pending_editor_open
                 .as_ref()
                 .is_some_and(|opening| !opening.input_events.is_empty());
         if !pending_input {
@@ -152,8 +152,8 @@ impl LocalPasteApp {
     ///
     /// Overlays no longer own the keyboard once the app exits, so only a
     /// version restore, which replaces the buffer, holds the input back.
-    /// A queued append predates any input the picker retains for the same
-    /// paste, because the picker retains `Ctrl/Cmd+Shift+V` itself, so the
+    /// A queued append predates any input an editor open retains for the same
+    /// paste, because the opening editor retains `Ctrl/Cmd+Shift+V` itself, so the
     /// append applies first, as it does in a frame.
     fn apply_deferred_editor_input_for_shutdown(&mut self, ctx: &egui::Context) {
         if self.restore_transition_active() {
@@ -162,7 +162,7 @@ impl LocalPasteApp {
         if self.pending_editor_paste_target_loaded() {
             self.apply_pending_editor_paste(ctx);
         }
-        if let Some(events) = self.take_ready_pending_picker_input() {
+        if let Some(events) = self.take_ready_pending_editor_input() {
             let commands = commands_from_events(&events, true);
             if commands.contains(&VirtualInputCommand::Cut) {
                 // Normal window close waits for live replay. If exit is forced,
@@ -184,10 +184,9 @@ impl LocalPasteApp {
         self.pending_editor_paste
             .as_ref()
             .is_some_and(|pending| !loaded(&pending.id))
-            || self
-                .pending_picker_open
-                .as_ref()
-                .is_some_and(|opening| !opening.input_events.is_empty() && !loaded(&opening.id))
+            || self.pending_editor_open.as_ref().is_some_and(|opening| {
+                !opening.input_events.is_empty() && !opening.id().is_some_and(loaded)
+            })
     }
 
     fn force_enqueue_dirty_shutdown_snapshots(&mut self) {

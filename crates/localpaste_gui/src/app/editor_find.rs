@@ -53,25 +53,43 @@ impl LocalPasteApp {
         self.select_editor_find_match(0);
     }
 
-    /// Consumes an accepted picker open and reveals its first literal body match.
+    /// Settle Find and the caret before replaying input for the loaded paste.
     ///
     /// # Returns
-    /// `true` when the loaded paste belongs to the picker open, including metadata-only hits.
-    pub(super) fn prime_editor_find_from_picker_open(&mut self) -> bool {
-        let Some(mut opening) = self.pending_picker_open.take() else {
+    /// Whether the open supplied its own placement instead of the sidebar default.
+    pub(super) fn finish_editor_open(&mut self) -> bool {
+        let Some(opening) = self.pending_editor_open.as_mut() else {
             return false;
         };
-        if self.selected_id.as_deref() != Some(opening.id.as_str()) {
+        if opening.id().is_none() {
+            return false;
+        }
+        if self.selected_id.as_deref() != opening.id() || opening.ready_epoch.is_some() {
+            self.pending_editor_open = None;
             return false;
         }
         self.focus_editor_next = true;
-        let query = opening.query.clone();
-        let scope = opening.scope;
-        let case_sensitive = opening.case_sensitive;
-        if !opening.input_events.is_empty() {
-            opening.input_ready = true;
-            self.pending_picker_open = Some(opening);
+        let target = opening.target.clone();
+        if opening.input_events.is_empty() {
+            self.pending_editor_open = None;
+        } else {
+            opening.ready_epoch = Some(self.active_buffer_epoch);
         }
+        let EditorOpenTarget::Picker {
+            query,
+            scope,
+            case_sensitive,
+            ..
+        } = target
+        else {
+            self.prime_editor_find_from_sidebar_query();
+            self.ensure_editor_find_matches_current();
+            self.editor_find.focus_requested = false;
+            let len = self.virtual_editor_buffer.len_chars();
+            self.virtual_editor_state.set_cursor(len, len);
+            self.virtual_cursor_reveal = Some(CursorReveal::Minimal);
+            return true;
+        };
         if !matches!(scope, SearchScope::All | SearchScope::Body) || query.is_empty() {
             return true;
         }

@@ -492,7 +492,7 @@ fn native_close_drains_loading_editor_input_before_saving() {
                 assert_eq!(
                     harness
                         .app
-                        .pending_picker_open
+                        .pending_editor_open
                         .as_ref()
                         .expect("retained input")
                         .input_events
@@ -557,4 +557,33 @@ fn native_close_drains_loading_editor_input_before_saving() {
             if cut { "" } else { "existing\ntail" }
         );
     }
+}
+
+#[test]
+fn exit_before_creation_ack_persists_the_retained_paste_once() {
+    let mut harness = make_app();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("db").to_string_lossy().into_owned();
+    let db = Database::new(&path).unwrap();
+    let app = &mut harness.app;
+    app.clear_selection();
+    app.backend = crate::backend::spawn_backend_with_locks_and_owner(
+        db,
+        10 * 1024 * 1024,
+        app.locks.clone(),
+        app.lock_owner_id.clone(),
+    );
+    app.create_new_paste_with_content("first".into());
+    let mut input = egui::RawInput {
+        events: vec![egui::Event::Paste("second".into())],
+        ..Default::default()
+    };
+    app.stage_discovery_input(&egui::Context::default(), &mut input);
+    assert!(input.events.is_empty());
+    eframe::App::on_exit(app);
+    drop(harness);
+    let reopened = Database::new(&path).unwrap();
+    let saved = reopened.pastes.list(5, None).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].content, "firstsecond");
 }

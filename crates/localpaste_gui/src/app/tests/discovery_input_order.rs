@@ -775,7 +775,7 @@ fn picker_enter_suffix_waits_for_delayed_selection_load() {
 }
 
 #[test]
-fn pending_picker_input_is_discarded_on_failure_reselection_or_workflow_cancel() {
+fn pending_editor_input_is_discarded_on_failure_reselection_or_workflow_cancel() {
     for outcome in [
         "failed",
         "missing",
@@ -799,7 +799,7 @@ fn pending_picker_input_is_discarded_on_failure_reselection_or_workflow_cancel()
         );
         assert!(!harness
             .app
-            .pending_picker_open
+            .pending_editor_open
             .as_ref()
             .unwrap()
             .input_events
@@ -828,7 +828,7 @@ fn pending_picker_input_is_discarded_on_failure_reselection_or_workflow_cancel()
             ),
             _ => frame(&mut harness.app, &ctx, vec![discovery_chord(false)]),
         }
-        assert!(harness.app.pending_picker_open.is_none(), "{outcome}");
+        assert!(harness.app.pending_editor_open.is_none(), "{outcome}");
         if outcome == "save failed" {
             let mut saved = Paste::new("content".into(), "Alpha".into());
             saved.id = "alpha".into();

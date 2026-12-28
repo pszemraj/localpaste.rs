@@ -524,23 +524,25 @@ impl LocalPasteApp {
             self.set_picker_delete_transition_blocked_status();
             return;
         }
-        let opening = PendingPickerOpen {
-            id: id.clone(),
-            query: self.paste_picker_query.trim().to_owned(),
-            scope: self.paste_picker_scope,
-            case_sensitive: env_flag_enabled("LOCALPASTE_SEARCH_CASE_SENSITIVE"),
+        let opening = PendingEditorOpen {
+            target: EditorOpenTarget::Picker {
+                id: id.clone(),
+                query: self.paste_picker_query.trim().to_owned(),
+                scope: self.paste_picker_scope,
+                case_sensitive: env_flag_enabled("LOCALPASTE_SEARCH_CASE_SENSITIVE"),
+            },
             input_events: Vec::new(),
-            input_ready: false,
+            ready_epoch: None,
         };
         if self.select_paste(id.clone()) {
-            self.pending_picker_open = Some(opening);
+            self.pending_editor_open = Some(opening);
             self.pending_picker_selection_pin = self
                 .pending_selection_id
                 .as_ref()
                 .filter(|pending| *pending == &id)
                 .cloned();
             if self.selected_id.as_deref() == Some(id.as_str()) && self.selected_paste.is_some() {
-                self.prime_editor_find_from_picker_open();
+                self.finish_editor_open();
             }
             // Keep the loaded document pinned while prerequisite saves defer
             // target acquisition; successful selection transfers the pin.

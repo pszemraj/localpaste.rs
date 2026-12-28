@@ -9,8 +9,8 @@ mod selection_load;
 
 use super::util::parse_tags_csv;
 use super::{
-    CursorReveal, ExportCompletion, LocalPasteApp, MetadataDraftSnapshot, SaveStatus,
-    SidebarCollection, BACKEND_EVENT_POLL_INTERVAL, BACKEND_EVENT_POLL_WINDOW,
+    EditorOpenTarget, ExportCompletion, LocalPasteApp, MetadataDraftSnapshot, PendingEditorOpen,
+    SaveStatus, SidebarCollection, BACKEND_EVENT_POLL_INTERVAL, BACKEND_EVENT_POLL_WINDOW,
     PALETTE_SEARCH_LIMIT, SEARCH_DEBOUNCE,
 };
 use crate::backend::{CoreCmd, CoreErrorSource, CoreEvent, PasteSummary};
@@ -201,7 +201,7 @@ impl LocalPasteApp {
             self.deferred_close_started_at = None;
             self.notify("Restore failed: backend unavailable.");
         }
-        self.pending_picker_open = None;
+        self.pending_editor_open = None;
         self.pending_picker_selection_pin = None;
         let picker_delete_pending = self.picker_delete_transition_active();
         self.clear_picker_delete_transition();
@@ -296,55 +296,8 @@ impl LocalPasteApp {
             CoreEvent::DiffPreviewComputed { request_id, diff } => {
                 self.apply_diff_preview_response(request_id, diff);
             }
-            CoreEvent::PasteCreated { paste } => {
-                let paste_id = paste.id.clone();
-                let search_active = !self.search_query.trim().is_empty();
-                // `all_pastes` is authoritative; `pastes` must stay a derived projection.
-                self.upsert_cached_paste_summary(&paste);
-                if search_active {
-                    self.search_last_sent.clear();
-                    self.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-                } else {
-                    self.recompute_visible_pastes();
-                }
-                // A created paste always opens. One the sidebar does not list is pinned,
-                // so refreshes and search replies keep it until the query or filters change.
-                let paste_listed =
-                    !search_active && self.pastes.iter().any(|item| item.id == paste_id);
-                let has_unsaved_edits =
-                    self.save_status == SaveStatus::Dirty || self.metadata_dirty;
-                let save_in_progress = self.save_in_flight
-                    || self.metadata_save_in_flight
-                    || self.save_status == SaveStatus::Saving;
-                if self.selection_transition_block_reason().is_some() {
-                    self.queue_pending_selection(paste_id.clone());
-                    if !paste_listed {
-                        self.pin_queued_selection(paste_id);
-                    }
-                    self.notify("Created new paste; it opens once you close History or Diff.");
-                    return;
-                }
-                if has_unsaved_edits || save_in_progress {
-                    // Keep current editor/save state untouched when switching is deferred.
-                    if self.select_paste(paste_id.clone()) && !paste_listed {
-                        self.pin_queued_selection(paste_id);
-                    }
-                    return;
-                }
-                self.select_loaded_paste(paste);
-                let len = self.virtual_editor_buffer.len_chars();
-                self.virtual_editor_state.set_cursor(len, len);
-                self.virtual_cursor_reveal = Some(CursorReveal::Minimal);
-                self.pending_selection_id = None;
-                self.picker_selection_pin = (!paste_listed).then_some(paste_id);
-                self.focus_editor_next = true;
-                self.set_status(if paste_listed {
-                    "Created new paste."
-                } else if search_active {
-                    "Created new paste; refreshing search results."
-                } else {
-                    "Created new paste; current filters hide it in the sidebar."
-                });
+            CoreEvent::PasteCreated { paste, request_id } => {
+                self.apply_created_paste(paste, request_id);
             }
             CoreEvent::PasteSaved { paste } => {
                 let paste_id = paste.id.clone();
@@ -599,6 +552,15 @@ impl LocalPasteApp {
                 // Generic backend errors (search/list/folder ops) should not cancel
                 // unrelated metadata/content saves that are still awaiting an ack.
                 match source {
+                    CoreErrorSource::CreatePaste(request_id) => {
+                        if self.pending_editor_open.as_ref().is_some_and(|opening| {
+                            opening.target == EditorOpenTarget::Creating(request_id)
+                        }) {
+                            self.pending_editor_open = None;
+                            self.deferred_close_started_at = None;
+                        }
+                        self.notify(message);
+                    }
                     CoreErrorSource::SaveMetadata if self.metadata_save_in_flight => {
                         if let Some(id) = self.pending_delete_id.clone() {
                             self.clear_picker_delete_transition_for_deleted(id.as_str());
@@ -656,10 +618,22 @@ impl LocalPasteApp {
             self.set_mutation_shortcut_blocked_status();
             return;
         }
-        let _sent = self.send_backend_cmd_or_status(
-            CoreCmd::CreatePaste { content },
+        self.create_request_id = self.create_request_id.wrapping_add(1);
+        let request_id = self.create_request_id;
+        if self.send_backend_cmd_or_status(
+            CoreCmd::CreatePaste {
+                request_id,
+                content,
+            },
             "Create failed: backend unavailable.",
-        );
+        ) {
+            self.clear_pending_selection_request();
+            self.pending_editor_open = Some(PendingEditorOpen {
+                target: EditorOpenTarget::Creating(request_id),
+                input_events: Vec::new(),
+                ready_epoch: None,
+            });
+        }
     }
 
     /// Marks current editor content dirty and arms autosave timing.

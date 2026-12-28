@@ -303,7 +303,7 @@ fn runtime_shortcuts_drive_full_update_state_and_commands() {
         shortcut_raw_input(egui::Key::N, primary_command_modifiers()),
     );
     match recv_cmd(&new_paste.cmd_rx) {
-        CoreCmd::CreatePaste { content } => assert!(content.is_empty()),
+        CoreCmd::CreatePaste { content, .. } => assert!(content.is_empty()),
         other => panic!("expected new-paste command, got {:?}", other),
     }
 

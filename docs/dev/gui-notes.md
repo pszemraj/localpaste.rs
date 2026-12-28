@@ -23,7 +23,7 @@ Detection, normalization, and highlighting are in [language-detection.md](../lan
 
 Shortcut contract:
 
-- `Ctrl/Cmd+N`: create/select new paste.
+- `Ctrl/Cmd+N` opens a new paste. New, Paste as New, and unfocused paste keep subsequent edits in order through creation, saving the old draft, and loading the new body. Find refreshes before the caret moves to the end. Canceling or replacing the selection discards its queued input.
 - `Ctrl/Cmd+S`: save content + metadata.
 - `Ctrl+Delete` (Windows/Linux) or `Cmd+Backspace` / `Cmd+Delete` (macOS): delete selected paste when no text input (editor, title, search, picker or palette query, or any other field) owns focus and no popup (a combo list such as the language selector, or a menu such as `More`) is open; in a field the chord keeps its text-editing meaning (`Cmd+Backspace` deletes to line start), and under a popup it does nothing. `Delete` means forward Delete. `Ctrl+Backspace` is word deletion on Windows/Linux and never deletes the paste.
 - `Ctrl/Cmd+F`: focus sidebar search.
@@ -284,6 +284,8 @@ Run this end-to-end pass when a change touches GUI interaction or state logic.
    - Paste a 20-30 line block near the bottom of the visible editor; expected: the inserted tail/caret scrolls into view.
    - Set the language to Markdown, select a phrase, and paste `https://example.com/docs`: expected `[phrase](https://example.com/docs)`, with the caret after the link. Undo restores the phrase and its selection; Redo restores the link. Save and restart to confirm persistence. Repeat with a non-URL or a plain-text paste and confirm ordinary replacement; a URL pasted without selection remains literal. Select the URL inside `[phrase](https://example.com/docs)` and paste another URL: expected the destination is replaced, not wrapped in a second link.
    - Type in the middle of a paste, switch to another app with `Alt+Tab`/`Cmd+Tab`, copy text there, switch back, and press `Ctrl/Cmd+V`: expected a new paste containing that text, with the previous paste unchanged.
+   - With an unsaved edit, switch away, copy `abc`, switch back, and press `Ctrl/Cmd+V` twice rapidly. Expect one new paste containing `abcabc` with the caret at the end. Undo once to get `abc`, redo, save, and restart. Check both pastes and their metadata.
+   - Leave a sidebar filter active and Find open on `foo`. Create a paste from `foo bar` and immediately paste `!`. Expect `foo bar!` even when the sidebar hides the new paste.
    - Repeat, but press `Ctrl/Cmd+Shift+V` after switching back: expected the text appended on a new last line of the paste you were editing, with the editor focused and the caret after it. Repeat from sidebar search and from the title field; the text lands at the end of the paste, not in the focused field. Then click inside the editor and press `Ctrl/Cmd+Shift+V` again: expected the text at the caret.
    - Click a different paste in the sidebar and immediately press `Ctrl/Cmd+Shift+V`: expected the text on a new last line of that paste, never at its first line.
    - With no paste open, press `Ctrl/Cmd+Shift+V`: the top sidebar paste opens with the text appended on a new last line. Confirm the command palette's `Paste as new paste` action still creates a paste.

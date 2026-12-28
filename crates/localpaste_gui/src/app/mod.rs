@@ -128,7 +128,8 @@ pub(crate) struct LocalPasteApp {
     sidebar_rows_filter: Option<SidebarRowsFilter>,
     /// Rows filter the sidebar last revealed for; a different `sidebar_rows_filter` reveals once.
     sidebar_revealed_filter: Option<SidebarRowsFilter>,
-    pending_picker_open: Option<PendingPickerOpen>,
+    create_request_id: u64,
+    pending_editor_open: Option<PendingEditorOpen>,
     /// Queued selection target that takes over `picker_selection_pin` when its switch applies.
     pending_picker_selection_pin: Option<String>,
     /// Selection kept through list refreshes and search replies that leave it out, such as a
@@ -265,17 +266,34 @@ struct PendingEditorPaste {
     texts: Vec<String>,
 }
 
-/// Picker search context retained until its accepted paste selection finishes loading.
+/// A new paste has only a request id until the worker assigns its canonical id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EditorOpenTarget {
+    Creating(u64),
+    Created(String),
+    Picker {
+        id: String,
+        query: String,
+        scope: SearchScope,
+        case_sensitive: bool,
+    },
+}
+
+/// Ordered editor input follows the accepted target through any outgoing saves.
 #[derive(Debug, Clone)]
-struct PendingPickerOpen {
-    id: String,
-    query: String,
-    scope: SearchScope,
-    case_sensitive: bool,
-    /// Editor input retained until this accepted selection finishes loading.
+struct PendingEditorOpen {
+    target: EditorOpenTarget,
     input_events: Vec<egui::Event>,
-    /// Matching load has completed and the retained input may enter its editor.
-    input_ready: bool,
+    ready_epoch: Option<u64>,
+}
+
+impl PendingEditorOpen {
+    fn id(&self) -> Option<&str> {
+        match &self.target {
+            EditorOpenTarget::Creating(_) => None,
+            EditorOpenTarget::Created(id) | EditorOpenTarget::Picker { id, .. } => Some(id),
+        }
+    }
 }
 
 /// Selected-picker delete ownership retained through its replacement load.
@@ -492,7 +510,7 @@ impl eframe::App for LocalPasteApp {
         let max_size = egui::vec2(MAX_WINDOW_SIZE[0], MAX_WINDOW_SIZE[1]);
         enforce_window_bounds(ctx, _frame, &mut self.window_checked, min_size, max_size);
 
-        self.replay_pending_picker_input(ctx);
+        self.replay_pending_editor_input(ctx);
         self.maybe_apply_pending_editor_paste(ctx);
 
         self.flush_clipboard_output(ctx);

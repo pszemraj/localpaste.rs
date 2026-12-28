@@ -251,11 +251,12 @@ fn backend_delete_rejects_foreign_lock_holder_and_preserves_paste() {
     backend
         .cmd_tx
         .send(CoreCmd::CreatePaste {
+            request_id: 1,
             content: "locked body".to_string(),
         })
         .expect("create paste");
     let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
+        CoreEvent::PasteCreated { paste, .. } => paste.id,
         other => panic!("unexpected event: {:?}", other),
     };
 
@@ -311,11 +312,12 @@ fn backend_update_paths_reject_foreign_lock_holder_and_preserve_paste() {
     backend
         .cmd_tx
         .send(CoreCmd::CreatePaste {
+            request_id: 1,
             content: "locked body".to_string(),
         })
         .expect("create paste");
     let baseline = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste,
+        CoreEvent::PasteCreated { paste, .. } => paste,
         other => panic!("unexpected event: {:?}", other),
     };
     let paste_id = baseline.id.clone();
@@ -407,11 +409,12 @@ fn locked_descendant_blocks_backend_folder_delete() {
     backend
         .cmd_tx
         .send(CoreCmd::CreatePaste {
+            request_id: 1,
             content: "locked body".to_string(),
         })
         .expect("create paste");
     let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
+        CoreEvent::PasteCreated { paste, .. } => paste.id,
         other => panic!("unexpected event: {:?}", other),
     };
 
@@ -492,11 +495,12 @@ fn metadata_update_persists_and_manual_auto_language_transitions_work() {
     backend
         .cmd_tx
         .send(CoreCmd::CreatePaste {
+            request_id: 1,
             content: "print('hello')".to_string(),
         })
         .expect("create paste");
     let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
+        CoreEvent::PasteCreated { paste, .. } => paste.id,
         other => panic!("unexpected event: {:?}", other),
     };
 

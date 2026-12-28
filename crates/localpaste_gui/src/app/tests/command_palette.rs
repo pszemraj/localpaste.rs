@@ -70,7 +70,7 @@ fn command_palette_has_toolbar_actions_and_never_dispatches_paste_search() {
         vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)],
     );
     assert!(
-        matches!(recv_cmd(&harness.cmd_rx), CoreCmd::CreatePaste { content } if content == "unsaved body")
+        matches!(recv_cmd(&harness.cmd_rx), CoreCmd::CreatePaste { content, .. } if content == "unsaved body")
     );
     assert!(!harness.app.command_palette_open);
 }

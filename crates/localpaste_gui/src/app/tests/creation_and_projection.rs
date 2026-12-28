@@ -10,9 +10,10 @@ fn paste_created_clean_visible_focuses_editor_after_content_on_next_render() {
     let mut created = Paste::new(content.to_string(), "new-note".to_string());
     created.id = "new-id".to_string();
 
-    harness
-        .app
-        .apply_event(CoreEvent::PasteCreated { paste: created });
+    harness.app.apply_event(CoreEvent::PasteCreated {
+        request_id: None,
+        paste: created,
+    });
 
     assert_eq!(harness.app.selected_id.as_deref(), Some("new-id"));
     assert!(
@@ -80,9 +81,10 @@ fn status_text(app: &LocalPasteApp) -> Option<&str> {
 fn paste_created_hidden_by_active_filter_opens_and_survives_refreshes() {
     let (mut harness, created) = rust_filtered_harness();
 
-    harness
-        .app
-        .apply_event(CoreEvent::PasteCreated { paste: created });
+    harness.app.apply_event(CoreEvent::PasteCreated {
+        request_id: None,
+        paste: created,
+    });
 
     assert!(
         harness
@@ -135,9 +137,10 @@ fn paste_created_during_active_search_opens_and_survives_the_search_reply() {
     let mut created = Paste::new("new-content".to_string(), "Gamma".to_string());
     created.id = "new-id".to_string();
 
-    harness
-        .app
-        .apply_event(CoreEvent::PasteCreated { paste: created });
+    harness.app.apply_event(CoreEvent::PasteCreated {
+        request_id: None,
+        paste: created,
+    });
 
     assert!(
         harness
@@ -198,9 +201,10 @@ fn paste_created_hidden_while_dirty_opens_after_the_save_and_survives_refreshes(
     harness.app.save_status = SaveStatus::Dirty;
     harness.app.last_edit_at = Some(Instant::now());
 
-    harness
-        .app
-        .apply_event(CoreEvent::PasteCreated { paste: created });
+    harness.app.apply_event(CoreEvent::PasteCreated {
+        request_id: None,
+        paste: created,
+    });
 
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     assert_eq!(harness.app.pending_selection_id.as_deref(), Some("new-id"));
@@ -244,9 +248,10 @@ fn paste_created_hidden_during_version_overlay_opens_when_it_closes() {
     let (mut harness, created) = rust_filtered_harness();
     harness.app.version_ui.history_modal_open = true;
 
-    harness
-        .app
-        .apply_event(CoreEvent::PasteCreated { paste: created });
+    harness.app.apply_event(CoreEvent::PasteCreated {
+        request_id: None,
+        paste: created,
+    });
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     assert_eq!(harness.app.pending_selection_id.as_deref(), Some("new-id"));
 
@@ -259,4 +264,187 @@ fn paste_created_hidden_during_version_overlay_opens_when_it_closes() {
 
     refresh_list(&mut harness.app);
     assert_eq!(harness.app.selected_id.as_deref(), Some("new-id"));
+}
+
+#[test]
+fn repeated_plain_paste_follows_dirty_create_through_save_and_filtered_load() {
+    for timing in ["same frame", "creating", "saving", "loading", "loaded"] {
+        let (mut harness, _tx) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        app.all_pastes = vec![test_summary("alpha", "Alpha", Some("rust"), 7)];
+        app.pastes = app.all_pastes.clone().into();
+        app.set_active_language_filter(Some("rust".into()));
+        set_active_content(app, "edited-old");
+        app.mark_dirty();
+        app.editor_find.open = true;
+        app.editor_find.query = "foo".into();
+        let suffix = egui::Event::Paste("!".into());
+        let mut events = vec![egui::Event::Paste("foo bar".into())];
+        if timing == "same frame" {
+            events.push(suffix.clone());
+        }
+        run_discovery_frame_with_modifiers(app, &ctx, events, primary_command_modifiers());
+        let CoreCmd::CreatePaste {
+            content,
+            request_id,
+        } = recv_cmd(&harness.cmd_rx)
+        else {
+            panic!("expected a new paste");
+        };
+        assert_eq!(content, "foo bar");
+        let send_suffix = |app: &mut LocalPasteApp, stage| {
+            let events = if timing == stage {
+                vec![suffix.clone()]
+            } else {
+                vec![]
+            };
+            run_discovery_frame_with_modifiers(app, &ctx, events, primary_command_modifiers());
+        };
+        send_suffix(app, "creating");
+        assert!(harness.cmd_rx.is_empty());
+        let mut created = Paste::new(content, "New".into());
+        created.id = "new-id".into();
+        app.apply_event(CoreEvent::PasteCreated {
+            request_id: Some(request_id),
+            paste: created.clone(),
+        });
+        assert!(
+            matches!(recv_cmd(&harness.cmd_rx), CoreCmd::UpdatePasteVirtual { id, .. } if id == "alpha")
+        );
+        send_suffix(app, "saving");
+        assert_eq!(app.active_snapshot(), "edited-old");
+        let mut saved = app.selected_paste.clone().unwrap();
+        saved.content = app.active_snapshot();
+        saved.language = Some("rust".into());
+        app.apply_event(CoreEvent::PasteSaved { paste: saved });
+        let CoreCmd::GetPaste {
+            id,
+            selection_epoch,
+        } = recv_cmd(&harness.cmd_rx)
+        else {
+            panic!("expected load")
+        };
+        assert_eq!(id, created.id);
+        app.apply_event(CoreEvent::PasteLoaded {
+            paste: created.clone(),
+            selection_epoch: selection_epoch.wrapping_sub(1),
+        });
+        send_suffix(app, "loading");
+        assert!(app.selected_paste.is_none());
+        app.apply_event(CoreEvent::PasteLoaded {
+            paste: created,
+            selection_epoch,
+        });
+        send_suffix(app, "loaded");
+        assert_eq!(app.active_snapshot(), "foo bar!", "{timing}");
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID))));
+        assert_eq!(app.virtual_editor_state.cursor(), 8);
+        assert_eq!(visible_ids(app), ["alpha"]);
+        for (key, expected) in [(egui::Key::Z, "foo bar"), (egui::Key::Y, "foo bar!")] {
+            run_discovery_frame_once(app, &ctx, vec![command_key_event(key)]);
+            assert_eq!(app.active_snapshot(), expected);
+        }
+    }
+}
+
+#[test]
+fn new_and_explicit_clipboard_create_keep_the_following_edits_in_order() {
+    for explicit in [false, true] {
+        let (mut harness, _tx) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        app.focus_editor_next = true;
+        run_discovery_frame_once(app, &ctx, vec![]);
+        let first = if explicit {
+            app.request_paste_as_new(&ctx);
+            egui::Event::Paste("foo bar".into())
+        } else {
+            command_key_event(egui::Key::N)
+        };
+        let events = vec![
+            first,
+            egui::Event::Text("!".into()),
+            egui::Event::Paste("abc".into()),
+        ];
+        run_discovery_frame_once(app, &ctx, events);
+        let CoreCmd::CreatePaste {
+            request_id,
+            content,
+        } = recv_cmd(&harness.cmd_rx)
+        else {
+            panic!("expected create")
+        };
+        let initial = if explicit { "foo bar" } else { "" };
+        assert_eq!(content, initial);
+        run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("?".into())]);
+        assert_eq!(app.active_snapshot(), "content");
+        app.apply_event(CoreEvent::PasteCreated {
+            paste: Paste::new(content, "new".into()),
+            request_id: Some(request_id),
+        });
+        for _ in 0..2 {
+            run_discovery_frame_once(app, &ctx, vec![]);
+            assert_eq!(app.active_snapshot(), format!("{initial}!abc?"));
+        }
+        assert!(app.pending_editor_open.is_none());
+        assert!(harness.cmd_rx.is_empty());
+    }
+}
+
+#[test]
+fn canceled_failed_and_superseded_creates_never_redirect_input() {
+    for outcome in ["escape", "failed", "superseded"] {
+        let (mut harness, _tx) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        app.create_new_paste();
+        let CoreCmd::CreatePaste { request_id, .. } = recv_cmd(&harness.cmd_rx) else {
+            unreachable!()
+        };
+        run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("obsolete".into())]);
+        match outcome {
+            "escape" => {
+                run_discovery_frame_once(
+                    app,
+                    &ctx,
+                    vec![key_event(egui::Key::Escape, egui::Modifiers::NONE)],
+                );
+            }
+            "failed" => app.apply_event(CoreEvent::Error {
+                source: crate::backend::CoreErrorSource::CreatePaste(request_id),
+                message: "Create failed".into(),
+            }),
+            _ => {
+                app.create_new_paste();
+                run_discovery_frame_once(app, &ctx, vec![egui::Event::Paste("latest".into())]);
+            }
+        }
+        app.apply_event(CoreEvent::PasteCreated {
+            paste: Paste::new("late".into(), "stale".into()),
+            request_id: Some(request_id),
+        });
+        assert_eq!(app.selected_id.as_deref(), Some("alpha"));
+        assert_eq!(app.active_snapshot(), "content");
+        if outcome == "superseded" {
+            let CoreCmd::CreatePaste {
+                request_id: second, ..
+            } = recv_cmd(&harness.cmd_rx)
+            else {
+                unreachable!()
+            };
+            assert_ne!(second, request_id);
+            app.apply_event(CoreEvent::Error {
+                source: crate::backend::CoreErrorSource::CreatePaste(request_id),
+                message: "stale".into(),
+            });
+            app.apply_event(CoreEvent::PasteCreated {
+                paste: Paste::new(String::new(), "new".into()),
+                request_id: Some(second),
+            });
+            run_discovery_frame_once(app, &ctx, vec![]);
+            assert_eq!(app.active_snapshot(), "latest");
+        }
+        assert!(app.pending_editor_open.is_none());
+    }
 }

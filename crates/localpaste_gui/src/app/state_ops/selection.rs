@@ -4,6 +4,80 @@ use super::super::deferred_saves::rollback_deferred_save_dispatches;
 use super::*;
 
 impl LocalPasteApp {
+    /// Publish every created row, but only open the one that owns editor input.
+    ///
+    /// # Arguments
+    /// - `paste`: Canonical row returned by the worker.
+    /// - `request_id`: Editor creation request, or `None` for a History duplicate.
+    pub(super) fn apply_created_paste(&mut self, paste: Paste, request_id: Option<u64>) {
+        let paste_id = paste.id.clone();
+        let search_active = !self.search_query.trim().is_empty();
+        // `all_pastes` is authoritative; `pastes` must stay a derived projection.
+        self.upsert_cached_paste_summary(&paste);
+        if search_active {
+            self.search_last_sent.clear();
+            self.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+        } else {
+            self.recompute_visible_pastes();
+        }
+        // Older requests still created real rows, but only the current
+        // request may take focus or receive the retained input.
+        if let Some(request_id) = request_id {
+            let Some(opening) = &mut self.pending_editor_open else {
+                return;
+            };
+            if opening.target != EditorOpenTarget::Creating(request_id) {
+                return;
+            }
+            opening.target = EditorOpenTarget::Created(paste_id.clone());
+        } else {
+            // A History duplicate can finish after another open was accepted.
+            if self.pending_editor_open.is_some() {
+                return;
+            }
+            self.pending_editor_open = Some(PendingEditorOpen {
+                target: EditorOpenTarget::Created(paste_id.clone()),
+                input_events: Vec::new(),
+                ready_epoch: None,
+            });
+        }
+        let paste_listed = !search_active && self.pastes.iter().any(|item| item.id == paste_id);
+        let has_unsaved_edits = self.save_status == SaveStatus::Dirty || self.metadata_dirty;
+        let save_in_progress = self.save_in_flight
+            || self.metadata_save_in_flight
+            || self.save_status == SaveStatus::Saving;
+        if self.selection_transition_block_reason().is_some() {
+            self.queue_pending_selection(paste_id.clone());
+            if !paste_listed {
+                self.pin_queued_selection(paste_id);
+            }
+            self.notify("Created new paste; it opens once you close History or Diff.");
+            return;
+        }
+        if has_unsaved_edits || save_in_progress {
+            // Keep current editor/save state untouched when switching is deferred.
+            if !self.select_paste(paste_id.clone()) {
+                self.pending_editor_open = None;
+            } else if !paste_listed {
+                self.pin_queued_selection(paste_id);
+            }
+            return;
+        }
+        self.select_loaded_paste(paste);
+        if self.selected_id.as_deref() != Some(paste_id.as_str()) {
+            return;
+        }
+        self.pending_selection_id = None;
+        self.picker_selection_pin = (!paste_listed).then_some(paste_id);
+        self.set_status(if paste_listed {
+            "Created new paste."
+        } else if search_active {
+            "Created new paste; refreshing search results."
+        } else {
+            "Created new paste; current filters hide it in the sidebar."
+        });
+    }
+
     /// Selects a paste by id, deferring selection when unsaved edits must be flushed first.
     /// # Returns
     /// `true` when selection was applied or successfully deferred, otherwise `false`.
@@ -25,7 +99,7 @@ impl LocalPasteApp {
         }
         if self.save_status == SaveStatus::Dirty || self.metadata_dirty {
             let previous_pending_selection = self.pending_selection_id.clone();
-            let previous_picker_open = self.pending_picker_open.clone();
+            let previous_editor_open = self.pending_editor_open.clone();
             let previous_picker_pin = self.pending_picker_selection_pin.clone();
             self.queue_pending_selection(id);
             let content_save_needed = self.save_status == SaveStatus::Dirty;
@@ -41,7 +115,7 @@ impl LocalPasteApp {
             if !content_save_dispatched || !metadata_save_dispatched {
                 rollback_deferred_save_dispatches(self, content_save_needed, metadata_save_needed);
                 self.pending_selection_id = previous_pending_selection;
-                self.pending_picker_open = previous_picker_open;
+                self.pending_editor_open = previous_editor_open;
                 self.pending_picker_selection_pin = previous_picker_pin;
                 return false;
             }
@@ -62,17 +136,17 @@ impl LocalPasteApp {
     }
 
     /// Queues `id` as the selection to apply once saves and workflow fences clear,
-    /// dropping picker context that belongs to a different target.
+    /// dropping editor context that belongs to a different target.
     pub(super) fn queue_pending_selection(&mut self, id: String) {
         if self.pending_picker_selection_pin.as_deref() != Some(id.as_str()) {
             self.pending_picker_selection_pin = None;
         }
         if self
-            .pending_picker_open
+            .pending_editor_open
             .as_ref()
-            .is_some_and(|opening| opening.id != id)
+            .is_some_and(|opening| opening.id() != Some(id.as_str()))
         {
-            self.pending_picker_open = None;
+            self.pending_editor_open = None;
         }
         if self.pending_selection_id.as_deref() == Some(id.as_str()) {
             return;
@@ -92,7 +166,7 @@ impl LocalPasteApp {
     /// Cancels any queued selection switch that has not been applied yet.
     pub(in crate::app) fn clear_pending_selection_request(&mut self) {
         self.pending_selection_id = None;
-        self.pending_picker_open = None;
+        self.pending_editor_open = None;
         self.pending_picker_selection_pin = None;
     }
 
@@ -101,7 +175,7 @@ impl LocalPasteApp {
         let id = paste.id.clone();
         if self.selected_id.as_deref() != Some(id.as_str()) {
             if !self.acquire_paste_lock(id.as_str()) {
-                self.pending_picker_open = None;
+                self.pending_editor_open = None;
                 return;
             }
             if let Some(prev) = self.selected_id.replace(id.clone()) {
@@ -113,7 +187,7 @@ impl LocalPasteApp {
         self.reset_virtual_editor(paste.content.as_str());
         self.clear_highlight_state();
         self.selected_paste = Some(paste);
-        if !self.prime_editor_find_from_picker_open() {
+        if !self.finish_editor_open() {
             self.prime_editor_find_from_sidebar_query();
         }
         self.save_status = SaveStatus::Saved;
@@ -156,12 +230,12 @@ impl LocalPasteApp {
                 self.pending_picker_selection_pin = None;
             }
             if self
-                .pending_picker_open
+                .pending_editor_open
                 .as_ref()
-                .is_some_and(|opening| opening.id == id)
+                .is_some_and(|opening| opening.id() == Some(id.as_str()))
             {
                 // A failed target must not keep capturing editor input.
-                self.pending_picker_open = None;
+                self.pending_editor_open = None;
             }
             return false;
         }
@@ -170,8 +244,14 @@ impl LocalPasteApp {
         if self.pending_picker_selection_pin.take().as_deref() == Some(id.as_str()) {
             self.picker_selection_pin = Some(id.clone());
         } else {
-            self.pending_picker_open = None;
             self.picker_selection_pin = None;
+        }
+        if self
+            .pending_editor_open
+            .as_ref()
+            .is_some_and(|opening| opening.id() != Some(id.as_str()))
+        {
+            self.pending_editor_open = None;
         }
         if let Some(prev) = self.selected_id.replace(id.clone()) {
             self.release_paste_lock(prev.as_str());
@@ -228,11 +308,11 @@ impl LocalPasteApp {
             self.picker_selection_pin = None;
         }
         if self
-            .pending_picker_open
+            .pending_editor_open
             .as_ref()
-            .is_some_and(|opening| opening.id == id)
+            .is_some_and(|opening| opening.id() == Some(id))
         {
-            self.pending_picker_open = None;
+            self.pending_editor_open = None;
         }
     }
 }

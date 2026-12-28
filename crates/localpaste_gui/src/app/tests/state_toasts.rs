@@ -32,6 +32,7 @@ fn routine_confirmations_and_progress_do_not_toast() {
     harness.app.queue_palette_copy("alpha".into(), false);
     harness.app.create_new_paste();
     harness.app.apply_event(CoreEvent::PasteCreated {
+        request_id: None,
         paste: Paste::new("new".into(), "New".into()),
     });
     run_full_update(&mut harness.app, &ctx, vec![]);

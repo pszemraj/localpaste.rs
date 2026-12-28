@@ -376,9 +376,10 @@ fn a_new_paste_scrolls_a_wheel_scrolled_list_back_to_the_top() {
     // Cmd+N: the created paste lands under the first date header and is selected.
     let mut created = Paste::new(String::new(), "Brand new paste".to_string());
     created.id = "new-id".to_string();
-    harness
-        .app
-        .apply_event(CoreEvent::PasteCreated { paste: created });
+    harness.app.apply_event(CoreEvent::PasteCreated {
+        request_id: None,
+        paste: created,
+    });
     assert_eq!(harness.app.selected_id.as_deref(), Some("new-id"));
     let output = frames.render(&mut harness.app, vec![]);
     assert!(sidebar_label_is_visible(&output, "Brand new paste"));
