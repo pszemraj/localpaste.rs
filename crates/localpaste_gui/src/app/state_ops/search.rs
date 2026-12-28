@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Surface that owns a debounced search and its result state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum SearchSurface {
+    Sidebar,
+    Picker,
+}
+
 impl LocalPasteApp {
     /// Updates the sidebar search query and starts debounce timing.
     pub(in crate::app) fn set_search_query(&mut self, query: String) {
@@ -20,18 +27,20 @@ impl LocalPasteApp {
         self.search_last_input_at = Some(Instant::now());
     }
 
-    /// Updates command-palette query text and resets palette selection/search state.
+    /// Updates picker query text and starts a new debounce window.
     pub(in crate::app) fn set_paste_picker_query(&mut self, query: String) {
         if self.paste_picker_query == query {
             return;
         }
         self.paste_picker_query = query;
-        self.reset_paste_picker_results();
-        self.palette_search_last_input_at = Some(Instant::now());
+        self.reset_paste_picker_results(Some(Instant::now()));
     }
 
-    /// Clears stale picker results and selection while callers choose dispatch timing.
-    pub(in crate::app) fn reset_paste_picker_results(&mut self) {
+    /// Clears stale picker results and schedules its next search.
+    ///
+    /// # Arguments
+    /// - `input_at`: Debounce timestamp, or `None` to cancel any waiting search.
+    pub(in crate::app) fn reset_paste_picker_results(&mut self, input_at: Option<Instant>) {
         if self.palette_search_pending || !self.palette_search_last_sent.is_empty() {
             self.backend.cancel_picker_search();
         }
@@ -40,6 +49,7 @@ impl LocalPasteApp {
         self.palette_search_results.clear();
         self.palette_search_pending = false;
         self.palette_search_error = None;
+        self.palette_search_last_input_at = input_at;
     }
 
     /// Retain a picker failure until explicit Retry or new query/scope input.
@@ -165,104 +175,113 @@ impl LocalPasteApp {
         next_input.map(|input| SEARCH_DEBOUNCE.saturating_sub(now.saturating_duration_since(input)))
     }
 
-    /// Dispatches a debounced sidebar search request when inputs and filters are ready.
-    pub(in crate::app) fn maybe_dispatch_search(&mut self) {
-        if self.search_error.is_some() {
-            return;
-        }
-        let query = self.search_query.trim().to_string();
+    /// Dispatches an eligible search and tracks the accepted request.
+    ///
+    /// # Arguments
+    /// - `surface`: Owner of the query, result state, and retry policy.
+    pub(in crate::app) fn maybe_dispatch_search(&mut self, surface: SearchSurface) {
+        let (query, input_at, scope) = match surface {
+            SearchSurface::Sidebar if self.search_error.is_none() => (
+                &self.search_query,
+                self.search_last_input_at,
+                self.search_scope,
+            ),
+            SearchSurface::Picker if self.paste_picker_open => (
+                &self.paste_picker_query,
+                self.palette_search_last_input_at,
+                self.paste_picker_scope,
+            ),
+            _ => return,
+        };
+        let query = query.trim();
         if query.is_empty() {
-            let should_restore_list =
-                self.search_last_input_at.take().is_some() || !self.search_last_sent.is_empty();
-            if should_restore_list {
-                self.search_last_sent.clear();
-                self.recompute_visible_pastes();
-                self.ensure_selection_after_list_update();
+            match surface {
+                SearchSurface::Sidebar => {
+                    if self.search_last_input_at.take().is_some()
+                        || !self.search_last_sent.is_empty()
+                    {
+                        self.search_last_sent.clear();
+                        self.recompute_visible_pastes();
+                        self.ensure_selection_after_list_update();
+                    }
+                }
+                SearchSurface::Picker => {
+                    self.palette_search_last_sent.clear();
+                    self.palette_search_results.clear();
+                    self.palette_search_pending = false;
+                    self.palette_search_error = None;
+                    self.palette_search_last_input_at = None;
+                }
             }
             return;
         }
-
-        let Some(last_input_at) = self.search_last_input_at else {
-            if self.search_last_sent == query && self.search_sent_scope == self.search_scope {
+        let Some(last_input_at) = input_at else {
+            if surface == SearchSurface::Sidebar
+                && self.search_last_sent == query
+                && self.search_sent_scope == scope
+            {
                 self.query_perf.search_skipped_cached =
                     self.query_perf.search_skipped_cached.saturating_add(1);
             }
             return;
         };
         if last_input_at.elapsed() < SEARCH_DEBOUNCE {
-            self.query_perf.search_skipped_debounce =
-                self.query_perf.search_skipped_debounce.saturating_add(1);
-            return;
-        }
-
-        let (folder_id, language) = self.search_backend_filters();
-        if !self.dispatch_backend_cmd(CoreCmd::SearchPastes {
-            scope: self.search_scope,
-            query: query.clone(),
-            limit: DEFAULT_SEARCH_PASTES_LIMIT,
-            collection: self.active_collection.clone(),
-            folder_id,
-            language,
-        }) {
-            // Avoid per-frame retry storms/toast spam while backend is unavailable.
-            // Re-arm debounce so we retry on a bounded cadence.
-            self.search_last_input_at = Some(Instant::now());
-            const SEARCH_UNAVAILABLE: &str = "Search failed: backend unavailable.";
-            if self.status.as_ref().map(|status| status.text.as_str()) != Some(SEARCH_UNAVAILABLE) {
-                self.notify(SEARCH_UNAVAILABLE);
+            if surface == SearchSurface::Sidebar {
+                self.query_perf.search_skipped_debounce =
+                    self.query_perf.search_skipped_debounce.saturating_add(1);
             }
             return;
         }
-        self.search_last_sent = query;
-        self.search_last_input_at = None;
-        self.search_error = None;
-        self.search_sent_scope = self.search_scope;
-        self.query_perf.search_requests_sent =
-            self.query_perf.search_requests_sent.saturating_add(1);
-        self.query_perf.search_last_sent_at = Some(Instant::now());
-    }
-
-    /// Dispatches a debounced command-palette search request when applicable.
-    pub(in crate::app) fn maybe_dispatch_palette_search(&mut self) {
-        if !self.paste_picker_open {
-            return;
-        }
-
-        let query = self.paste_picker_query.trim().to_string();
-        if query.is_empty() {
-            if !self.palette_search_last_sent.is_empty() || !self.palette_search_results.is_empty()
-            {
-                self.palette_search_last_sent.clear();
-                self.palette_search_results.clear();
+        let query = query.to_owned();
+        let command = match surface {
+            SearchSurface::Sidebar => {
+                let (folder_id, language) = self.search_backend_filters();
+                CoreCmd::SearchPastes {
+                    scope,
+                    query: query.clone(),
+                    limit: DEFAULT_SEARCH_PASTES_LIMIT,
+                    collection: self.active_collection.clone(),
+                    folder_id,
+                    language,
+                }
             }
-            self.palette_search_pending = false;
-            self.palette_search_error = None;
-            self.palette_search_last_input_at = None;
-            return;
-        }
-
-        let Some(last_input_at) = self.palette_search_last_input_at else {
-            return;
+            SearchSurface::Picker => CoreCmd::SearchPalette {
+                scope,
+                query: query.clone(),
+                limit: PALETTE_SEARCH_LIMIT,
+            },
         };
-        if last_input_at.elapsed() < SEARCH_DEBOUNCE {
-            return;
+        let dispatched = self.dispatch_backend_cmd(command);
+        match (surface, dispatched) {
+            (SearchSurface::Sidebar, true) => {
+                self.search_last_sent = query;
+                self.search_last_input_at = None;
+                self.search_error = None;
+                self.search_sent_scope = scope;
+                self.query_perf.search_requests_sent =
+                    self.query_perf.search_requests_sent.saturating_add(1);
+                self.query_perf.search_last_sent_at = Some(Instant::now());
+            }
+            (SearchSurface::Picker, true) => {
+                self.palette_search_last_sent = query;
+                self.palette_search_last_input_at = None;
+                self.paste_picker_sent_scope = scope;
+                self.palette_search_pending = true;
+            }
+            (SearchSurface::Sidebar, false) => {
+                // Re-arm debounce so retry and notification work stay bounded.
+                self.search_last_input_at = Some(Instant::now());
+                const SEARCH_UNAVAILABLE: &str = "Search failed: backend unavailable.";
+                if self.status.as_ref().map(|status| status.text.as_str())
+                    != Some(SEARCH_UNAVAILABLE)
+                {
+                    self.notify(SEARCH_UNAVAILABLE);
+                }
+            }
+            (SearchSurface::Picker, false) => {
+                self.fail_palette_search("Paste picker search failed: backend unavailable.".into());
+            }
         }
-
-        if !self.dispatch_backend_cmd(CoreCmd::SearchPalette {
-            scope: self.paste_picker_scope,
-            query: query.clone(),
-            limit: PALETTE_SEARCH_LIMIT,
-        }) {
-            // Leave the error visible until the user requests another attempt.
-            const PALETTE_SEARCH_UNAVAILABLE: &str =
-                "Paste picker search failed: backend unavailable.";
-            self.fail_palette_search(PALETTE_SEARCH_UNAVAILABLE.into());
-            return;
-        }
-        self.palette_search_last_sent = query;
-        self.palette_search_last_input_at = None;
-        self.paste_picker_sent_scope = self.paste_picker_scope;
-        self.palette_search_pending = true;
     }
 
     /// Retains search failures and existing rows until explicit Retry or changed input.
@@ -358,8 +377,7 @@ impl LocalPasteApp {
     pub(in crate::app) fn set_paste_picker_scope(&mut self, scope: super::super::SearchScope) {
         if self.paste_picker_scope != scope {
             self.paste_picker_scope = scope;
-            self.reset_paste_picker_results();
-            self.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+            self.reset_paste_picker_results(Some(Instant::now() - SEARCH_DEBOUNCE));
         }
     }
 }

@@ -185,7 +185,7 @@ fn paste_created_during_active_search_opens_and_survives_the_search_reply() {
         Some("Created new paste; refreshing search results.")
     );
 
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     match recv_cmd(&harness.cmd_rx) {
         CoreCmd::SearchPastes {
             collection: crate::backend::SidebarCollection::All,

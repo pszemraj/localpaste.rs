@@ -8,7 +8,7 @@ fn sidebar_and_picker_reject_stale_scopes_and_keep_independent_queries() {
     let mut harness = make_app();
     harness.app.set_search_query("sidebar".into());
     harness.app.set_search_scope(SearchScope::Title);
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(matches!(
         recv_cmd(&harness.cmd_rx),
         CoreCmd::SearchPastes {
@@ -20,7 +20,7 @@ fn sidebar_and_picker_reject_stale_scopes_and_keep_independent_queries() {
     harness.app.paste_picker_open = true;
     harness.app.set_paste_picker_query("picker".into());
     harness.app.set_paste_picker_scope(SearchScope::Body);
-    harness.app.maybe_dispatch_palette_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
     assert!(matches!(
         recv_cmd(&harness.cmd_rx),
         CoreCmd::SearchPalette {
@@ -73,7 +73,7 @@ fn sidebar_and_picker_reject_stale_scopes_and_keep_independent_queries() {
     // Changing only the field scope must dispatch even with identical query text.
     harness.app.set_search_scope(SearchScope::Metadata);
     assert_eq!(harness.app.pastes[0].id, "previous");
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(matches!(
         recv_cmd(&harness.cmd_rx),
         CoreCmd::SearchPastes {
@@ -242,7 +242,7 @@ fn reopening_picker_retries_search_discarded_while_closed() {
         run_full_update(&mut harness.app, &ctx, vec![picker_shortcut()]);
         harness.app.set_paste_picker_query("needle".into());
         harness.app.set_paste_picker_scope(SearchScope::Body);
-        harness.app.maybe_dispatch_palette_search();
+        harness.app.maybe_dispatch_search(SearchSurface::Picker);
         assert!(matches!(
             recv_cmd(&harness.cmd_rx),
             CoreCmd::SearchPalette { .. }
@@ -392,14 +392,14 @@ fn paste_picker_reports_pending_searches_and_discards_closed_results() {
         Some("Palette search failed: disk unavailable")
     );
     assert!(harness.app.palette_search_last_input_at.is_none());
-    harness.app.maybe_dispatch_palette_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
     assert!(!harness
         .cmd_rx
         .try_iter()
         .any(|cmd| matches!(cmd, CoreCmd::SearchPalette { .. })));
     // The Retry affordance explicitly arms a new request for the same query.
     harness.app.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-    harness.app.maybe_dispatch_palette_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
     assert!(harness
         .cmd_rx
         .try_iter()
@@ -784,7 +784,7 @@ fn sidebar_scope_changes_keep_the_loaded_document_and_reading_position() {
         for scope in [SearchScope::Title, SearchScope::Body] {
             harness.app.set_search_scope(scope);
             if !query.is_empty() {
-                harness.app.maybe_dispatch_search();
+                harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
                 let applied_before = harness.app.query_perf.search_results_applied;
                 harness.app.apply_event(CoreEvent::SearchResults {
                     collection: crate::backend::SidebarCollection::All,
@@ -826,13 +826,13 @@ fn duplicate_sidebar_success_recovers_current_failure_without_retry() {
     let (mut harness, _event_tx) = make_app_with_event_tx();
     harness.app.set_search_query("needle".into());
     harness.app.set_search_scope(SearchScope::Body);
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     let _ = recv_cmd(&harness.cmd_rx);
     // Refresh may dispatch the same request again before the first one replies.
     harness.app.apply_event(CoreEvent::PasteList {
         items: harness.app.all_pastes.clone(),
     });
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     let _ = recv_cmd(&harness.cmd_rx);
     let failure = |message: &str| CoreEvent::SearchFailed {
         collection: SidebarCollection::All,
@@ -844,7 +844,7 @@ fn duplicate_sidebar_success_recovers_current_failure_without_retry() {
     };
     harness.app.apply_event(failure("first request failed"));
     assert!(harness.app.search_error.is_some());
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(harness.cmd_rx.try_recv().is_err());
     harness.app.apply_event(CoreEvent::SearchResults {
         collection: SidebarCollection::All,
@@ -863,7 +863,7 @@ fn duplicate_sidebar_success_recovers_current_failure_without_retry() {
         Some("later request failed")
     );
     assert_eq!(harness.app.pastes[0].name, "Needle");
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(harness.cmd_rx.try_recv().is_err());
 }
 
@@ -872,7 +872,7 @@ fn failed_sidebar_search_retries_after_query_changes_back_before_debounce() {
     let (mut harness, _event_tx) = make_app_with_event_tx();
     harness.app.set_search_query("needle".into());
     harness.app.set_search_scope(SearchScope::Body);
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     let _ = recv_cmd(&harness.cmd_rx);
     harness.app.apply_event(CoreEvent::SearchFailed {
         collection: SidebarCollection::All,
@@ -882,13 +882,13 @@ fn failed_sidebar_search_retries_after_query_changes_back_before_debounce() {
         language: None,
         message: "search failed".into(),
     });
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(harness.cmd_rx.try_recv().is_err());
 
     harness.app.set_search_query("needles".into());
     harness.app.set_search_query("needle".into());
     harness.app.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(matches!(
         harness.cmd_rx.try_recv(),
         Ok(CoreCmd::SearchPastes { query, .. }) if query == "needle"

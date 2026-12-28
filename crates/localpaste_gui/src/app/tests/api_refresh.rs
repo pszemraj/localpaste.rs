@@ -56,8 +56,8 @@ fn committed_api_writes_coalesce_and_reissue_open_queries() {
             items: vec![item.clone()],
         },
     ));
-    app.maybe_dispatch_palette_search();
-    app.maybe_dispatch_search();
+    app.maybe_dispatch_search(SearchSurface::Picker);
+    app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(matches!(
         recv_cmd(&harness.cmd_rx),
         CoreCmd::SearchPalette { query, .. } if query == "needle"
@@ -143,7 +143,7 @@ fn refreshed_search_does_not_displace_dirty_editor_under_same_filters() {
     let app = &mut harness.app;
     app.set_search_query("needle".into());
     app.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-    app.maybe_dispatch_search();
+    app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(matches!(
         recv_cmd(&harness.cmd_rx),
         CoreCmd::SearchPastes { query, .. } if query == "needle"

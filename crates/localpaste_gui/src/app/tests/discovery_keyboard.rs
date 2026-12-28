@@ -493,7 +493,7 @@ fn failed_picker_search_stays_visible_until_explicit_retry() {
     harness.app.open_paste_picker();
     harness.app.set_paste_picker_query("needle".into());
     harness.app.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-    harness.app.maybe_dispatch_palette_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
     assert!(matches!(
         recv_cmd(&harness.cmd_rx),
         CoreCmd::SearchPalette { .. }
@@ -531,7 +531,7 @@ fn failed_picker_search_stays_visible_until_explicit_retry() {
             primary_pointer_events(retry, pressed),
         );
     }
-    harness.app.maybe_dispatch_palette_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
     assert!(
         matches!(recv_cmd(&harness.cmd_rx), CoreCmd::SearchPalette { query, .. } if query == "needle")
     );

@@ -21,6 +21,7 @@ mod state_accessors;
 mod state_cache;
 mod state_feedback;
 mod state_ops;
+use self::state_ops::SearchSurface;
 mod state_persistence;
 mod style;
 mod text_coords;
@@ -834,8 +835,8 @@ impl eframe::App for LocalPasteApp {
             self.save_metadata_now();
         }
         self.render_toasts(ui);
-        self.maybe_dispatch_palette_search();
-        self.maybe_dispatch_search();
+        self.maybe_dispatch_search(SearchSurface::Picker);
+        self.maybe_dispatch_search(SearchSurface::Sidebar);
         self.maybe_autosave();
         // Saturates if the stamp is ahead of the clock instead of panicking.
         let since_refresh = Instant::now().saturating_duration_since(self.last_refresh_at);

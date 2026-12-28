@@ -130,7 +130,7 @@ fn save_events_during_active_search_force_fresh_backend_search() {
             "save event should invalidate cached search query"
         );
 
-        harness.app.maybe_dispatch_search();
+        harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
         match recv_cmd(&harness.cmd_rx) {
             CoreCmd::SearchPastes {
                 collection: crate::backend::SidebarCollection::All,

@@ -78,120 +78,142 @@ pub(crate) fn current_filter_cutoffs() -> (chrono::NaiveDate, chrono::NaiveDate,
 }
 
 struct SummaryPattern {
+    kind: PasteKind,
+    file_suffixes: &'static [&'static str],
     languages: &'static [&'static str],
     name_needles: &'static [&'static str],
     tag_needles: &'static [&'static str],
 }
 
-const CODE_SUMMARY_PATTERN: SummaryPattern = SummaryPattern {
-    languages: &[
-        "rust",
-        "python",
-        "javascript",
-        "typescript",
-        "go",
-        "java",
-        "kotlin",
-        "swift",
-        "ruby",
-        "php",
-        "c",
-        "cpp",
-        "cs",
-        "shell",
-        "powershell",
-        "sql",
-        "html",
-        "css",
-        "scss",
-        "sass",
-        "dart",
-        "zig",
-        "lua",
-        "perl",
-        "elixir",
-    ],
-    name_needles: &[
-        ".rs", ".py", ".js", ".ts", ".go", ".java", ".cs", ".sql", ".sh", "snippet", "script",
-        ".ps1", ".rb", ".php", ".cpp", ".kt", ".swift", ".lua", ".pl", ".zig", "class", "function",
-        "cargo ", "pytest ", "python ", "docker ", "kubectl ", "npm ", "pnpm ", "make ", "just ",
-    ],
-    tag_needles: &["code", "snippet", "script"],
-};
-
-const CONFIG_SUMMARY_PATTERN: SummaryPattern = SummaryPattern {
-    languages: &[
-        "json",
-        "jsonl",
-        "yaml",
-        "toml",
-        "xml",
-        "dockerfile",
-        "makefile",
-    ],
-    name_needles: &[
-        "config",
-        "settings",
-        ".env",
-        ".yml",
-        ".yaml",
-        ".json",
-        ".toml",
-        ".xml",
-        ".ini",
-        ".cfg",
-        ".conf",
-        "dockerfile",
-        "compose",
-        "docker-compose",
-        "k8s",
-        "kubernetes",
-        "helm",
-    ],
-    tag_needles: &[
-        "config",
-        "settings",
-        "env",
-        "docker",
-        "k8s",
-        "kubernetes",
-        "helm",
-    ],
-};
-
-const LOG_SUMMARY_PATTERN: SummaryPattern = SummaryPattern {
-    languages: &["log"],
-    name_needles: &[
-        "log",
-        "logs",
-        "trace",
-        "stderr",
-        "stdout",
-        "error",
-        ".out",
-        ".err",
-        "traceback",
-        "panic",
-        "crash",
-        "journalctl",
-    ],
-    tag_needles: &[
-        "log",
-        "logs",
-        "trace",
-        "stderr",
-        "stdout",
-        "error",
-        "traceback",
-        "panic",
-    ],
-};
-
-const LINK_SUMMARY_PATTERN: SummaryPattern = SummaryPattern {
-    languages: &[],
-    name_needles: &["http://", "https://", "www.", "url", "link", "links"],
-    tag_needles: &["url", "link", "links", "bookmark"],
-};
+const SUMMARY_PATTERNS: [(SidebarCollection, SummaryPattern); 4] = [
+    (
+        SidebarCollection::Code,
+        SummaryPattern {
+            kind: PasteKind::Code,
+            file_suffixes: CODE_FILE_SUFFIXES,
+            languages: &[
+                "rust",
+                "python",
+                "javascript",
+                "typescript",
+                "go",
+                "java",
+                "kotlin",
+                "swift",
+                "ruby",
+                "php",
+                "c",
+                "cpp",
+                "cs",
+                "shell",
+                "powershell",
+                "sql",
+                "html",
+                "css",
+                "scss",
+                "sass",
+                "dart",
+                "zig",
+                "lua",
+                "perl",
+                "elixir",
+            ],
+            name_needles: &[
+                ".rs", ".py", ".js", ".ts", ".go", ".java", ".cs", ".sql", ".sh", "snippet",
+                "script", ".ps1", ".rb", ".php", ".cpp", ".kt", ".swift", ".lua", ".pl", ".zig",
+                "class", "function", "cargo ", "pytest ", "python ", "docker ", "kubectl ", "npm ",
+                "pnpm ", "make ", "just ",
+            ],
+            tag_needles: &["code", "snippet", "script"],
+        },
+    ),
+    (
+        SidebarCollection::Config,
+        SummaryPattern {
+            kind: PasteKind::Config,
+            file_suffixes: CONFIG_FILE_SUFFIXES,
+            languages: &[
+                "json",
+                "jsonl",
+                "yaml",
+                "toml",
+                "xml",
+                "dockerfile",
+                "makefile",
+            ],
+            name_needles: &[
+                "config",
+                "settings",
+                ".env",
+                ".yml",
+                ".yaml",
+                ".json",
+                ".toml",
+                ".xml",
+                ".ini",
+                ".cfg",
+                ".conf",
+                "dockerfile",
+                "compose",
+                "docker-compose",
+                "k8s",
+                "kubernetes",
+                "helm",
+            ],
+            tag_needles: &[
+                "config",
+                "settings",
+                "env",
+                "docker",
+                "k8s",
+                "kubernetes",
+                "helm",
+            ],
+        },
+    ),
+    (
+        SidebarCollection::Logs,
+        SummaryPattern {
+            kind: PasteKind::Log,
+            file_suffixes: LOG_FILE_SUFFIXES,
+            languages: &["log"],
+            name_needles: &[
+                "log",
+                "logs",
+                "trace",
+                "stderr",
+                "stdout",
+                "error",
+                ".out",
+                ".err",
+                "traceback",
+                "panic",
+                "crash",
+                "journalctl",
+            ],
+            tag_needles: &[
+                "log",
+                "logs",
+                "trace",
+                "stderr",
+                "stdout",
+                "error",
+                "traceback",
+                "panic",
+            ],
+        },
+    ),
+    (
+        SidebarCollection::Links,
+        SummaryPattern {
+            kind: PasteKind::Link,
+            file_suffixes: &[],
+            languages: &[],
+            name_needles: &["http://", "https://", "www.", "url", "link", "links"],
+            tag_needles: &["url", "link", "links", "bookmark"],
+        },
+    ),
+];
 
 const CODE_FILE_SUFFIXES: &[&str] = &[
     ".rs", ".py", ".js", ".ts", ".go", ".java", ".cs", ".sql", ".sh", ".ps1", ".rb", ".php",
@@ -230,102 +252,65 @@ fn language_in_set(language: Option<&str>, values: &[&str]) -> bool {
         .any(|value| canonical.eq_ignore_ascii_case(value))
 }
 
-fn contains_any_ci(value: &str, needles: &[&str]) -> bool {
-    let value_lower = value.to_ascii_lowercase();
-    needles.iter().any(|needle| value_lower.contains(needle))
-}
-
-fn tags_contain_any(tags: &[String], needles: &[&str]) -> bool {
-    tags.iter().any(|tag| contains_any_ci(tag, needles))
-}
-
-fn name_has_suffix_ci(value: &str, suffixes: &[&str]) -> bool {
-    let value_lower = value.trim().to_ascii_lowercase();
-    suffixes.iter().any(|suffix| value_lower.ends_with(suffix))
-}
-
-fn name_starts_with_any_ci(value: &str, prefixes: &[&str]) -> bool {
-    let value_lower = value.trim().to_ascii_lowercase();
-    prefixes
-        .iter()
-        .any(|prefix| value_lower.starts_with(prefix))
-}
-
-fn looks_like_url_name(value: &str) -> bool {
-    let value_lower = value.trim().to_ascii_lowercase();
-    !value_lower.contains(char::is_whitespace)
-        && (value_lower.starts_with("http://")
-            || value_lower.starts_with("https://")
-            || value_lower.starts_with("www.")
-            || value_lower.contains("://"))
-}
-
-fn summary_matches(
-    item: &PasteSummary,
-    languages: &[&str],
-    name_needles: &[&str],
-    tag_needles: &[&str],
-) -> bool {
-    language_in_set(item.language.as_deref(), languages)
-        || contains_any_ci(item.name.as_str(), name_needles)
-        || tags_contain_any(item.tags.as_slice(), tag_needles)
-}
-
-fn summary_matches_pattern(item: &PasteSummary, pattern: &SummaryPattern) -> bool {
-    summary_matches(
-        item,
-        pattern.languages,
-        pattern.name_needles,
-        pattern.tag_needles,
-    )
-}
-
-fn summary_has_kind(item: &PasteSummary, kind: PasteKind) -> bool {
-    item.derived.kind == kind
-}
-
-fn summary_matches_kind_pattern_and_name(
-    item: &PasteSummary,
-    kind: PasteKind,
-    pattern: &SummaryPattern,
-    extra_name_match: bool,
-) -> bool {
-    summary_has_kind(item, kind) || summary_matches_pattern(item, pattern) || extra_name_match
-}
-
-/// Tests document overrides using explicit metadata rather than title fragments.
-fn document_override_matches(item: &PasteSummary, collection: SidebarCollection) -> bool {
-    let name = item.name.trim().to_ascii_lowercase();
-    let (pattern, name_match) = match collection {
-        SidebarCollection::Code => (
-            &CODE_SUMMARY_PATTERN,
-            name_has_suffix_ci(&item.name, CODE_FILE_SUFFIXES)
-                // These two command names also introduce ordinary prose titles;
-                // a command-shaped body still supplies the authoritative Code kind.
-                || COMMAND_NAME_PREFIXES.iter().any(|prefix|
-                    !matches!(*prefix, "make " | "just ") && item.name.trim().starts_with(prefix)),
-        ),
-        SidebarCollection::Config => (
-            &CONFIG_SUMMARY_PATTERN,
-            name_has_suffix_ci(&item.name, CONFIG_FILE_SUFFIXES)
-                || matches!(name.as_str(), "dockerfile" | "makefile"),
-        ),
-        SidebarCollection::Logs => (
-            &LOG_SUMMARY_PATTERN,
-            name_has_suffix_ci(&item.name, LOG_FILE_SUFFIXES),
-        ),
-        SidebarCollection::Links => (&LINK_SUMMARY_PATTERN, looks_like_url_name(&item.name)),
-        _ => return false,
-    };
-    name_match
+fn summary_matches(item: &PasteSummary, pattern: &SummaryPattern, explicit: bool) -> bool {
+    if (!explicit && item.derived.kind == pattern.kind)
         || language_in_set(item.language.as_deref(), pattern.languages)
-        || item.tags.iter().any(|tag| {
+    {
+        return true;
+    }
+
+    let name = item.name.to_ascii_lowercase();
+    let title = name.trim();
+    if pattern
+        .file_suffixes
+        .iter()
+        .any(|suffix| title.ends_with(suffix))
+    {
+        return true;
+    }
+
+    let specific_title = match pattern.kind {
+        PasteKind::Code => COMMAND_NAME_PREFIXES.iter().any(|prefix| {
+            if explicit {
+                // These commands also introduce ordinary prose titles.
+                !matches!(*prefix, "make " | "just ") && item.name.trim().starts_with(prefix)
+            } else {
+                title.starts_with(prefix)
+            }
+        }),
+        PasteKind::Config => explicit && matches!(title, "dockerfile" | "makefile"),
+        PasteKind::Link => {
+            !title.contains(char::is_whitespace)
+                && (title.starts_with("http://")
+                    || title.starts_with("https://")
+                    || title.starts_with("www.")
+                    || title.contains("://"))
+        }
+        _ => false,
+    };
+    if specific_title {
+        return true;
+    }
+    if explicit {
+        return item.tags.iter().any(|tag| {
             tag.split(|ch: char| !ch.is_alphanumeric()).any(|word| {
                 pattern
                     .tag_needles
                     .iter()
                     .any(|needle| word.eq_ignore_ascii_case(needle))
             })
+        });
+    }
+    pattern
+        .name_needles
+        .iter()
+        .any(|needle| name.contains(needle))
+        || item.tags.iter().any(|tag| {
+            let tag = tag.to_ascii_lowercase();
+            pattern
+                .tag_needles
+                .iter()
+                .any(|needle| tag.contains(needle))
         })
 }
 
@@ -346,50 +331,22 @@ fn matches_semantic_collection(item: &PasteSummary, collection: SidebarCollectio
     }
     // Strong runtime log structure can override an incidental locked detector
     // label, so that stale label must not put the same log back in Code/Config.
-    if summary_has_kind(item, PasteKind::Log) {
+    if item.derived.kind == PasteKind::Log {
         return collection == SidebarCollection::Logs;
     }
-    if summary_has_kind(item, PasteKind::Document) {
-        return if collection == SidebarCollection::Documents {
-            ![
-                SidebarCollection::Code,
-                SidebarCollection::Config,
-                SidebarCollection::Logs,
-                SidebarCollection::Links,
-            ]
-            .into_iter()
-            .any(|collection| document_override_matches(item, collection))
-        } else {
-            document_override_matches(item, collection)
-        };
-    }
+    let explicit = item.derived.kind == PasteKind::Document;
     match collection {
-        SidebarCollection::Documents => false,
-        SidebarCollection::Code => summary_matches_kind_pattern_and_name(
-            item,
-            PasteKind::Code,
-            &CODE_SUMMARY_PATTERN,
-            name_has_suffix_ci(item.name.as_str(), CODE_FILE_SUFFIXES)
-                || name_starts_with_any_ci(item.name.as_str(), COMMAND_NAME_PREFIXES),
-        ),
-        SidebarCollection::Config => summary_matches_kind_pattern_and_name(
-            item,
-            PasteKind::Config,
-            &CONFIG_SUMMARY_PATTERN,
-            name_has_suffix_ci(item.name.as_str(), CONFIG_FILE_SUFFIXES),
-        ),
-        SidebarCollection::Logs => {
-            summary_matches_pattern(item, &LOG_SUMMARY_PATTERN)
-                || name_has_suffix_ci(item.name.as_str(), LOG_FILE_SUFFIXES)
+        SidebarCollection::Documents => {
+            explicit
+                && !SUMMARY_PATTERNS
+                    .iter()
+                    .any(|(_, pattern)| summary_matches(item, pattern, true))
         }
-        SidebarCollection::Links => summary_matches_kind_pattern_and_name(
-            item,
-            PasteKind::Link,
-            &LINK_SUMMARY_PATTERN,
-            looks_like_url_name(item.name.as_str()),
-        ),
-        SidebarCollection::Short => summary_has_kind(item, PasteKind::Short),
-        _ => false,
+        SidebarCollection::Short => item.derived.kind == PasteKind::Short,
+        _ => SUMMARY_PATTERNS
+            .iter()
+            .find(|(candidate, _)| *candidate == collection)
+            .is_some_and(|(_, pattern)| summary_matches(item, pattern, explicit)),
     }
 }
 

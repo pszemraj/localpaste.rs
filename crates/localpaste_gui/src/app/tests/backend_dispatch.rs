@@ -101,7 +101,7 @@ fn sidebar_resends_canceled_search_when_edit_is_undone_during_debounce() {
     let app = &mut harness.app;
     app.set_search_query("abc".into());
     app.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-    app.maybe_dispatch_search();
+    app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(matches!(
         recv_cmd(&harness.cmd_rx),
         CoreCmd::SearchPastes { .. }
@@ -111,7 +111,7 @@ fn sidebar_resends_canceled_search_when_edit_is_undone_during_debounce() {
     app.set_search_query("abcd".into());
     app.set_search_query("abc".into());
     app.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-    app.maybe_dispatch_search();
+    app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(matches!(
         harness.cmd_rx.try_recv(),
         Ok(CoreCmd::SearchPastes { query, .. }) if query == "abc"
@@ -126,7 +126,7 @@ fn sidebar_search_resends_a_query_whose_reply_arrived_while_it_was_edited() {
         let send = |app: &mut LocalPasteApp, query: &str| {
             app.set_search_query(query.into());
             app.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-            app.maybe_dispatch_search();
+            app.maybe_dispatch_search(SearchSurface::Sidebar);
         };
         let reply = |query: &str| {
             let (collection, scope) = (SidebarCollection::All, SearchScope::All);

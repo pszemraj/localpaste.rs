@@ -702,7 +702,7 @@ fn deferred_picker_target_survives_input_transfer_before_save_ack() {
             });
             assert_eq!(harness.app.selected_id.as_deref(), Some("picked"));
             let _ = recv_cmd(&harness.cmd_rx);
-            harness.app.maybe_dispatch_search();
+            harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
             assert!(matches!(
                 recv_cmd(&harness.cmd_rx),
                 CoreCmd::SearchPastes { .. }

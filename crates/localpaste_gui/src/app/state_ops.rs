@@ -4,6 +4,7 @@
 pub(super) mod filters;
 mod list_projection;
 mod search;
+pub(super) use search::SearchSurface;
 mod selection;
 mod selection_load;
 
@@ -88,8 +89,8 @@ impl LocalPasteApp {
             self.queue_highlight_reply(reply);
         }
         if ctx.input(|input| input.viewport().visible()) == Some(false) {
-            self.maybe_dispatch_palette_search();
-            self.maybe_dispatch_search();
+            self.maybe_dispatch_search(SearchSurface::Picker);
+            self.maybe_dispatch_search(SearchSurface::Sidebar);
             self.maybe_autosave();
         }
         if let Some(delay) = self.backend_event_poll_repaint_after(Instant::now()) {
