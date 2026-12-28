@@ -37,9 +37,8 @@ fn seed_paste_with_version_rows(db: &Database, name: &str, version_rows: &[(u64,
         versions_meta
             .insert(paste_id.as_str(), encoded_meta.as_slice())
             .expect("insert version metadata");
-        for ((version_id_ms, content), _) in version_rows.iter().zip(version_items.iter()) {
-            let encoded_content =
-                bincode::serialize(&content.to_string()).expect("encode version content");
+        for (version_id_ms, content) in version_rows {
+            let encoded_content = bincode::serialize(content).expect("encode version content");
             versions_content
                 .insert(
                     (paste_id.as_str(), *version_id_ms),

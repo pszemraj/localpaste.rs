@@ -6,16 +6,10 @@ use crate::db::tables::{
     DELETED_PASTES, DELETED_PASTE_VERSIONS_CONTENT, DELETED_PASTE_VERSIONS_META, PASTES,
     PASTES_META_STATE, REDB_FILE_NAME,
 };
+use crate::test_support::setup_temp_db_path;
 use redb::ReadableDatabase;
 use std::path::Path;
 use tempfile::TempDir;
-
-fn setup_temp_db_path(name: &str) -> (TempDir, String) {
-    let temp_dir = TempDir::new().expect("temp dir");
-    let db_path = temp_dir.path().join(name);
-    let db_path_str = db_path.to_str().expect("db path").to_string();
-    (temp_dir, db_path_str)
-}
 
 #[test]
 fn database_new_reports_error_for_non_directory_db_path() {
@@ -121,25 +115,7 @@ fn database_new_does_not_backup_current_schema_on_normal_reopen() {
 fn database_new_discards_persisted_deleted_paste_undo_on_restart() {
     let (_temp_dir, db_path_str) = setup_temp_db_path("db");
     let db = open_test_database(&db_path_str);
-    let expired_paste = Paste::new("old head".to_string(), "expired staged undo".to_string());
-    let expired_paste_id = expired_paste.id.clone();
-    db.pastes
-        .create(&expired_paste)
-        .expect("create expired paste");
-    db.pastes
-        .update(
-            &expired_paste_id,
-            UpdatePasteRequest {
-                content: Some("current head".to_string()),
-                name: None,
-                language: None,
-                language_is_manual: None,
-                folder_id: None,
-                tags: None,
-            },
-        )
-        .expect("update paste")
-        .expect("paste exists");
+    let expired_paste_id = seed_versioned_paste(&db, "expired staged undo");
     assert!(TransactionOps::delete_paste_with_folder_staged_undo(
         &db,
         &expired_paste_id,
@@ -148,23 +124,7 @@ fn database_new_discards_persisted_deleted_paste_undo_on_restart() {
     )
     .expect("stage expired undo"));
 
-    let live_paste = Paste::new("old head".to_string(), "live staged undo".to_string());
-    let live_paste_id = live_paste.id.clone();
-    db.pastes.create(&live_paste).expect("create live paste");
-    db.pastes
-        .update(
-            &live_paste_id,
-            UpdatePasteRequest {
-                content: Some("current head".to_string()),
-                name: None,
-                language: None,
-                language_is_manual: None,
-                folder_id: None,
-                tags: None,
-            },
-        )
-        .expect("update paste")
-        .expect("paste exists");
+    let live_paste_id = seed_versioned_paste(&db, "live staged undo");
     assert!(TransactionOps::delete_paste_with_folder_staged_undo(
         &db,
         &live_paste_id,

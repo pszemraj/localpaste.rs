@@ -53,6 +53,23 @@ pub(crate) fn open_test_database(path: &str) -> Database {
     open_test_database_result(path).expect("db")
 }
 
+/// Create a temporary path for a database without opening it.
+///
+/// # Arguments
+/// - `name`: Database directory name inside the temporary directory.
+///
+/// # Returns
+/// Temporary directory owner and a path to its child.
+///
+/// # Panics
+/// Panics if temporary directory creation fails or the path is not UTF-8.
+pub(crate) fn setup_temp_db_path(name: &str) -> (TempDir, String) {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let db_path = temp_dir.path().join(name);
+    let db_path_str = db_path.to_str().expect("db path").to_string();
+    (temp_dir, db_path_str)
+}
+
 /// Creates an isolated temporary database and returns it with the temp dir.
 ///
 /// Keep the [`TempDir`] alive for the full test to preserve the backing files.
@@ -64,10 +81,8 @@ pub(crate) fn open_test_database(path: &str) -> Database {
 /// Panics if temp-dir creation, path conversion, or database initialization
 /// fails in the test environment.
 pub(crate) fn setup_temp_db() -> (Database, TempDir) {
-    let temp_dir = TempDir::new().expect("temp dir");
-    let db_path = temp_dir.path().join("test.db");
-    let db = open_test_database(db_path.to_str().expect("db path"));
-    (db, temp_dir)
+    let (temp_dir, db_path) = setup_temp_db_path("test.db");
+    (open_test_database(&db_path), temp_dir)
 }
 
 /// Asserts that folder `paste_count` values match canonical metadata rows.
