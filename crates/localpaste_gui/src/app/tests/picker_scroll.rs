@@ -1,4 +1,4 @@
-//! Picker viewport behavior when selection resets before asynchronous results arrive.
+//! Paste list scrolling and selection across asynchronous refreshes.
 
 use super::*;
 
@@ -159,6 +159,54 @@ fn picker_refresh_rows() -> [PasteSummary; 3] {
         test_summary_at("beta", "Beta", None, 1, now - second * 2),
         test_summary_at("gamma", "Gamma", None, 1, now),
     ]
+}
+
+#[test]
+fn sidebar_and_diff_clicks_do_not_follow_a_reordered_row() {
+    for diff in [false, true] {
+        for refresh in [None, Some(false), Some(true)] {
+            let (mut harness, _events) = make_app_with_event_tx();
+            let ctx = egui::Context::default();
+            let app = &mut harness.app;
+            let now = Utc::now();
+            let second = chrono::Duration::seconds(1);
+            let alpha = test_summary_at("alpha", "Alpha", None, 7, now - second * 2);
+            let beta = test_summary_at("beta", "Beta", None, 1, now - second);
+            let gamma = test_summary_at("gamma", "Gamma", None, 1, now);
+            app.apply_event(CoreEvent::PasteList {
+                items: vec![beta.clone(), alpha.clone()],
+            });
+            if diff {
+                app.open_diff_modal();
+            }
+            let rendered = run_frames(4, || run_discovery_frame_once(app, &ctx, vec![]));
+            let pos = label_rects(&rendered, "Beta", |_| true)
+                .pop()
+                .unwrap()
+                .center();
+            run_discovery_frame_once(app, &ctx, primary_pointer_events(pos, true));
+            if let Some(render_before_release) = refresh {
+                app.apply_event(CoreEvent::PasteList {
+                    items: vec![gamma, beta, alpha],
+                });
+                if render_before_release {
+                    run_discovery_frame_once(app, &ctx, vec![]);
+                }
+            }
+            run_discovery_frame_once(app, &ctx, primary_pointer_events(pos, false));
+            let selected = if diff {
+                app.version_ui.diff_target_id.as_deref()
+            } else {
+                app.selected_id.as_deref()
+            };
+            let expected = if refresh.is_none() {
+                Some("beta")
+            } else {
+                (!diff).then_some("alpha")
+            };
+            assert_eq!(selected, expected, "diff={diff}, refresh={refresh:?}");
+        }
+    }
 }
 
 #[test]

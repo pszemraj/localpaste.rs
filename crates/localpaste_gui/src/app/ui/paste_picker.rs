@@ -1,6 +1,7 @@
 //! Paste discovery with its own query, scope, and result selection.
 
 use super::super::*;
+use super::clicked_here;
 use super::command_palette::CommandPaletteAction;
 use super::ModalWindowExt as _;
 
@@ -188,14 +189,6 @@ fn render_picker_row(
 ) -> (egui::Response, Option<CommandPaletteAction>) {
     // Keep action IDs stable when a refresh moves this row.
     let row_id = ui.make_persistent_id(&item.id);
-    // egui hit tests against the previous frame. Use the current rect too
-    // when the refresh and pointer release arrive in the same frame.
-    let clicked_here = |response: egui::Response| {
-        response.clicked()
-            && response
-                .interact_pointer_pos()
-                .is_none_or(|pos| response.interact_rect.contains(pos))
-    };
     let inner = ui.vertical(|ui| {
         // The row takes exactly the list width. Actions are laid out first from
         // its right edge so every row's buttons share one column, and the name

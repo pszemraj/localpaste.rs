@@ -257,8 +257,6 @@ impl LocalPasteApp {
                     // Rows rest on the tertiary surface, so hover lifts them to the border tone.
                     super::soften_list_row_visuals(ui.visuals_mut(), COLOR_BORDER);
                     let range = sidebar_list.visible_range(viewport.y_range(), metrics);
-                    // Item `i` keeps the same widget id however far the list is scrolled.
-                    ui.skip_ahead_auto_ids(range.start);
                     let origin = ui.max_rect().min;
                     let item_size = egui::vec2(ui.max_rect().width().max(1.0), metrics.item_height);
                     for item_idx in range {
@@ -286,9 +284,13 @@ impl LocalPasteApp {
                                 let selected =
                                     self.selected_id.as_deref() == Some(paste.id.as_str());
                                 let lang_label = paste_list_language_label(paste);
-                                let row_response =
-                                    ui.allocate_rect(item_rect, egui::Sense::click());
-                                let row_rect = row_response.rect;
+                                let row_rect =
+                                    ui.allocate_rect(item_rect, egui::Sense::hover()).rect;
+                                let row_response = ui.interact(
+                                    row_rect,
+                                    ui.make_persistent_id(&paste.id),
+                                    egui::Sense::click(),
+                                );
                                 let row_visuals =
                                     ui.style().interact_selectable(&row_response, selected);
                                 ui.painter().rect(
@@ -336,10 +338,9 @@ impl LocalPasteApp {
                                     COLOR_TEXT_MUTED,
                                 );
 
-                                if row_response
-                                    .on_hover_text(sidebar_hover_text(paste))
-                                    .clicked()
-                                {
+                                if super::clicked_here(
+                                    row_response.on_hover_text(sidebar_hover_text(paste)),
+                                ) {
                                     if selection_blocked {
                                         self.set_selection_transition_blocked_status();
                                     } else {

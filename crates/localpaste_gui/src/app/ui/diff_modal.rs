@@ -118,9 +118,11 @@ impl LocalPasteApp {
                                 let selected_row = self.version_ui.diff_target_id.as_deref()
                                     == Some(item.id.as_str());
                                 let language = paste_list_language_label(&item);
-                                if super::list_row(ui, selected_row, &item.name, &language)
-                                    .clicked()
-                                {
+                                let row_id = ui.make_persistent_id(&item.id);
+                                let row = ui.scope_builder(egui::UiBuilder::new().id(row_id), |ui| {
+                                    super::list_row(ui, selected_row, &item.name, &language)
+                                });
+                                if super::clicked_here(row.inner) {
                                     pending_target = Some(item.id.clone());
                                 }
                             }

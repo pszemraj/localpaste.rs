@@ -3,6 +3,15 @@
 use super::style::{modal_chrome_style, COLOR_BG_TERTIARY, COLOR_BORDER, COLOR_TEXT_PRIMARY};
 use eframe::egui;
 
+/// Check the current hit rectangle too. egui hit tests the previous frame,
+/// so a refresh can move a paste between a pointer press and release.
+fn clicked_here(response: egui::Response) -> bool {
+    response.clicked()
+        && response
+            .interact_pointer_pos()
+            .is_none_or(|pos| response.interact_rect.contains(pos))
+}
+
 /// Requests query focus only when its widget can join the accessibility tree.
 ///
 /// Floating windows first render an invisible sizing pass. Focusing an input in
