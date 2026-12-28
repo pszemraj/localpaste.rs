@@ -20,6 +20,8 @@ pub(crate) enum CommandPaletteAction {
     ToggleProperties,
     RefreshList,
     Export,
+    BackupDatabase,
+    OpenBackupLocation,
     Duplicate,
     Copy,
     CopyLink,
@@ -162,6 +164,14 @@ impl LocalPasteApp {
                 | CommandPaletteAction::OpenHistoryModal
         );
         match action {
+            CommandPaletteAction::BackupDatabase => {
+                self.request_database_backup();
+                self.command_palette_open = false;
+            }
+            CommandPaletteAction::OpenBackupLocation => {
+                self.open_backup_location();
+                self.command_palette_open = false;
+            }
             CommandPaletteAction::Export => {
                 self.export_selected_paste();
                 self.command_palette_open = false;
@@ -342,6 +352,20 @@ impl LocalPasteApp {
             hint: "reload from the database".to_string(),
             action: CommandPaletteAction::RefreshList,
         });
+
+        for (label, action) in [
+            ("Backup database", CommandPaletteAction::BackupDatabase),
+            (
+                "Open backup location",
+                CommandPaletteAction::OpenBackupLocation,
+            ),
+        ] {
+            items.push(CommandPaletteItem {
+                label: label.into(),
+                hint: String::new(),
+                action,
+            });
+        }
 
         if query.is_empty() {
             return items;

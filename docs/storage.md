@@ -8,7 +8,7 @@ Pastes, folders, and version history are committed durably and survive restarts.
 
 - **Version history** is stored with the paste and persists across restarts. When a paste's content changes, the previous content is saved as a snapshot, subject to the interval and retention limits in [Version History Storage](#version-history-storage). Deleting a paste deletes its history, so history cannot bring a deleted paste back.
 - **Delete undo** is a short GUI affordance, not a recovery mechanism. The GUI holds a deleted paste for about ten seconds so Undo can restore it. Database startup and GUI backend reinitialization discard everything still held, including live undo tokens, and a delete through the API or CLI is permanent immediately.
-- **Backups** are separate database files, created by `localpaste --backup`, at each server start when `AUTO_BACKUP` is set, or before a startup repair, and never on a schedule ([deployment.md](deployment.md#backups)). Restoring a backup taken before the deletion is the only way to recover a deleted paste. A backup holds the pastes and history that existed when it was taken; undo data inside a backup is discarded when it is opened.
+- **Backups** are separate database files, created by the GUI’s **Backup database** action, by `localpaste --backup`, at each server start when `AUTO_BACKUP` is set, or before a startup repair, and never on a schedule ([deployment.md](deployment.md#backups)). Restoring a backup taken before the deletion is the only way to recover a deleted paste. A backup holds the pastes and history that existed when it was taken; undo data inside a backup is discarded when it is opened.
 
 ## Backend And File Layout
 

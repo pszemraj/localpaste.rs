@@ -1,5 +1,6 @@
 //! Background worker thread for database access.
 
+mod backup;
 mod folder;
 mod paste;
 mod query;
@@ -396,6 +397,14 @@ fn dispatch_command(state: &mut WorkerState, cmd: CoreCmd) -> bool {
         }
         CoreCmd::DeleteFolder { id } => {
             folder::handle_delete_folder(state, id);
+            true
+        }
+        CoreCmd::BackupDatabase { db_path } => {
+            backup::handle_backup_database(state, &db_path);
+            true
+        }
+        CoreCmd::OpenBackupLocation { db_path } => {
+            backup::handle_open_backup_location(state, db_path);
             true
         }
         CoreCmd::Shutdown { flush } => {

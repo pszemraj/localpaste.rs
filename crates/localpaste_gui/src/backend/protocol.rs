@@ -87,6 +87,10 @@ pub enum CoreCmd {
         left_text: String,
         right_text: String,
     },
+    /// Back up the live store from a committed database snapshot.
+    BackupDatabase { db_path: String },
+    /// Open the configured backup directory in the system file manager.
+    OpenBackupLocation { db_path: String },
     /// Gracefully stop the backend worker.
     ///
     /// When `flush` is true, the worker flushes pending database writes before
@@ -115,6 +119,8 @@ pub enum CoreCmd {
 /// Events produced by the backend worker and polled by the UI thread.
 #[derive(Debug)]
 pub enum CoreEvent {
+    /// Completed database backup with its published path or failure message.
+    DatabaseBackupFinished { result: Result<String, String> },
     /// Response containing the current paste list snapshot.
     PasteList { items: Vec<PasteSummary> },
     /// Response containing ranked search results.

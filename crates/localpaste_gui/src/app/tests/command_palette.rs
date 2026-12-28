@@ -74,3 +74,79 @@ fn command_palette_has_toolbar_actions_and_never_dispatches_paste_search() {
     );
     assert!(!harness.app.command_palette_open);
 }
+
+#[test]
+fn backup_palette_available_without_a_selection_and_waits_for_saves() {
+    let mut harness = make_app();
+    let app = &mut harness.app;
+    app.clear_selection();
+    app.command_palette_query = "backup".into();
+    let labels: Vec<_> = app
+        .command_palette_actions()
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+    assert_eq!(labels, ["Backup database", "Open backup location"]);
+
+    for (status, metadata_dirty, saving) in [
+        (SaveStatus::Dirty, false, false),
+        (SaveStatus::Saved, true, false),
+        (SaveStatus::Saving, false, true),
+    ] {
+        app.save_status = status;
+        app.metadata_dirty = metadata_dirty;
+        app.metadata_save_in_flight = saving;
+        app.request_database_backup();
+        assert!(!app.backup_pending);
+        assert!(harness.cmd_rx.is_empty());
+        assert!(app.status.as_ref().is_some_and(|status| status.alert));
+    }
+
+    app.save_status = SaveStatus::Saved;
+    app.metadata_save_in_flight = false;
+    app.request_database_backup();
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::BackupDatabase { db_path } if db_path == app.db_path
+    ));
+    assert!(app.backup_pending);
+    app.request_database_backup();
+    assert!(harness.cmd_rx.is_empty());
+    app.apply_event(CoreEvent::DatabaseBackupFinished {
+        result: Ok("finished.redb".into()),
+    });
+    assert!(!app.backup_pending);
+    assert_eq!(
+        app.status.as_ref().expect("success status").text,
+        "Backup saved to finished.redb"
+    );
+
+    app.open_backup_location();
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::OpenBackupLocation { db_path } if db_path == app.db_path
+    ));
+}
+
+#[test]
+fn backup_failure_and_backend_disconnect_clear_the_pending_request() {
+    let mut harness = make_app();
+    let app = &mut harness.app;
+    app.request_database_backup();
+    app.apply_event(CoreEvent::DatabaseBackupFinished {
+        result: Err("write failed".into()),
+    });
+    assert!(!app.backup_pending);
+    assert_eq!(
+        app.status.as_ref().expect("failure status").text,
+        "Backup failed: write failed"
+    );
+    app.request_database_backup();
+    assert!(app.backup_pending);
+    app.handle_backend_event_channel_disconnected();
+    assert!(!app.backup_pending);
+    assert_eq!(
+        app.status.as_ref().expect("failure status").text,
+        "Backup failed: backend unavailable"
+    );
+}

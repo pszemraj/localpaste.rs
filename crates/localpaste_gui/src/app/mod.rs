@@ -1,5 +1,6 @@
 //! Native egui app skeleton for the LocalPaste rewrite.
 
+mod database_backup;
 mod deferred_saves;
 mod delete_flow;
 mod editor;
@@ -188,6 +189,7 @@ pub(crate) struct LocalPasteApp {
     toasts: VecDeque<ToastMessage>,
     pending_undo_restore_tokens: HashSet<String>,
     export_result_rx: Option<mpsc::Receiver<ExportCompletion>>,
+    backup_pending: bool,
     save_status: SaveStatus,
     last_edit_at: Option<Instant>,
     save_in_flight: bool,

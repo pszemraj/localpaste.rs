@@ -162,6 +162,9 @@ impl LocalPasteApp {
     /// # Returns
     /// `Some` with the remaining bounded polling delay, or `None` when no short polling window is active.
     pub(super) fn backend_event_poll_repaint_after(&mut self, now: Instant) -> Option<Duration> {
+        if self.backup_pending {
+            return Some(BACKEND_EVENT_POLL_INTERVAL);
+        }
         let until = self.backend_event_poll_until?;
         if until <= now {
             self.backend_event_poll_until = None;
@@ -200,6 +203,9 @@ impl LocalPasteApp {
         {
             self.deferred_close_started_at = None;
             self.notify("Restore failed: backend unavailable.");
+        }
+        if self.backup_pending {
+            self.finish_database_backup(Err("backend unavailable".into()));
         }
         self.pending_editor_open = None;
         self.pending_picker_selection_pin = None;
@@ -255,6 +261,7 @@ impl LocalPasteApp {
         }
         self.on_version_event(&event);
         match event {
+            CoreEvent::DatabaseBackupFinished { result } => self.finish_database_backup(result),
             CoreEvent::PasteList { items } => {
                 self.query_perf.list_results_applied =
                     self.query_perf.list_results_applied.saturating_add(1);

@@ -173,6 +173,7 @@ impl LocalPasteApp {
             toasts: VecDeque::with_capacity(TOAST_LIMIT),
             pending_undo_restore_tokens: HashSet::new(),
             export_result_rx: None,
+            backup_pending: false,
             save_status: SaveStatus::Saved,
             last_edit_at: None,
             save_in_flight: false,

@@ -17,6 +17,11 @@ impl LocalPasteApp {
     /// Live replay preserves widget ownership and delivers clipboard output before
     /// saving a cut. A stalled load cancels closing without discarding its input.
     pub(super) fn finish_deferred_close(&mut self, ctx: &egui::Context) {
+        if self.backup_pending && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.notify("Database backup in progress. Close again once it finishes.");
+            return;
+        }
         let pending_input = self.restore_transition_active()
             || !self.deferred_discovery_events.is_empty()
             || self.deferred_editor_input_awaits_load()

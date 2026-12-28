@@ -848,6 +848,7 @@ fn backend_updates_paste_metadata() {
     expect_error_contains(&backend.evt_rx, "does not exist");
 }
 
+mod backup;
 mod folder;
 
 mod search_scopes;
