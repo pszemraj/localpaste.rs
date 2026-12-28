@@ -244,6 +244,7 @@ pub async fn create_paste(
         state.db.pastes.create(&paste)?;
     }
 
+    state.notify_api_mutation();
     Ok(maybe_with_folder_deprecation_headers(
         Json(paste),
         folder_field_used,
@@ -353,13 +354,17 @@ fn with_version_mutation(
     id: &str,
     apply: impl FnOnce() -> Result<Option<Paste>, AppError>,
 ) -> Result<Json<Paste>, HttpError> {
-    let _mutation_guard = crate::locks::acquire_paste_mutation_guard(
-        state.locks.as_ref(),
-        id,
-        "Paste is currently open for editing.",
-        None,
-    )?;
-    Ok(Json(apply()?.ok_or(AppError::NotFound)?))
+    let paste = {
+        let _mutation_guard = crate::locks::acquire_paste_mutation_guard(
+            state.locks.as_ref(),
+            id,
+            "Paste is currently open for editing.",
+            None,
+        )?;
+        apply()?.ok_or(AppError::NotFound)?
+    };
+    state.notify_api_mutation();
+    Ok(Json(paste))
 }
 
 /// Preview the snapshot removal count for a hard reset.
@@ -442,6 +447,7 @@ pub async fn duplicate_paste_version(
             req.name,
         )?
         .ok_or(AppError::NotFound)?;
+    state.notify_api_mutation();
     Ok(Json(paste))
 }
 
@@ -543,6 +549,7 @@ pub async fn update_paste(
             .ok_or(AppError::NotFound)?
     };
 
+    state.notify_api_mutation();
     Ok(maybe_with_folder_deprecation_headers(
         Json(updated),
         folder_field_used,
@@ -565,17 +572,19 @@ pub async fn delete_paste(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, HttpError> {
-    let (folder_guard, _mutation_guard) = crate::locks::acquire_folder_scoped_mutation_guards(
-        state.db.as_ref(),
-        state.locks.as_ref(),
-        &id,
-        "Paste is currently open for editing.",
-        None,
-    )?;
-    let deleted =
-        crate::db::TransactionOps::delete_paste_with_folder_locked(&state.db, &folder_guard, &id)?;
+    let deleted = {
+        let (folder_guard, _mutation_guard) = crate::locks::acquire_folder_scoped_mutation_guards(
+            state.db.as_ref(),
+            state.locks.as_ref(),
+            &id,
+            "Paste is currently open for editing.",
+            None,
+        )?;
+        crate::db::TransactionOps::delete_paste_with_folder_locked(&state.db, &folder_guard, &id)?
+    };
 
     if deleted {
+        state.notify_api_mutation();
         Ok(Json(serde_json::json!({ "success": true })))
     } else {
         Err(AppError::NotFound.into())

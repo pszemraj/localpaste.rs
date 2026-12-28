@@ -5,7 +5,7 @@ use std::{
     fs,
     net::SocketAddr,
     path::PathBuf,
-    sync::mpsc,
+    sync::{mpsc, Arc},
     thread::{self, JoinHandle},
 };
 use tokio::sync::oneshot;
@@ -21,6 +21,28 @@ pub struct EmbeddedServer {
 }
 
 impl EmbeddedServer {
+    /// Start an API server that notifies the host after each committed HTTP mutation.
+    ///
+    /// # Arguments
+    /// - `state`: Shared application state (config, db, locks).
+    /// - `allow_public`: Whether to allow cross-origin requests from any origin.
+    /// - `notify`: A brief callback that can run concurrently on server threads.
+    ///   It runs with mutation guards released and before the HTTP response.
+    ///
+    /// # Returns
+    /// A running [`EmbeddedServer`] with the bound address.
+    ///
+    /// # Errors
+    /// Returns an error if the runtime or server socket cannot be created.
+    pub fn start_with_mutation_callback(
+        mut state: AppState,
+        allow_public: bool,
+        notify: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, AppError> {
+        state.api_mutation_callback = Some(Arc::new(notify));
+        Self::start(state, allow_public)
+    }
+
     /// Start the API server on a background thread.
     ///
     /// The server binds to `BIND` or `127.0.0.1:PORT` from `Config`. If the
@@ -198,5 +220,158 @@ impl Drop for EmbeddedServer {
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{models::paste::Paste, Config, Database, LockOwnerId};
+    use localpaste_core::env::{env_lock, EnvGuard};
+    use reqwest::{RequestBuilder, StatusCode};
+    use serde_json::{json, Value};
+    use std::time::Duration;
+    use tempfile::TempDir;
+
+    async fn json_response(request: RequestBuilder, status: StatusCode) -> Value {
+        let response = request.send().await.expect("HTTP response");
+        assert_eq!(response.status(), status);
+        response.json().await.expect("JSON body")
+    }
+
+    #[tokio::test]
+    async fn mutation_callback_observes_only_committed_http_writes() {
+        let dir = TempDir::new().expect("temp dir");
+        let config = Config {
+            port: 0,
+            db_path: dir.path().join("db").to_string_lossy().into_owned(),
+            max_paste_size: 64,
+            auto_save_interval: 1000,
+            auto_backup: false,
+            search_case_sensitive: false,
+        };
+        let db = Database::new(&config.db_path).expect("open test DB");
+        let paste = Paste::new("original".into(), "test paste".into());
+        db.pastes.create(&paste).expect("seed paste");
+        let observer = db.share().expect("share DB");
+        let state = AppState::new(config, db);
+        let locks = state.locks.clone();
+        let observer_locks = locks.clone();
+        let paste_id = paste.id;
+        let observed_id = paste_id.clone();
+        let (tx, rx) = mpsc::channel();
+
+        let server = {
+            let _lock = env_lock().lock().expect("env lock");
+            let _bind = EnvGuard::remove("BIND");
+            EmbeddedServer::start_with_mutation_callback(state, false, move || {
+                let row = observer
+                    .pastes
+                    .get(&observed_id)
+                    .expect("read committed paste");
+                let unguarded = observer_locks.begin_mutation(&observed_id).is_ok();
+                tx.send((row.map(|paste| paste.content), unguarded))
+                    .expect("send observation");
+            })
+            .expect("start embedded server")
+        };
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .expect("HTTP client");
+        let base = format!("http://{}", server.addr());
+        let paste_url = format!("{base}/api/paste/{paste_id}");
+        let versions_url = format!("{paste_url}/versions");
+        let check_empty = || assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        let check_observation = |content: Option<&str>| {
+            let (observed, unlocked) = rx.try_recv().expect("mutation notification");
+            assert_eq!(observed.as_deref(), content);
+            assert!(
+                unlocked,
+                "API must release the mutation guard before notifying"
+            );
+            check_empty();
+        };
+
+        let owner = LockOwnerId::new("editor");
+        locks.acquire(&paste_id, &owner).expect("lock paste");
+        let update = || client.put(&paste_url).json(&json!({"content": "changed"}));
+        json_response(update(), StatusCode::LOCKED).await;
+        locks.release(&paste_id, &owner).expect("release paste");
+        json_response(
+            client.post(format!("{versions_url}/0/restore")),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        json_response(client.get(&paste_url), StatusCode::OK).await;
+        check_empty();
+
+        json_response(update(), StatusCode::OK).await;
+        check_observation(Some("changed"));
+        let versions = json_response(client.get(&versions_url), StatusCode::OK).await;
+        let target = &versions[0]["version_id_ms"];
+        let history_url = format!("{versions_url}/{target}");
+        let references = json!({"left": {"paste_id": paste_id}, "right": {"paste_id": paste_id}});
+        for route in ["diff", "equal"] {
+            json_response(
+                client.post(format!("{base}/api/{route}")).json(&references),
+                StatusCode::OK,
+            )
+            .await;
+        }
+        check_empty();
+
+        for (operation, content) in [
+            ("duplicate", "changed"),
+            ("restore", "original"),
+            ("reset-hard", "original"),
+        ] {
+            json_response(
+                client.post(format!("{history_url}/{operation}")),
+                StatusCode::OK,
+            )
+            .await;
+            check_observation(Some(content));
+        }
+
+        let folder = json_response(
+            client
+                .post(format!("{base}/api/folder"))
+                .json(&json!({"name": "folder"})),
+            StatusCode::OK,
+        )
+        .await;
+        check_observation(Some("original"));
+        let folder_id = folder["id"].as_str().expect("folder ID");
+        let folder_url = format!("{base}/api/folder/{folder_id}");
+        let foldered = json_response(
+            client
+                .post(format!("{base}/api/paste"))
+                .json(&json!({"content": "in folder", "folder_id": folder_id})),
+            StatusCode::OK,
+        )
+        .await;
+        check_observation(Some("original"));
+        let foldered_id = foldered["id"].as_str().expect("paste ID");
+        let foldered_url = format!("{base}/api/paste/{foldered_id}");
+        json_response(
+            client
+                .put(&folder_url)
+                .json(&json!({"name": "renamed folder"})),
+            StatusCode::OK,
+        )
+        .await;
+        check_observation(Some("original"));
+        json_response(client.delete(&folder_url), StatusCode::OK).await;
+        check_observation(Some("original"));
+        json_response(client.delete(&folder_url), StatusCode::NOT_FOUND).await;
+        let row = json_response(client.get(&foldered_url), StatusCode::OK).await;
+        assert!(row["folder_id"].is_null());
+        check_empty();
+
+        json_response(client.delete(&paste_url), StatusCode::OK).await;
+        check_observation(None);
+        json_response(client.delete(&paste_url), StatusCode::NOT_FOUND).await;
+        check_empty();
     }
 }

@@ -103,6 +103,7 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub config: Arc<Config>,
     pub locks: Arc<PasteLockManager>,
+    api_mutation_callback: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl AppState {
@@ -133,6 +134,13 @@ impl AppState {
             db: Arc::new(db),
             config: Arc::new(config),
             locks,
+            api_mutation_callback: None,
+        }
+    }
+
+    fn notify_api_mutation(&self) {
+        if let Some(notify) = &self.api_mutation_callback {
+            notify();
         }
     }
 }

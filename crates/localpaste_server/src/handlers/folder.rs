@@ -28,6 +28,7 @@ pub async fn create_folder(
 ) -> Result<Response, HttpError> {
     warn_folder_deprecation("POST /api/folder");
     let folder = create_folder_validated(&state.db, req.name, req.parent_id)?;
+    state.notify_api_mutation();
     Ok(with_folder_deprecation_headers(Json(folder)))
 }
 
@@ -68,6 +69,7 @@ pub async fn update_folder(
     warn_folder_deprecation("PUT /api/folder/:id");
     let folder = update_folder_validated(&state.db, &id, req.name, req.parent_id)?
         .ok_or(AppError::NotFound)?;
+    state.notify_api_mutation();
     Ok(with_folder_deprecation_headers(Json(folder)))
 }
 
@@ -95,6 +97,7 @@ pub async fn delete_folder(
             .map_err(crate::locks::map_folder_delete_lock_error)
     })?;
 
+    state.notify_api_mutation();
     Ok(with_folder_deprecation_headers(Json(
         serde_json::json!({ "success": true }),
     )))
