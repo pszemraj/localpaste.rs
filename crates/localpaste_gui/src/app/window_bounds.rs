@@ -21,67 +21,6 @@ fn max_texture_dimension_px(frame: &eframe::Frame) -> f32 {
         .unwrap_or(MAX_TEXTURE_DIMENSION_FALLBACK_PX)
 }
 
-fn clamped_size_for_texture_limit(
-    current_points: egui::Vec2,
-    pixels_per_point: f32,
-    min_points: egui::Vec2,
-    max_dimension_px: f32,
-) -> Option<egui::Vec2> {
-    if !pixels_per_point.is_finite()
-        || pixels_per_point <= 0.0
-        || !max_dimension_px.is_finite()
-        || max_dimension_px <= 0.0
-    {
-        return None;
-    }
-
-    let current_px = current_points * pixels_per_point;
-    if current_px.x <= max_dimension_px && current_px.y <= max_dimension_px {
-        return None;
-    }
-
-    let max_points = egui::vec2(
-        (max_dimension_px / pixels_per_point).max(1.0),
-        (max_dimension_px / pixels_per_point).max(1.0),
-    );
-    let min_clamp = egui::vec2(
-        min_points.x.min(max_points.x),
-        min_points.y.min(max_points.y),
-    );
-    let clamped = egui::vec2(
-        current_points.x.clamp(min_clamp.x, max_points.x),
-        current_points.y.clamp(min_clamp.y, max_points.y),
-    );
-    Some(clamped)
-}
-
-fn clamped_size_for_window_limit(
-    current_points: egui::Vec2,
-    min_points: egui::Vec2,
-    max_points: egui::Vec2,
-) -> Option<egui::Vec2> {
-    if !max_points.x.is_finite()
-        || !max_points.y.is_finite()
-        || max_points.x <= 0.0
-        || max_points.y <= 0.0
-    {
-        return None;
-    }
-    if current_points.x <= max_points.x && current_points.y <= max_points.y {
-        return None;
-    }
-
-    let max_points = egui::vec2(max_points.x.max(1.0), max_points.y.max(1.0));
-    let min_clamp = egui::vec2(
-        min_points.x.min(max_points.x),
-        min_points.y.min(max_points.y),
-    );
-    Some(egui::vec2(
-        current_points.x.clamp(min_clamp.x, max_points.x),
-        current_points.y.clamp(min_clamp.y, max_points.y),
-    ))
-}
-
 fn clamped_size_for_window_and_texture_limits(
     current_points: egui::Vec2,
     pixels_per_point: f32,
@@ -89,17 +28,34 @@ fn clamped_size_for_window_and_texture_limits(
     max_points: egui::Vec2,
     max_dimension_px: f32,
 ) -> Option<egui::Vec2> {
-    let window_clamped_points =
-        clamped_size_for_window_limit(current_points, min_points, max_points);
-    let texture_check_points = window_clamped_points.unwrap_or(current_points);
+    let mut limit = if max_points.x.is_finite()
+        && max_points.y.is_finite()
+        && max_points.x > 0.0
+        && max_points.y > 0.0
+    {
+        max_points
+    } else {
+        egui::Vec2::splat(f32::INFINITY)
+    };
+    if pixels_per_point.is_finite()
+        && pixels_per_point > 0.0
+        && max_dimension_px.is_finite()
+        && max_dimension_px > 0.0
+    {
+        let texture_limit = max_dimension_px / pixels_per_point;
+        limit.x = limit.x.min(texture_limit);
+        limit.y = limit.y.min(texture_limit);
+    }
+    if current_points.x <= limit.x && current_points.y <= limit.y {
+        return None;
+    }
 
-    clamped_size_for_texture_limit(
-        texture_check_points,
-        pixels_per_point,
-        min_points,
-        max_dimension_px,
-    )
-    .or(window_clamped_points)
+    let max_x = limit.x.max(1.0);
+    let max_y = limit.y.max(1.0);
+    Some(egui::vec2(
+        current_points.x.clamp(min_points.x.min(max_x), max_x),
+        current_points.y.clamp(min_points.y.min(max_y), max_y),
+    ))
 }
 
 /// Enforces viewport minimum size, monitor-sane maximum size, and GPU texture-size bounds.
@@ -140,27 +96,11 @@ pub(super) fn enforce_window_bounds(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        clamped_size_for_texture_limit, clamped_size_for_window_and_texture_limits,
-        clamped_size_for_window_limit,
-    };
+    use super::clamped_size_for_window_and_texture_limits;
     use eframe::egui;
 
-    fn assert_clamp_case(
-        current: egui::Vec2,
-        pixels_per_point: f32,
-        min: egui::Vec2,
-        max_dimension_px: f32,
-        expected: Option<egui::Vec2>,
-    ) {
-        assert_eq!(
-            clamped_size_for_texture_limit(current, pixels_per_point, min, max_dimension_px),
-            expected
-        );
-    }
-
     #[test]
-    fn no_clamp_when_within_texture_bounds() {
+    fn texture_clamp_depends_on_size_and_scale() {
         let min = egui::vec2(900.0, 600.0);
         let cases = [
             (egui::vec2(1000.0, 700.0), 1.0, None),
@@ -177,20 +117,41 @@ mod tests {
         ];
 
         for (current, pixels_per_point, expected) in cases {
-            assert_clamp_case(current, pixels_per_point, min, 8192.0, expected);
+            assert_eq!(
+                clamped_size_for_window_and_texture_limits(
+                    current,
+                    pixels_per_point,
+                    min,
+                    egui::Vec2::splat(f32::INFINITY),
+                    8192.0,
+                ),
+                expected
+            );
         }
     }
 
     #[test]
-    fn clamps_against_window_bounds_before_texture_bounds() {
+    fn logical_window_clamp_preserves_in_bounds_size() {
         let min = egui::vec2(900.0, 600.0);
         let max = egui::vec2(7680.0, 4320.0);
         assert_eq!(
-            clamped_size_for_window_limit(egui::vec2(8000.0, 5120.0), min, max),
+            clamped_size_for_window_and_texture_limits(
+                egui::vec2(8000.0, 5120.0),
+                1.0,
+                min,
+                max,
+                8192.0
+            ),
             Some(egui::vec2(7680.0, 4320.0))
         );
         assert_eq!(
-            clamped_size_for_window_limit(egui::vec2(5120.0, 2880.0), min, max),
+            clamped_size_for_window_and_texture_limits(
+                egui::vec2(5120.0, 2880.0),
+                1.0,
+                min,
+                max,
+                8192.0
+            ),
             None
         );
     }
