@@ -14,7 +14,7 @@ The headless server (`localpaste`) and the API embedded in the GUI read the same
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `DB_PATH` | `~/.cache/localpaste/db` (Windows: `%LOCALAPPDATA%\localpaste\db`) | Database directory; [storage.md](storage.md#backend-and-file-layout) lists the files it holds |
+| `DB_PATH` | [Platform data directory](storage.md#choosing-a-database) | Database directory; [storage.md](storage.md#backend-and-file-layout) lists the files it holds |
 | `PORT` | `38411` | Listener port used when `BIND` is unset |
 | `BIND` | unset | Listen address as `IP:port`, such as `127.0.0.1:3055` or `[::1]:3055` (hostnames are rejected); takes precedence over `PORT`. A non-loopback address requires `ALLOW_PUBLIC_ACCESS=1` |
 | `ALLOW_PUBLIC_ACCESS` | disabled | Allow a non-loopback `BIND` and CORS from any origin; see [Public Exposure](#public-exposure-not-recommended) |

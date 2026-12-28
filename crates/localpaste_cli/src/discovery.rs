@@ -204,11 +204,13 @@ fn discovery_server_is_localpaste(url: &reqwest::Url) -> bool {
     false
 }
 
-fn discovered_server_from_file_with_reachability<F>(is_reachable: F) -> Option<String>
+fn discovered_server_from_file_with_reachability<F>(
+    path: std::path::PathBuf,
+    is_reachable: F,
+) -> Option<String>
 where
     F: Fn(&reqwest::Url) -> bool,
 {
-    let path = localpaste_core::config::api_addr_file_path_from_env_or_default();
     let raw = std::fs::read_to_string(path).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -224,8 +226,12 @@ where
     Some(trimmed.to_string())
 }
 
-fn discovered_server_from_file() -> Option<String> {
-    discovered_server_from_file_with_reachability(discovery_server_is_localpaste)
+fn discovered_server_from_file() -> Result<Option<String>, String> {
+    let path = localpaste_core::config::api_addr_file_path_from_env_or_default()?;
+    Ok(discovered_server_from_file_with_reachability(
+        path,
+        discovery_server_is_localpaste,
+    ))
 }
 
 /// Describes how the CLI selected its server endpoint.
@@ -306,22 +312,25 @@ pub(super) async fn send_or_exit(
 ///
 /// # Returns
 /// The resolved server URL and the source used to choose it.
+///
+/// # Errors
+/// Returns an error if discovery cannot choose between default stores.
 pub(super) fn resolve_server_with_source(
     server: Option<String>,
     allow_discovery: bool,
-) -> (String, ServerResolutionSource) {
+) -> Result<(String, ServerResolutionSource), String> {
     if let Some(explicit) = localpaste_core::text::normalize_optional_nonempty(server) {
-        return (explicit, ServerResolutionSource::Explicit);
+        return Ok((explicit, ServerResolutionSource::Explicit));
     }
     if allow_discovery {
-        if let Some(discovered) = discovered_server_from_file() {
-            return (discovered, ServerResolutionSource::Discovery);
+        if let Some(discovered) = discovered_server_from_file()? {
+            return Ok((discovered, ServerResolutionSource::Discovery));
         }
     }
-    (
+    Ok((
         DEFAULT_CLI_SERVER_URL.to_string(),
         ServerResolutionSource::Default,
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -329,8 +338,11 @@ pub(super) fn resolve_server_with_source(
 ///
 /// # Returns
 /// The resolved server URL.
+///
+/// # Panics
+/// Panics if a test selects conflicting default stores.
 pub(super) fn resolve_server(server: Option<String>) -> String {
-    resolve_server_with_source(server, true).0
+    resolve_server_with_source(server, true).unwrap().0
 }
 
 /// Validates that a resolved server can be used as a base URL, exiting on failure.
@@ -376,13 +388,17 @@ pub(crate) mod test_exports {
     ///
     /// # Returns
     /// The discovered URL when the file exists, is non-empty, parses, and passes the predicate.
+    ///
+    /// # Panics
+    /// Panics if the test does not select a valid store.
     pub(crate) fn discovered_server_from_file_with_reachability<F>(
         is_reachable: F,
     ) -> Option<String>
     where
         F: Fn(&reqwest::Url) -> bool,
     {
-        super::discovered_server_from_file_with_reachability(is_reachable)
+        let path = localpaste_core::config::api_addr_file_path_from_env_or_default().unwrap();
+        super::discovered_server_from_file_with_reachability(path, is_reachable)
     }
 
     /// Returns the default-endpoint connection hint when a resolution source benefits from it.

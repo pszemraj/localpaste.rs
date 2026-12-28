@@ -85,7 +85,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let config = Config::from_env_strict().map_err(anyhow::Error::msg)?;
+    let mut config = Config::from_env_strict().map_err(anyhow::Error::msg)?;
     let db_exists_before_open = database_file_path(&config).is_file();
 
     if cli_flags.backup {
@@ -96,7 +96,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let database = Database::new(&config.db_path)?;
+    let database = config.open_database()?;
     localpaste_core::detection::prewarm();
 
     if config.auto_backup && db_exists_before_open {
@@ -143,9 +143,7 @@ fn print_help() {
     println!("  --backup          Create a backup of the database");
     println!("  --help            Show this help message");
     println!("\nEnvironment variables:");
-    println!(
-        "  DB_PATH           Database path (default: platform cache dir; Windows: %LOCALAPPDATA%\\\\localpaste\\\\db, Unix: ~/.cache/localpaste/db)"
-    );
+    println!("  DB_PATH           Database directory (default: platform data directory)");
     println!(
         "  PORT              Server port (default: {})",
         DEFAULT_PORT

@@ -480,7 +480,23 @@ impl Database {
             ))
         })?;
 
-        let owner_lock_guard = Some(Arc::new(lock::acquire_owner_lock_for_lifetime(path)?));
+        Self::open_locked(path, lock::acquire_owner_lock_for_lifetime(path)?)
+    }
+
+    /// Open a store without releasing the owner lock acquired during migration.
+    ///
+    /// # Arguments
+    /// - `path`: Directory covered by the guard.
+    /// - `guard`: Exclusive ownership of the store for the lifetime of the returned handle.
+    ///
+    /// # Returns
+    /// The opened database.
+    ///
+    /// # Errors
+    /// Returns an error if redb or startup repairs fail.
+    pub(crate) fn open_locked(path: &str, guard: lock::OwnerLockGuard) -> Result<Self, AppError> {
+        let db_dir = Path::new(path);
+        let owner_lock_guard = Some(Arc::new(guard));
         let db_file = db_dir.join(REDB_FILE_NAME);
         let db_file_existed = db_file.is_file();
         let db = match RedbDatabase::create(&db_file) {

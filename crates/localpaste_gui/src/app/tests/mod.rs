@@ -6,6 +6,7 @@ use crate::backend::{BackendHandle, CoreCmd, CoreEvent};
 use chrono::Utc;
 use crossbeam_channel::{unbounded, Receiver, Sender, TryRecvError};
 use eframe::App as _;
+use localpaste_core::Database;
 use localpaste_server::LockOwnerId;
 use syntect::util::LinesWithEndings;
 use tempfile::TempDir;

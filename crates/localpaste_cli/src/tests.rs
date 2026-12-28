@@ -46,7 +46,7 @@ impl DiscoveryTestEnv {
             None => EnvGuard::remove("LP_SERVER"),
         };
 
-        let discovery_path = api_addr_file_path_from_env_or_default();
+        let discovery_path = api_addr_file_path_from_env_or_default().unwrap();
         if let Some(parent) = discovery_path.parent() {
             std::fs::create_dir_all(parent).expect("create discovery dir");
         }
@@ -675,15 +675,16 @@ fn resolve_server_with_source_matrix_covers_precedence_and_no_discovery_mode() {
     with_discovery_env("source-matrix", None, |env| {
         let (discovered, _server) = bind_localpaste_discovery(env);
 
-        let explicit = resolve_server_with_source(Some("http://127.0.0.1:45556".to_string()), true);
+        let explicit =
+            resolve_server_with_source(Some("http://127.0.0.1:45556".to_string()), true).unwrap();
         assert_eq!(explicit.0, "http://127.0.0.1:45556");
         assert_eq!(explicit.1, ServerResolutionSource::Explicit);
 
-        let discovered_source = resolve_server_with_source(None, true);
+        let discovered_source = resolve_server_with_source(None, true).unwrap();
         assert_eq!(discovered_source.0, discovered);
         assert_eq!(discovered_source.1, ServerResolutionSource::Discovery);
 
-        let no_discovery = resolve_server_with_source(None, false);
+        let no_discovery = resolve_server_with_source(None, false).unwrap();
         assert_eq!(no_discovery.0, DEFAULT_CLI_SERVER_URL);
         assert_eq!(no_discovery.1, ServerResolutionSource::Default);
     });

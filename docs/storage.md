@@ -10,6 +10,20 @@ Pastes, folders, and version history are committed durably and survive restarts.
 - **Delete undo** is a short GUI affordance, not a recovery mechanism. The GUI holds a deleted paste for about ten seconds so Undo can restore it. Database startup and GUI backend reinitialization discard everything still held, including live undo tokens, and a delete through the API or CLI is permanent immediately.
 - **Backups** are separate database files, created by the GUI’s **Backup database** action, by `localpaste --backup`, at each server start when `AUTO_BACKUP` is set, or before a startup repair, and never on a schedule ([deployment.md](deployment.md#backups)). Restoring a backup taken before the deletion is the only way to recover a deleted paste. A backup holds the pastes and history that existed when it was taken; undo data inside a backup is discarded when it is opened.
 
+## Choosing a database
+
+A nonempty `DB_PATH` always selects that directory and disables automatic migration. Without it, new installations use the following locations.
+
+| Platform | Database directory |
+| --- | --- |
+| Linux | `$XDG_DATA_HOME/localpaste/db` when absolute, otherwise `~/.local/share/localpaste/db` |
+| macOS | `~/Library/Application Support/io.github.pszemraj.localpaste/db` |
+| Windows | `%LOCALAPPDATA%\localpaste\db` |
+
+On Linux and macOS, the GUI or standalone server automatically moves a lone default database from `~/.cache/localpaste/db` on first launch. It locks both locations, stages and opens a copy in the destination, and keeps the original as `data.redb.before-migration` in the old directory. Existing backups stay there too. Move any recovery files you want to keep out of the cache before clearing it. To recover, copy the original to a separate directory as `data.redb`, then open that directory using `DB_PATH`.
+
+If staging fails and the destination is empty, LocalPaste continues using the original. Close any other writer before retrying. If two distinct stores exist, startup and CLI discovery stop and report the paths. Set `DB_PATH` to choose one. This also applies if the move stops after publishing the copy but before retiring the original. `lpaste` discovery follows the active location without moving files. An explicit server URL or `--no-discovery` bypasses discovery.
+
 ## Backend And File Layout
 
 - Storage backend: `redb` 3.x.
@@ -54,7 +68,7 @@ A GUI delete moves the paste and its snapshots into the `deleted_*` tables in th
 
 ## Compatibility Policy
 
-LocalPaste is pre-stable: a database written by an earlier version is not guaranteed to open in a later one, and no migrations are provided. Startup rebuilds `pastes_meta` when its schema marker is missing or stale, but paste rows written in an older layout can make startup fail or leave the affected pastes unreadable, and a legacy sled directory (no `data.redb`) is refused with an error. If an existing database is rejected, point `DB_PATH` at a fresh directory.
+LocalPaste is pre-stable: a database written by an earlier version is not guaranteed to open in a later one, and moving the default directory does not convert old row formats. Startup rebuilds `pastes_meta` when its schema marker is missing or stale, but paste rows written in an older layout can make startup fail or leave the affected pastes unreadable, and a legacy sled directory (no `data.redb`) is refused with an error. If an existing database is rejected, point `DB_PATH` at a fresh directory.
 
 ### Startup Repair
 

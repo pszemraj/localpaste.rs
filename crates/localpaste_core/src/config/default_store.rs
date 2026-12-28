@@ -1,13 +1,138 @@
 //! Identifies the platform default paste store.
 
-use super::{default_db_path, expand_tilde};
+use super::{expand_tilde, resolve_home_dir};
+#[cfg(not(windows))]
+use crate::db::{looks_like_legacy_sled_layout, tables::REDB_FILE_NAME};
+#[cfg(not(windows))]
+use std::path::Path;
 use std::path::PathBuf;
+
+/// Resolve the platform data directory regardless of any existing databases.
+///
+/// # Returns
+/// The new default directory for this platform.
+pub(super) fn persistent_store() -> PathBuf {
+    let home = resolve_home_dir().unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|path| !path.to_string_lossy().trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".cache"))
+            .join("localpaste/db")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library/Application Support/io.github.pszemraj.localpaste/db")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share"))
+            .join("localpaste/db")
+    }
+}
+
+#[cfg(not(windows))]
+/// Recovery filename left next to the cache store after a successful move.
+pub(super) const RECOVERY: &str = "data.redb.before-migration";
+
+#[cfg(not(windows))]
+/// Locate the former non-Windows default.
+///
+/// # Returns
+/// The legacy directory even if it has not been created.
+pub(super) fn cache_store() -> PathBuf {
+    resolve_home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".cache/localpaste/db")
+}
+
+#[cfg(not(windows))]
+/// Check for an existing redb or legacy sled store.
+///
+/// # Arguments
+/// - `dir`: Candidate database directory.
+///
+/// # Returns
+/// Whether opening this location could affect existing data.
+///
+/// # Errors
+/// Returns an error if the directory cannot be inspected.
+pub(super) fn has_store(dir: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(dir.join(REDB_FILE_NAME)) {
+        Ok(_) => return Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Cannot inspect '{}': {e}", dir.display())),
+    }
+    if !dir
+        .try_exists()
+        .map_err(|e| format!("Cannot inspect '{}': {e}", dir.display()))?
+    {
+        return Ok(false);
+    }
+    looks_like_legacy_sled_layout(dir).map_err(|err| err.to_string())
+}
+
+/// Discovery is read-only. Only a writer starting the GUI or server can move a store.
+///
+/// # Returns
+/// The sole existing store or the persistent directory for a fresh install.
+///
+/// # Errors
+/// Fails on conflicting stores or inaccessible paths.
+pub(super) fn default_db_path() -> Result<String, String> {
+    let persistent = persistent_store();
+    #[cfg(not(windows))]
+    {
+        let cached = cache_store();
+        if has_store(&cached)? {
+            if !has_store(&persistent)? {
+                return path_string(cached);
+            }
+            let canonical = |dir: &Path| {
+                dir.canonicalize()
+                    .map_err(|e| format!("Cannot resolve '{}': {e}", dir.display()))
+            };
+            if canonical(&cached)? != canonical(&persistent)? {
+                return Err(format!(
+                    "Found LocalPaste databases in '{}' and '{}'. Set DB_PATH to the store you want to open. Neither store was changed.",
+                    cached.display(), persistent.display()));
+            }
+        } else if cached.join(RECOVERY).is_file() && !has_store(&persistent)? {
+            return Err(format!(
+                "Database missing from '{}'. A recovery copy exists at '{}'. Copy it to a separate directory as data.redb and set DB_PATH to that directory.",
+                persistent.display(), cached.join(RECOVERY).display()
+            ));
+        }
+    }
+    path_string(persistent)
+}
+
+/// Convert a database path without a lossy substitution.
+///
+/// # Arguments
+/// - `path`: Path selected for discovery or startup.
+///
+/// # Returns
+/// The path as a configuration string.
+///
+/// # Errors
+/// Fails when the path contains invalid Unicode.
+pub(super) fn path_string(path: PathBuf) -> Result<String, String> {
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| "Database directory must be valid Unicode".into())
+}
 
 /// Reports whether `db_path` names the platform default store.
 ///
 /// Both paths are compared after `~` expansion, through symlinks when they
 /// exist and as absolute paths otherwise, so spellings such as
-/// `~/.cache/localpaste/db/`, a relative path, or a symlink to the default
+/// `~/.local/share/localpaste/db/`, a relative path, or a symlink to the default
 /// directory still count as the default store.
 ///
 /// # Arguments
@@ -16,7 +141,7 @@ use std::path::PathBuf;
 /// # Returns
 /// `true` when `db_path` resolves to the same location as the default path.
 pub fn is_default_db_path(db_path: &str) -> bool {
-    resolve_location(db_path) == resolve_location(&default_db_path())
+    default_db_path().is_ok_and(|default| resolve_location(db_path) == resolve_location(&default))
 }
 
 /// Resolves `db_path` to the location that store comparisons use.
@@ -45,7 +170,8 @@ mod tests {
         let _home = EnvGuard::set("HOME", home_str);
         let _local_app_data = EnvGuard::set("LOCALAPPDATA", home_str);
         let _db_path = EnvGuard::remove("DB_PATH");
-        let default = PathBuf::from(default_db_path());
+        let _xdg = EnvGuard::remove("XDG_DATA_HOME");
+        let default = PathBuf::from(default_db_path().unwrap());
         assert!(default.starts_with(home.path()), "{}", default.display());
         run(home.path(), default);
     }
@@ -54,7 +180,7 @@ mod tests {
     fn default_store_matches_unset_db_path_and_trailing_separator() {
         with_temp_default_store(|home, default| {
             let default_str = default.to_str().expect("default path");
-            assert!(is_default_db_path(&db_path_from_env_or_default()));
+            assert!(is_default_db_path(&db_path_from_env_or_default().unwrap()));
             assert!(is_default_db_path(default_str));
             let trailing = format!("{default_str}{}", std::path::MAIN_SEPARATOR);
             assert!(is_default_db_path(&trailing));
@@ -69,8 +195,8 @@ mod tests {
     #[test]
     fn default_store_matches_tilde_relative_and_symlinked_spellings() {
         with_temp_default_store(|home, default| {
-            assert!(is_default_db_path("~/.cache/localpaste/db"));
-            assert!(is_default_db_path("~/.cache/localpaste/db/"));
+            let relative_home = default.strip_prefix(home).unwrap().display();
+            assert!(is_default_db_path(&format!("~/{relative_home}/")));
 
             std::fs::create_dir_all(&default).expect("create default store dir");
             let alias = home.join("alias-db");

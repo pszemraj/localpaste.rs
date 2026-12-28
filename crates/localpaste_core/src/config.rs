@@ -13,6 +13,8 @@ use crate::constants::{
 };
 
 mod default_store;
+mod migration;
+use default_store::default_db_path;
 pub use default_store::is_default_db_path;
 
 /// Runtime configuration for LocalPaste.
@@ -66,31 +68,13 @@ fn resolve_home_dir() -> Option<PathBuf> {
     std::env::current_dir().ok()
 }
 
-fn default_data_dir() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
-            if !local_app_data.trim().is_empty() {
-                return PathBuf::from(local_app_data).join("localpaste");
-            }
-        }
-    }
-
-    let home = resolve_home_dir().unwrap_or_else(|| PathBuf::from("."));
-    home.join(".cache").join("localpaste")
-}
-
-fn default_db_path() -> String {
-    default_data_dir().join("db").to_string_lossy().to_string()
-}
-
 fn normalize_db_path_value(raw: String, strict_empty: bool) -> Result<String, String> {
     let expanded = expand_tilde(raw);
     if expanded.trim().is_empty() {
         if strict_empty {
             Err("Environment variable DB_PATH is empty".to_string())
         } else {
-            let default = default_db_path();
+            let default = default_db_path()?;
             warn!(
                 "Environment variable DB_PATH is empty; using default {}",
                 default
@@ -108,10 +92,14 @@ fn normalize_db_path_value(raw: String, strict_empty: bool) -> Result<String, St
 ///
 /// # Returns
 /// The expanded `DB_PATH` value or the platform default path.
-pub fn db_path_from_env_or_default() -> String {
+///
+/// # Errors
+/// Returns an error if default stores conflict or cannot be inspected.
+pub fn db_path_from_env_or_default() -> Result<String, String> {
     match env::var("DB_PATH") {
-        Ok(value) => normalize_db_path_value(value, false).unwrap_or_else(|_| default_db_path()),
-        Err(_) => default_db_path(),
+        Ok(value) => normalize_db_path_value(value, false),
+        Err(env::VarError::NotPresent) => default_db_path(),
+        Err(_) => Err("DB_PATH must be valid Unicode".into()),
     }
 }
 
@@ -126,10 +114,7 @@ pub fn db_path_from_env_or_default() -> String {
 /// # Errors
 /// Returns an error when `DB_PATH` is present but empty after trimming.
 pub fn db_path_from_env_strict() -> Result<String, String> {
-    match env::var("DB_PATH") {
-        Ok(value) => normalize_db_path_value(value, true),
-        Err(_) => Ok(default_db_path()),
-    }
+    resolve_db_path_with_explicit_or_env(None, true)
 }
 
 /// Resolve a database path from an explicit CLI flag, `DB_PATH`, or the
@@ -160,7 +145,8 @@ pub fn resolve_db_path_with_explicit_or_env(
 
     match env::var("DB_PATH") {
         Ok(value) => normalize_db_path_value(value, true),
-        Err(_) if allow_default => Ok(default_db_path()),
+        Err(env::VarError::NotUnicode(_)) => Err("DB_PATH must be valid Unicode".into()),
+        Err(_) if allow_default => default_db_path(),
         Err(_) => Err(
             "database path is required; pass --db-path, set DB_PATH, or rerun with --allow-default-db"
                 .to_string(),
@@ -190,8 +176,13 @@ pub fn api_addr_file_path_for_db_path(db_path: &str) -> PathBuf {
 ///
 /// # Returns
 /// Path to the `.api-addr` discovery file.
-pub fn api_addr_file_path_from_env_or_default() -> PathBuf {
-    api_addr_file_path_for_db_path(db_path_from_env_or_default().as_str())
+///
+/// # Errors
+/// Returns an error when the database path cannot be selected.
+pub fn api_addr_file_path_from_env_or_default() -> Result<PathBuf, String> {
+    Ok(api_addr_file_path_for_db_path(
+        &db_path_from_env_or_default()?,
+    ))
 }
 
 fn parse_env_number_checked<T>(
@@ -488,9 +479,12 @@ impl Config {
     ///
     /// # Returns
     /// A populated [`Config`] with defaults applied when env vars are missing.
-    pub fn from_env() -> Self {
-        Self {
-            db_path: db_path_from_env_or_default(),
+    ///
+    /// # Errors
+    /// Returns an error if the database location is ambiguous or inaccessible.
+    pub fn from_env() -> Result<Self, String> {
+        Ok(Self {
+            db_path: db_path_from_env_or_default()?,
             port: parse_env_number("PORT", DEFAULT_PORT),
             max_paste_size: parse_env_number("MAX_PASTE_SIZE", DEFAULT_MAX_PASTE_SIZE),
             auto_save_interval: parse_env_number(
@@ -499,7 +493,7 @@ impl Config {
             ), // 2 seconds
             auto_backup: env_flag_enabled("AUTO_BACKUP"), // Default to false - backups should be explicit
             search_case_sensitive: env_flag_enabled("LOCALPASTE_SEARCH_CASE_SENSITIVE"),
-        }
+        })
     }
 
     /// Load configuration from environment variables in strict mode.
@@ -583,7 +577,7 @@ mod tests {
         let _max = EnvGuard::set("MAX_PASTE_SIZE", "-1");
         let _interval = EnvGuard::set("AUTO_SAVE_INTERVAL", "wat");
 
-        let config = Config::from_env();
+        let config = Config::from_env().unwrap();
         assert_eq!(config.port, DEFAULT_PORT);
         assert_eq!(config.max_paste_size, DEFAULT_MAX_PASTE_SIZE);
         assert_eq!(config.auto_save_interval, DEFAULT_AUTO_SAVE_INTERVAL_MS);
@@ -607,7 +601,7 @@ mod tests {
         let _lock = env_lock().lock().expect("env lock");
         let _db_path = EnvGuard::set("DB_PATH", "   ");
 
-        let permissive = db_path_from_env_or_default();
+        let permissive = db_path_from_env_or_default().unwrap();
         assert!(
             !permissive.trim().is_empty(),
             "permissive path should not preserve an empty DB_PATH"
@@ -708,7 +702,7 @@ mod tests {
 
         for (value, expected) in values {
             let _flag = EnvGuard::set(key, value);
-            let config = Config::from_env();
+            let config = Config::from_env().unwrap();
             assert_eq!(read_value(&config), expected, "value: {value}");
         }
     }
@@ -856,7 +850,7 @@ mod tests {
     }
 
     #[test]
-    fn config_default_db_path_uses_platform_cache_location() {
+    fn config_default_db_path_uses_platform_data_location() {
         let _lock = env_lock().lock().expect("env lock");
         let _db_path = EnvGuard::remove("DB_PATH");
 
@@ -868,7 +862,10 @@ mod tests {
         #[cfg(target_os = "windows")]
         let _home = EnvGuard::remove("HOME");
         #[cfg(not(target_os = "windows"))]
-        let _home = EnvGuard::set("HOME", "/tmp/localpaste-home");
+        let home = tempfile::tempdir().unwrap();
+        #[cfg(not(target_os = "windows"))]
+        let _home = EnvGuard::set("HOME", home.path().to_str().unwrap());
+        let _xdg = EnvGuard::remove("XDG_DATA_HOME");
 
         let _userprofile = EnvGuard::remove("USERPROFILE");
         let _homedrive = EnvGuard::remove("HOMEDRIVE");
@@ -878,13 +875,14 @@ mod tests {
         let expected = PathBuf::from(r"C:\Users\tester\AppData\Local")
             .join("localpaste")
             .join("db");
-        #[cfg(not(target_os = "windows"))]
-        let expected = PathBuf::from("/tmp/localpaste-home")
-            .join(".cache")
-            .join("localpaste")
-            .join("db");
+        #[cfg(target_os = "macos")]
+        let expected = home
+            .path()
+            .join("Library/Application Support/io.github.pszemraj.localpaste/db");
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let expected = home.path().join(".local/share/localpaste/db");
 
-        let config = Config::from_env();
+        let config = Config::from_env().unwrap();
         assert_eq!(PathBuf::from(config.db_path), expected);
     }
 }

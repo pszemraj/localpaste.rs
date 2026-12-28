@@ -15,8 +15,16 @@ impl LocalPasteApp {
     /// Returns an error if the database path is invalid or the underlying store
     /// cannot be opened.
     pub(crate) fn new() -> Result<Self, localpaste_core::AppError> {
-        let config = Config::from_env();
-        let db = Database::new(&config.db_path)?;
+        let mut config = Config::from_env().map_err(|message| {
+            // Desktop launchers may hide stderr. Show both paths before exiting.
+            rfd::MessageDialog::new()
+                .set_title("LocalPaste database selection")
+                .set_level(rfd::MessageLevel::Error)
+                .set_description(&message)
+                .show();
+            localpaste_core::AppError::StorageMessage(message)
+        })?;
+        let db = config.open_database()?;
         let version_history_limit = db.paste_version_retention_limit();
         info!("native GUI opened database at {}", config.db_path);
 

@@ -407,7 +407,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(timeout.get()))
         .build()?;
-    let (resolved_server, source) = resolve_server_with_source(server, !no_discovery);
+    let (resolved_server, source) = resolve_server_with_source(server, !no_discovery)?;
     let server = normalize_server(resolved_server);
     validate_server_base_or_exit(server.as_str());
     if timing {

@@ -126,6 +126,7 @@ mod tests {
         let home_dir = TempDir::new().expect("temp home");
         let home = home_dir.path().to_str().expect("home path");
         let _home = EnvGuard::set("HOME", home);
+        let _xdg = EnvGuard::remove("XDG_DATA_HOME");
         let _local_app_data = EnvGuard::set("LOCALAPPDATA", home);
         let _db_path = EnvGuard::remove("DB_PATH");
         run();
@@ -134,12 +135,12 @@ mod tests {
     #[test]
     fn default_database_keeps_eframe_default_gui_state_location() {
         with_temp_home(|| {
-            let db_path = Config::from_env().db_path;
+            let db_path = Config::from_env().unwrap().db_path;
             assert_eq!(gui_state_path_for_db_path(&db_path), None);
             #[cfg(unix)]
             {
-                let _db_path = EnvGuard::set("DB_PATH", "~/.cache/localpaste/db/");
-                let db_path = Config::from_env().db_path;
+                let _db_path = EnvGuard::set("DB_PATH", &format!("{db_path}/"));
+                let db_path = Config::from_env().unwrap().db_path;
                 assert_eq!(gui_state_path_for_db_path(&db_path), None);
             }
         });

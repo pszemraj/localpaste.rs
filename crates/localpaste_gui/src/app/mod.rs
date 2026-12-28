@@ -51,7 +51,7 @@ pub(super) use interaction_helpers::{
 };
 use localpaste_core::config::env_flag_enabled;
 use localpaste_core::models::paste::{Paste, SearchScope};
-use localpaste_core::{Config, Database};
+use localpaste_core::Config;
 use localpaste_server::{AppState, EmbeddedServer, LockOwnerId, PasteLockManager};
 use perf_trace::VirtualInputPerfStats;
 use shortcuts::{pressed_runtime_shortcuts, RuntimeShortcutAction};
