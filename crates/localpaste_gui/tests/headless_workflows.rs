@@ -99,6 +99,7 @@ fn backend_delete_undo_restores_content_and_version_history_headlessly() {
                 folder_id: None,
                 tags: None,
             },
+            None,
         )
         .expect("update seed paste")
         .expect("paste should exist for update");

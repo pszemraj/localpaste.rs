@@ -958,9 +958,11 @@ fn corrupt_rows_surface_serialization_errors_without_removal() {
             .update("corrupt-folder", "renamed".to_string(), Some(String::new()));
     assert!(matches!(folder_update, Err(AppError::Serialization(_))));
 
-    let paste_update = db
-        .pastes
-        .update("corrupt-paste", update_request(Some("x"), None, None, None));
+    let paste_update = db.pastes.update(
+        "corrupt-paste",
+        update_request(Some("x"), None, None, None),
+        None,
+    );
     assert!(matches!(paste_update, Err(AppError::Serialization(_))));
 
     let read_txn = db.db.begin_read().expect("begin read");

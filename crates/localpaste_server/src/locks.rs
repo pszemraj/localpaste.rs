@@ -189,23 +189,18 @@ pub fn update_paste_guarded(
         let destination = (!folder.is_empty()).then_some(folder);
         let (folder_guard, _mutation_guard) =
             acquire_folder_scoped_mutation_guards(db, locks, paste_id, LOCKED, owner_id)?;
-        crate::db::TransactionOps::move_paste_between_folders_locked(
-            db,
-            &folder_guard,
-            paste_id,
-            destination,
-            update,
-        )
-        .map_err(|err| {
-            localpaste_core::folder_ops::map_missing_folder_for_optional_request(
-                err,
-                destination,
-                "Folder",
-            )
-        })
+        db.pastes
+            .update(paste_id, update, Some((&folder_guard, destination)))
+            .map_err(|err| {
+                localpaste_core::folder_ops::map_missing_folder_for_optional_request(
+                    err,
+                    destination,
+                    "Folder",
+                )
+            })
     } else {
         let _mutation_guard = acquire_paste_mutation_guard(locks, paste_id, LOCKED, owner_id)?;
-        db.pastes.update(paste_id, update)
+        db.pastes.update(paste_id, update, None)
     }
 }
 

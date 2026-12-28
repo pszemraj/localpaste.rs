@@ -1,13 +1,12 @@
 //! Atomic cross-table transaction helpers for folder-affecting mutations.
 
 use super::folder::{read_assignable_folder, read_folder};
-use super::paste::{deserialize_paste, reverse_timestamp_key, write_paste_rows};
+use super::paste::write_paste_rows;
 use super::tables::{FOLDERS, FOLDERS_DELETING, PASTES};
 use super::Database;
 use crate::error::AppError;
 use crate::models::folder::Folder;
 use crate::models::paste::{Paste, UpdatePasteRequest};
-use redb::ReadableTable;
 use std::sync::MutexGuard;
 
 /// Atomic operations that update paste and folder rows together.
@@ -143,84 +142,7 @@ impl TransactionOps {
         update_req: UpdatePasteRequest,
     ) -> Result<Option<Paste>, AppError> {
         let guard = Self::acquire_folder_txn_guard(db)?;
-        Self::move_paste_between_folders_locked(db, &guard, paste_id, new_folder_id, update_req)
-    }
-
-    /// Move a paste between folders while holding a folder transaction guard.
-    ///
-    /// # Arguments
-    /// - `db`: Open database handle.
-    /// - `_folder_guard`: Active folder transaction guard for this critical section.
-    /// - `paste_id`: Paste id to update.
-    /// - `new_folder_id`: Destination folder id, or `None` for unfiled.
-    /// - `update_req`: Additional patch fields for the paste row.
-    ///
-    /// # Returns
-    /// `Ok(Some(paste))` when updated, `Ok(None)` when missing.
-    ///
-    /// # Errors
-    /// Returns an error when destination assignment is invalid, or when storage /
-    /// serialization operations fail.
-    pub fn move_paste_between_folders_locked(
-        db: &Database,
-        _folder_guard: &FolderTxnGuard<'_>,
-        paste_id: &str,
-        new_folder_id: Option<&str>,
-        mut update_req: UpdatePasteRequest,
-    ) -> Result<Option<Paste>, AppError> {
-        if let Some(request_folder_id) = update_req.folder_id.take() {
-            let normalized_request_folder = if request_folder_id.is_empty() {
-                None
-            } else {
-                Some(request_folder_id.as_str())
-            };
-            if normalized_request_folder != new_folder_id {
-                return Err(AppError::BadRequest(format!(
-                    "Move new_folder_id {:?} does not match update_req.folder_id {:?}",
-                    new_folder_id, normalized_request_folder
-                )));
-            }
-        }
-        let write_txn = db.db.begin_write()?;
-        let updated_paste = {
-            let mut pastes = write_txn.open_table(PASTES)?;
-            let mut folders = write_txn.open_table(FOLDERS)?;
-            let deleting = write_txn.open_table(FOLDERS_DELETING)?;
-
-            let Some(old_guard) = pastes.get(paste_id)? else {
-                return Ok(None);
-            };
-            let mut paste = deserialize_paste(old_guard.value())?;
-            let old_folder_id = paste.folder_id.take();
-            let old_recency_key = reverse_timestamp_key(paste.updated_at);
-            drop(old_guard);
-
-            let folder_changed = old_folder_id.as_deref() != new_folder_id;
-            let destination = if folder_changed {
-                new_folder_id
-                    .map(|id| read_assignable_folder(&folders, &deleting, id).map(|row| (id, row)))
-                    .transpose()?
-            } else {
-                None
-            };
-
-            db.pastes
-                .apply_patch_and_archive(&write_txn, paste_id, &mut paste, &update_req)?;
-            paste.folder_id = new_folder_id.map(str::to_string);
-            write_paste_rows(
-                &write_txn,
-                &mut pastes,
-                paste_id,
-                Some(old_recency_key),
-                Some(&paste),
-            )?;
-            if folder_changed {
-                apply_folder_count_transition(&mut folders, old_folder_id.as_deref(), destination)?;
-            }
-            Some(paste)
-        };
-
-        write_txn.commit()?;
-        Ok(updated_paste)
+        db.pastes
+            .update(paste_id, update_req, Some((&guard, new_folder_id)))
     }
 }

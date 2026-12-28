@@ -507,13 +507,9 @@ fn move_between_folders_rejects_conflicting_update_request_folder_id() {
         update.clone(),
     );
     let guard = TransactionOps::acquire_folder_txn_guard(db).expect("folder guard");
-    let locked = TransactionOps::move_paste_between_folders_locked(
-        db,
-        &guard,
-        &fixture.paste_id,
-        destination,
-        update,
-    );
+    let locked = db
+        .pastes
+        .update(&fixture.paste_id, update, Some((&guard, destination)));
     for result in [unlocked, locked] {
         assert!(
             matches!(result, Err(AppError::BadRequest(ref message)) if message.contains("does not match")),
@@ -898,6 +894,7 @@ fn direct_folder_affecting_paste_ops_are_rejected() {
                 folder_id: Some(String::new()),
                 tags: None,
             },
+            None,
         )
         .expect_err("direct folder update should be rejected");
     assert!(matches!(update_err, AppError::BadRequest(_)));

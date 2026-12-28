@@ -125,7 +125,7 @@ pub(super) fn update_existing_paste(
     context: &str,
 ) -> Paste {
     db.pastes
-        .update(paste_id, request)
+        .update(paste_id, request, None)
         .expect(context)
         .expect("paste exists")
 }
@@ -156,6 +156,7 @@ pub(super) fn seed_versioned_paste(db: &Database, name: &str) -> String {
                 folder_id: None,
                 tags: None,
             },
+            None,
         )
         .expect("update paste")
         .expect("paste exists");

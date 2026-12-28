@@ -352,13 +352,9 @@ pub fn reconcile_folder_invariants(db: &Database) -> Result<(), AppError> {
             folder_id: Some(String::new()),
             tags: None,
         };
-        let _ = TransactionOps::move_paste_between_folders_locked(
-            db,
-            &folder_guard,
-            &paste_id,
-            None,
-            update,
-        )?;
+        let _ = db
+            .pastes
+            .update(&paste_id, update, Some((&folder_guard, None)))?;
     }
     for folder in &folders {
         db.folders.set_count(

@@ -525,6 +525,7 @@ mod tests {
                     folder_id: None,
                     tags: None,
                 },
+                None,
             )
             .expect("update paste");
         let version_id = db
@@ -548,6 +549,7 @@ mod tests {
                     folder_id: None,
                     tags: None,
                 },
+                None,
             )
             .expect("update deleted paste");
         let deleted_version_id = db

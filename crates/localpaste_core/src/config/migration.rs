@@ -198,6 +198,7 @@ mod tests {
                         name: None,
                         folder_id: None,
                     },
+                    None,
                 )
                 .unwrap();
             drop(db);

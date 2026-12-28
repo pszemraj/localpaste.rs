@@ -11,6 +11,7 @@ use crate::{
         paste_version_retention_limit_from_env_or_default,
     },
     db::{
+        folder::read_assignable_folder,
         tables::*,
         transactions::{apply_folder_count_transition, FolderTxnGuard},
         versioning::decode_version_meta_list,
@@ -50,16 +51,6 @@ pub(crate) const META_SCHEMA_VERSION_KEY: &str = "__schema_version";
 pub(crate) const CURRENT_PASTES_META_SCHEMA_VERSION: u64 = 31;
 
 impl PasteDb {
-    fn reject_direct_folder_operation(
-        violates: bool,
-        message: &'static str,
-    ) -> Result<(), AppError> {
-        if violates {
-            return Err(AppError::BadRequest(message.to_string()));
-        }
-        Ok(())
-    }
-
     /// Initialize paste tables if they do not exist yet.
     ///
     /// # Returns
@@ -189,10 +180,11 @@ impl PasteDb {
     /// Returns an error when serialization fails, id already exists, or storage
     /// operations fail.
     pub fn create(&self, paste: &Paste) -> Result<(), AppError> {
-        Self::reject_direct_folder_operation(
-            paste.folder_id.is_some(),
-            "Direct folder assignment via PasteDb::create is not allowed; use TransactionOps::create_paste_with_folder",
-        )?;
+        if paste.folder_id.is_some() {
+            return Err(AppError::BadRequest(
+                "Direct folder assignment via PasteDb::create is not allowed; use TransactionOps::create_paste_with_folder".into(),
+            ));
+        }
         let write_txn = self.db.begin_write()?;
         write_paste_rows(
             &write_txn,
@@ -221,25 +213,38 @@ impl PasteDb {
         }
     }
 
-    /// Update a paste by id.
-    ///
-    /// This API only supports non-folder metadata/content updates. Use
-    /// [`crate::db::TransactionOps::move_paste_between_folders`] for folder moves.
+    /// Update a paste and any affected folder counts in one transaction.
     ///
     /// # Arguments
     /// - `id`: Paste id to update.
-    /// - `update`: Update payload.
+    /// - `update`: Patch fields. An explicit folder must agree with the move.
+    /// - `folder_move`: Guard and destination for a move, with `None` as the
+    ///   destination for Unfiled. Omit the move to keep the current folder.
     ///
     /// # Returns
     /// `Ok(Some(paste))` when updated, `Ok(None)` when missing.
     ///
     /// # Errors
-    /// Returns an error when storage access or serialization fails.
-    pub fn update(&self, id: &str, update: UpdatePasteRequest) -> Result<Option<Paste>, AppError> {
-        Self::reject_direct_folder_operation(
-            update.folder_id.is_some(),
-            "Direct folder updates via PasteDb::update are not allowed; use TransactionOps::move_paste_between_folders",
-        )?;
+    /// Returns an error for invalid folder assignments or storage failures.
+    pub fn update(
+        &self,
+        id: &str,
+        mut update: UpdatePasteRequest,
+        folder_move: Option<(&FolderTxnGuard<'_>, Option<&str>)>,
+    ) -> Result<Option<Paste>, AppError> {
+        if let Some(requested) = update.folder_id.take() {
+            let Some((_, destination)) = folder_move else {
+                return Err(AppError::BadRequest(
+                    "Folder updates require a folder transaction guard".into(),
+                ));
+            };
+            let requested = (!requested.is_empty()).then_some(requested.as_str());
+            if requested != destination {
+                return Err(AppError::BadRequest(format!(
+                    "Move new_folder_id {destination:?} does not match update_req.folder_id {requested:?}"
+                )));
+            }
+        }
         let write_txn = self.db.begin_write()?;
         let paste = {
             let mut pastes = write_txn.open_table(PASTES)?;
@@ -250,6 +255,17 @@ impl PasteDb {
             let old_recency_key = reverse_timestamp_key(paste.updated_at);
             drop(old_guard);
 
+            if let Some((_, destination)) =
+                folder_move.filter(|(_, id)| paste.folder_id.as_deref() != *id)
+            {
+                let mut folders = write_txn.open_table(FOLDERS)?;
+                let deleting = write_txn.open_table(FOLDERS_DELETING)?;
+                let target = destination
+                    .map(|id| read_assignable_folder(&folders, &deleting, id).map(|row| (id, row)))
+                    .transpose()?;
+                apply_folder_count_transition(&mut folders, paste.folder_id.as_deref(), target)?;
+                paste.folder_id = destination.map(str::to_owned);
+            }
             self.apply_patch_and_archive(&write_txn, id, &mut paste, &update)?;
             write_paste_rows(
                 &write_txn,
@@ -277,7 +293,7 @@ impl PasteDb {
     ///
     /// # Errors
     /// Returns an error when version rows cannot be opened, decoded or written.
-    pub(super) fn apply_patch_and_archive(
+    fn apply_patch_and_archive(
         &self,
         txn: &redb::WriteTransaction,
         id: &str,

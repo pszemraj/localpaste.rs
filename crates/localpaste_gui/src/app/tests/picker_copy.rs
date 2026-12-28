@@ -711,6 +711,7 @@ fn repeated_picker_copy_uses_the_latest_requested_snapshot() {
                 folder_id: None,
                 tags: None,
             },
+            None,
         )
         .unwrap();
     drop(mutation);

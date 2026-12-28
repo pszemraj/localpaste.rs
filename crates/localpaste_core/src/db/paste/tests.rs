@@ -70,6 +70,7 @@ fn diff_resolution_uses_one_read_snapshot_for_both_refs() {
                 folder_id: None,
                 tags: None,
             },
+            None,
         )
         .expect("update")
         .expect("paste exists");

@@ -592,7 +592,7 @@ fn meta_indexes_stay_consistent_after_update_and_delete() {
         tags: Some(vec!["tag".to_string()]),
     };
     db.pastes
-        .update(&paste_id, update)
+        .update(&paste_id, update, None)
         .expect("update")
         .expect("row");
 
