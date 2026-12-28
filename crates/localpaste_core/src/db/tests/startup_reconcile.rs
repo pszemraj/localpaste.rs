@@ -211,7 +211,7 @@ fn database_new_repairs_folder_count_drift_on_restart() {
         .expect("exists");
     let canonical_count = reopened
         .pastes
-        .list(100, Some(folder_id.clone()))
+        .list_canonical_ids_batch(100, Some(&folder_id))
         .expect("list")
         .len();
     assert_eq!(folder_after.paste_count, canonical_count);

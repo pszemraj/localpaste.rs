@@ -864,7 +864,10 @@ mod tests {
         assert_eq!(deleted_folders, 2, "all folders should be deleted");
 
         assert!(
-            db.pastes.list(10, None).expect("list pastes").is_empty(),
+            db.pastes
+                .list_canonical_ids_batch(10, None)
+                .expect("list pastes")
+                .is_empty(),
             "clear should remove canonical pastes"
         );
         assert!(

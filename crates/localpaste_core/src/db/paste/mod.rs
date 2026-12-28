@@ -488,48 +488,6 @@ impl PasteDb {
         Ok(Some(duplicate))
     }
 
-    /// List canonical paste rows sorted by `updated_at` descending.
-    ///
-    /// # Arguments
-    /// - `limit`: Maximum rows to return.
-    /// - `folder_id`: Optional folder filter.
-    ///
-    /// # Returns
-    /// Up to `limit` canonical rows in descending recency order.
-    ///
-    /// # Errors
-    /// Returns an error when storage access or deserialization fails.
-    pub fn list(&self, limit: usize, folder_id: Option<String>) -> Result<Vec<Paste>, AppError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-
-        let read_txn = self.db.begin_read()?;
-        let updated_table = read_txn.open_table(PASTES_BY_UPDATED)?;
-        let pastes_table = read_txn.open_table(PASTES)?;
-        let mut pastes = Vec::new();
-
-        for item in updated_table.iter()? {
-            let (key, _) = item?;
-            let (_, paste_id) = key.value();
-            let Some(paste_guard) = pastes_table.get(paste_id)? else {
-                continue;
-            };
-            let paste = deserialize_paste(paste_guard.value())?;
-            if let Some(ref fid) = folder_id {
-                if paste.folder_id.as_ref() != Some(fid) {
-                    continue;
-                }
-            }
-            pastes.push(paste);
-            if pastes.len() >= limit {
-                break;
-            }
-        }
-
-        Ok(pastes)
-    }
-
     /// Return up to `limit` canonical paste ids, optionally filtered by folder.
     ///
     /// # Arguments

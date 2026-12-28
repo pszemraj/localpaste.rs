@@ -217,7 +217,7 @@ fn backend_folder_move_and_api_folder_delete_race_preserves_folder_counts() {
     let target_list_len = env
         .db
         .pastes
-        .list(10, Some(target_id.clone()))
+        .list_canonical_ids_batch(10, Some(&target_id))
         .expect("target list")
         .len();
     assert_eq!(

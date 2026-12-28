@@ -381,7 +381,8 @@ fn exit_before_creation_ack_persists_the_retained_paste_once() {
     eframe::App::on_exit(app);
     drop(harness);
     let reopened = Database::new(&path).unwrap();
-    let saved = reopened.pastes.list(5, None).unwrap();
-    assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].content, "firstsecond");
+    let ids = reopened.pastes.list_canonical_ids_batch(5, None).unwrap();
+    assert_eq!(ids.len(), 1);
+    let saved = reopened.pastes.get(&ids[0]).unwrap().unwrap();
+    assert_eq!(saved.content, "firstsecond");
 }

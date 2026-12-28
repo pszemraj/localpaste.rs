@@ -593,13 +593,16 @@ fn duplicate_from_version_rejects_snapshot_exceeding_size_limit_without_creating
         err
     );
 
-    let stored = db.pastes.list(10, None).expect("list pastes");
+    let stored = db
+        .pastes
+        .list_canonical_ids_batch(10, None)
+        .expect("list pastes");
     assert_eq!(
         stored.len(),
         1,
         "failed duplicate must not create a new paste"
     );
-    assert_eq!(stored[0].id, source_id);
+    assert_eq!(stored[0], source_id);
 }
 
 #[test]
