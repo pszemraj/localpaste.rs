@@ -373,6 +373,65 @@ fn restore_archives_saved_head_and_draft_atomically_across_restart() {
 }
 
 #[test]
+fn restore_applies_metadata_draft_when_saved_body_exceeds_new_size_limit() {
+    let _lock = env_lock().lock().expect("env lock");
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("db");
+    let open = || {
+        with_db_init_test_lock(|| {
+            let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "2");
+            Database::new(path.to_str().unwrap()).unwrap()
+        })
+    };
+    let db = open();
+    let paste = Paste::new_with_language("A".into(), "original".into(), Some("rust".into()), true);
+    let id = &paste.id;
+    db.pastes.create(&paste).unwrap();
+    let saved_body = "body that was valid under the previous limit";
+    update_existing_paste(
+        &db,
+        id,
+        update_request(Some(saved_body), None, None, None),
+        "save outgoing body",
+    );
+    let target = db.pastes.list_versions(id, None).unwrap().unwrap()[0].version_id_ms;
+    db.pastes
+        .restore_version(
+            id,
+            target,
+            1,
+            Some(RestoreDraft {
+                content: saved_body.into(),
+                language: Some("rust".into()),
+                language_is_manual: true,
+                name: Some("renamed".into()),
+                tags: Some(vec!["kept".into()]),
+            }),
+        )
+        .unwrap()
+        .unwrap();
+    drop(db);
+
+    let db = open();
+    let head = db.pastes.get(id).unwrap().unwrap();
+    assert_eq!(head.content, "A");
+    assert_eq!(head.name, "renamed");
+    assert_eq!(head.tags, ["kept"]);
+    let versions = db.pastes.list_versions(id, None).unwrap().unwrap();
+    assert_eq!(
+        versions.len(),
+        2,
+        "the metadata-only draft adds no duplicate body"
+    );
+    let saved = db
+        .pastes
+        .get_version(id, versions[0].version_id_ms)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.content, saved_body);
+}
+
+#[test]
 fn hard_reset_prunes_surviving_older_versions_to_retention_limit() {
     let _lock = env_lock().lock().expect("env lock");
     let temp_dir = tempfile::TempDir::new().expect("temp dir");

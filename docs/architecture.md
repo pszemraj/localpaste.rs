@@ -64,7 +64,7 @@ List and search accept `limit` (default 50, maximum 100) without pagination. The
 | Method and suffix | Result |
 | --- | --- |
 | `POST /restore` | Restore in place and return the paste. No request body is needed. |
-| `POST /duplicate` | Return a new paste. Send an empty body or JSON such as `{"name":"recovered-snapshot"}`. Malformed JSON and invalid name types return `400`. |
+| `POST /duplicate` | Return a new paste. Send an empty body or a JSON object such as `{"name":"recovered-snapshot"}`. Other payload shapes, malformed JSON and invalid name types return `400`. |
 | `GET /reset-hard` | Preview the number of snapshots to remove in `snapshots_to_remove`. |
 | `POST /reset-hard` | Apply the reset and return the updated paste. |
 

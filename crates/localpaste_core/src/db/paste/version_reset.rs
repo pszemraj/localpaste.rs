@@ -91,7 +91,7 @@ impl PasteDb {
     /// # Arguments
     /// - `paste_id`: Canonical paste id.
     /// - `version_id_ms`: Historical snapshot to restore.
-    /// - `max_paste_size`: Byte limit for the target and unsaved draft.
+    /// - `max_paste_size`: Byte limit for the target and any unsaved body changes.
     /// - `draft`: Optional editor state to archive after the saved head.
     ///
     /// # Returns
@@ -159,7 +159,11 @@ impl PasteDb {
                     }
                 }
                 VersionAction::Restore(draft) => {
-                    if let Some(draft) = &draft {
+                    // The saved head can already exceed a lowered limit.
+                    if let Some(draft) = draft
+                        .as_ref()
+                        .filter(|draft| draft.content != paste.content)
+                    {
                         ensure_paste_content_size(&draft.content, max_paste_size)?;
                     }
                     // Record the saved head first, then the editor draft. Both bypass

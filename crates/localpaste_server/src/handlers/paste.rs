@@ -370,6 +370,12 @@ pub async fn duplicate_paste_version(
     let name = if body.is_empty() {
         None
     } else {
+        // Derived struct deserialization also accepts positional arrays.
+        if body.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+            return Err(
+                AppError::BadRequest("Duplicate request must be a JSON object".into()).into(),
+            );
+        }
         serde_json::from_slice::<DuplicateVersionRequest>(&body)
             .map_err(|err| AppError::BadRequest(format!("Invalid duplicate request: {err}")))?
             .name

@@ -47,6 +47,8 @@ A normal content edit archives the outgoing content as a snapshot in the same tr
 
 [Restore](cli-gui-workflows.md#restore-or-duplicate) replaces the body and language settings on the existing paste. The GUI also saves pending title and tag edits in that transaction. Restore archives the outgoing saved state and any distinct editor draft, even within the snapshot interval. It skips recovery snapshots that match the target or duplicate the most recent snapshot. Retention then keeps the newest snapshots across the old history and the new recovery snapshots. With a limit of one, only the newest snapshot survives.
 
+The current [paste size limit](security.md#request-size) applies to the target and unsaved body changes. Restore can archive a saved body that exceeds a lowered limit.
+
 Duplicating a snapshot creates an unfiled paste with the saved body and language settings, a new ID, no tags and no history. The source stays unchanged. Supply a name or let LocalPaste generate one.
 
 Hard reset discards the selected snapshot, newer snapshots and older snapshots that exceed retention. The selected body and language settings become the head. The outgoing state has no recovery snapshot. Preview the removal count before [applying a hard reset](cli-gui-workflows.md#preview-a-hard-reset).

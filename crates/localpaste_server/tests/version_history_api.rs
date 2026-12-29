@@ -10,10 +10,10 @@ use support::{setup_test_server, test_config_for_db_path, test_server_for_config
 use tempfile::TempDir;
 
 #[tokio::test]
+// Keep the server config isolated from tests that override retention via env vars.
 #[allow(clippy::await_holding_lock)]
-async fn test_duplicate_version_accepts_empty_body_and_uses_generated_name() {
+async fn duplicate_version_accepts_an_empty_body_or_a_json_object() {
     let _env_lock = env_lock().lock().expect("env lock");
-    let _interval_guard = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "1");
     let (server, _locks) = setup_test_server();
 
     let create_response = server
@@ -26,8 +26,6 @@ async fn test_duplicate_version_accepts_empty_body_and_uses_generated_name() {
     assert_eq!(create_response.status_code(), StatusCode::OK);
     let created: serde_json::Value = create_response.json();
     let paste_id = created["id"].as_str().unwrap().to_string();
-
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
 
     let update_response = server
         .put(&format!("/api/paste/{}", paste_id))
@@ -50,6 +48,11 @@ async fn test_duplicate_version_accepts_empty_body_and_uses_generated_name() {
         .json(&json!({"name": 123}))
         .await;
     assert_eq!(invalid.status_code(), StatusCode::BAD_REQUEST);
+    let invalid = server
+        .post(&duplicate_path)
+        .json(&json!(["array name"]))
+        .await;
+    assert_eq!(invalid.status_code(), StatusCode::BAD_REQUEST);
     let rows: Vec<serde_json::Value> = server.get("/api/pastes").await.json();
     assert_eq!(rows.len(), 1, "invalid input must not create a duplicate");
 
@@ -66,6 +69,14 @@ async fn test_duplicate_version_accepts_empty_body_and_uses_generated_name() {
             .is_empty(),
         "bodyless duplicate should still generate a valid paste name"
     );
+    let named = server
+        .post(&duplicate_path)
+        .json(&json!({"name": "named duplicate"}))
+        .await;
+    assert_eq!(named.status_code(), StatusCode::OK);
+    assert_eq!(named.json::<serde_json::Value>()["name"], "named duplicate");
+    let empty_object = server.post(&duplicate_path).json(&json!({})).await;
+    assert_eq!(empty_object.status_code(), StatusCode::OK);
 }
 
 #[tokio::test]
