@@ -419,8 +419,10 @@ pub fn parse_bool_env(name: &str, default: bool) -> bool {
 /// # Errors
 /// Returns an error when the variable is present but not a recognized boolean token.
 pub fn parse_bool_env_strict(name: &str, default: bool) -> Result<bool, String> {
-    let Ok(value) = env::var(name) else {
-        return Ok(default);
+    let value = match env::var(name) {
+        Ok(value) => value,
+        Err(env::VarError::NotPresent) => return Ok(default),
+        Err(env::VarError::NotUnicode(_)) => return Err(format!("{name} must be valid Unicode")),
     };
     parse_env_flag(&value).ok_or_else(|| {
         format!(

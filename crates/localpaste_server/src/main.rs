@@ -1,7 +1,9 @@
 //! Headless API server entrypoint.
 
+use anyhow::Context;
 use localpaste_core::DEFAULT_PORT;
 use localpaste_server::{config::Config, db::backup::BackupManager, serve_router, AppState};
+use std::env::VarError;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -39,9 +41,12 @@ fn runs_maintenance_mode(flags: CliFlags) -> bool {
     flags.backup
 }
 
-fn validate_bind_override(allow_public_access: bool) -> anyhow::Result<()> {
-    let Ok(raw) = std::env::var("BIND") else {
-        return Ok(());
+/// Resolve the headless listener, rejecting malformed or disallowed overrides.
+fn strict_bind_address(port: u16, allow_public_access: bool) -> anyhow::Result<SocketAddr> {
+    let raw = match std::env::var("BIND") {
+        Ok(raw) => raw,
+        Err(VarError::NotPresent) => return Ok(SocketAddr::from(([127, 0, 0, 1], port))),
+        Err(VarError::NotUnicode(_)) => anyhow::bail!("BIND must be valid Unicode"),
     };
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -56,7 +61,7 @@ fn validate_bind_override(allow_public_access: bool) -> anyhow::Result<()> {
             raw
         );
     }
-    Ok(())
+    Ok(parsed)
 }
 
 fn database_file_path(config: &Config) -> PathBuf {
@@ -82,16 +87,20 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let mut config = Config::from_env_strict().map_err(anyhow::Error::msg)?;
-    let db_exists_before_open = database_file_path(&config).is_file();
-
-    if cli_flags.backup {
-        run_backup(&config)?;
-    }
-
     if runs_maintenance_mode(cli_flags) {
-        return Ok(());
+        return run_backup(&config);
     }
 
+    let allow_public =
+        localpaste_server::config::parse_bool_env_strict("ALLOW_PUBLIC_ACCESS", false)
+            .map_err(anyhow::Error::msg)?;
+    let bind_addr = strict_bind_address(config.port, allow_public)?;
+    // A rejected listener must leave storage and existing backups alone.
+    let listener = tokio::net::TcpListener::bind(bind_addr)
+        .await
+        .with_context(|| format!("Could not bind to {bind_addr}"))?;
+
+    let db_exists_before_open = database_file_path(&config).is_file();
     let database = config.open_database()?;
     localpaste_core::detection::prewarm();
 
@@ -103,17 +112,12 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    let state = AppState::new(config.clone(), database);
+    let state = AppState::new(config, database);
 
-    let allow_public =
-        localpaste_server::config::parse_bool_env_strict("ALLOW_PUBLIC_ACCESS", false)
-            .map_err(anyhow::Error::msg)?;
-    validate_bind_override(allow_public)?;
     if allow_public {
         tracing::warn!("Public access enabled - server will accept requests from any origin");
     }
 
-    let bind_addr = localpaste_server::resolve_bind_address(&config, allow_public);
     if !bind_addr.ip().is_loopback() {
         tracing::warn!(
             "Binding to non-localhost address: {} - ensure proper security measures are in place",
@@ -121,7 +125,6 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
-    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     let actual_addr = listener.local_addr().unwrap_or(bind_addr);
     tracing::info!("LocalPaste running at http://{}", actual_addr);
 
@@ -208,7 +211,7 @@ async fn shutdown_signal() {
 mod tests {
     use super::{
         database_file_path, parse_cli_flags, run_backup, runs_maintenance_mode,
-        validate_bind_override, CliFlags,
+        strict_bind_address, CliFlags,
     };
     use localpaste_core::env::{env_lock, EnvGuard};
     use tempfile::TempDir;
@@ -318,18 +321,20 @@ mod tests {
     }
 
     #[test]
-    fn validate_bind_override_rejects_invalid_and_non_loopback_without_public_access() {
+    fn strict_bind_address_rejects_invalid_and_non_loopback_without_public_access() {
         let _lock = env_lock().lock().expect("env lock");
 
         let _bind = EnvGuard::set("BIND", "not-an-addr");
-        let err = validate_bind_override(false).expect_err("invalid bind should fail");
+        let err = strict_bind_address(0, false).expect_err("invalid bind should fail");
         assert!(err.to_string().contains("Invalid BIND"));
         drop(_bind);
 
         let _bind = EnvGuard::set("BIND", "0.0.0.0:38411");
-        let err = validate_bind_override(false).expect_err("non-loopback bind should fail");
+        let err = strict_bind_address(0, false).expect_err("non-loopback bind should fail");
         assert!(err.to_string().contains("ALLOW_PUBLIC_ACCESS=1"));
 
-        validate_bind_override(true).expect("public access should allow non-loopback bind");
+        let addr =
+            strict_bind_address(0, true).expect("public access should allow non-loopback bind");
+        assert_eq!(addr.to_string(), "0.0.0.0:38411");
     }
 }
