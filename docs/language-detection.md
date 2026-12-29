@@ -78,7 +78,7 @@ Structural evidence can override the label when assigning a kind. A runtime head
 
 A command-led paste starts with a recognized executable such as `git`, `cargo`, `npm`, `grep`, `rsync`, or `ffmpeg`, or a setup builtin such as `cd`, `export`, `source`, or `set`. Common words such as `find`, `cat`, and `open` are excluded.
 
-Unquoted function words, contractions, and sentence-ending punctuation indicate prose even alongside flags, paths, or operators. Quoted arguments and Git ranges such as `main..` bypass that check. Git needs a recognized subcommand or explicit shell syntax. A setup builtin with plain operands, such as `cd repo`, needs a following command. See the [shell command rules](../crates/localpaste_core/src/semantic/commands.rs).
+Unquoted function words, contractions, and sentence-ending punctuation indicate prose even alongside flags, paths, or operators. Quoted arguments and Git ranges such as `main..` bypass that check. Git needs a recognized subcommand or explicit shell syntax. A setup builtin with plain operands, such as `cd repo`, needs a following command. The detector joins escaped newlines before checking loop headers. A comment after `done` leaves the loop intact, while a `done` inside a comment cannot close it. See the [shell command rules](../crates/localpaste_core/src/semantic/commands.rs).
 
 `echo` and `printf` accept messages that start with a capital letter, quote, or variable expansion. A leading pronoun such as `I` and lowercase prose such as `echo chamber is a common expression` fail the standalone check. A separate non-setup command such as `git pull` lets `echo` or `printf` print any message in the same script.
 

@@ -743,6 +743,7 @@ fn command_has_comment_evidence(command: &str, explicit_arguments: bool) -> bool
 /// and at least two such lines are present.
 pub(crate) fn looks_like_shell_command_sequence(content: &str) -> bool {
     let sample = complete_line_prefix_by_bytes(content.trim(), TEXT_SAMPLE_MAX_BYTES);
+    let sample = control::join_continuations(sample);
     let has_leading_comment = sample.trim_start().starts_with('#');
     let has_leading_prompt = sample.trim_start().starts_with(['$', '%', '>']);
     let lines: Vec<&str> = sample
@@ -751,7 +752,7 @@ pub(crate) fn looks_like_shell_command_sequence(content: &str) -> bool {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .collect();
     let script = script_anchor(lines.iter().copied());
-    let whole_for = looks_like_shell_for_loop(&lines);
+    let whole_for = control::whole_for_candidate(&lines);
     let Some(control) = shell_control_lines(&lines, script, whole_for) else {
         return false;
     };
@@ -787,35 +788,6 @@ pub(crate) fn looks_like_shell_command_sequence(content: &str) -> bool {
     }
     commands >= 2
         || (commands == 1 && (has_leading_comment || has_leading_prompt) && explicit_single_command)
-}
-
-fn looks_like_shell_for_loop(lines: &[&str]) -> bool {
-    let mut lines = lines.iter().copied();
-    let Some(first) = lines.next().and_then(|line| line.strip_prefix("for ")) else {
-        return false;
-    };
-    let Some((name, values)) = first.split_once(" in ") else {
-        return false;
-    };
-    let name = name.trim();
-    if !name
-        .chars()
-        .next()
-        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
-        || !name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-        || values.trim().is_empty()
-    {
-        return false;
-    }
-    let mut has_do = values.contains("; do");
-    let mut last = first;
-    for line in lines {
-        has_do |= line == "do" || line.starts_with("do ");
-        last = line;
-    }
-    has_do && (last == "done" || last.ends_with("; done"))
 }
 
 /// Recognize a script: lines among which a listed command other than `echo`

@@ -458,6 +458,9 @@ fn shell_command_sequences_override_leading_setup_comments() {
         "cd repo\ngit submodule update\n",
         "git rev-parse HEAD\ngit blame README.md\n",
         "cd 'my repo'\r\ngit submodule update\r\n",
+        "for f in *.c; do cc \"$f\"; done # compile each source\n",
+        "for f in *.c; do\n    cc \"$f\"\ndone; # finished\n",
+        "for logfile in /var/log/app/*.log; do\n  while IFS= read -r line \\\n    && test -n \"$line\"; do\n    printf '%s\\n' \"$line\"\n  done < \"$logfile\"\ndone",
     ] {
         assert!(looks_like_shell_command_sequence(content), "{content}");
         assert_eq!(
@@ -477,6 +480,7 @@ fn shell_command_sequences_override_leading_setup_comments() {
         "cd albums are on the shelf/desk\ncargo check\n",
         "for item in a b; do\n  if true; then\n    echo \"$item\"\ndone",
         "for item in a b; do\n  if true; then # ignored; fi\n    echo \"$item\"\ndone",
+        "for f in *.c; do cc \"$f\" # ignored; done",
     ] {
         assert!(!looks_like_shell_command_sequence(content), "{content}");
     }

@@ -2,11 +2,29 @@
 //! inside command sequences.
 
 use super::{has_prose_grammar, line_is_command, strip_shell_prompt};
+use std::borrow::Cow;
 
 /// Shell keywords that open, continue, or close a control block.
 const CONTROL_KEYWORDS: &[&str] = &[
     "for", "while", "until", "if", "elif", "then", "else", "do", "done", "fi", "case", "esac",
 ];
+
+/// A complete `for NAME in ...` loop can run unlisted tools. Use the same
+/// statement boundaries as the block parser, which still validates the header,
+/// `do` and every nested block before accepting the candidate.
+///
+/// # Returns
+/// Whether the first and last statements could delimit a single loop.
+pub(super) fn whole_for_candidate(lines: &[&str]) -> bool {
+    lines.first().is_some_and(|line| {
+        line.starts_with("for ")
+            && statements(line)
+                .first()
+                .is_some_and(|header| header.contains(" in "))
+    }) && lines
+        .last()
+        .is_some_and(|line| statements(line).last() == Some(&"done"))
+}
 
 /// Classify each line as shell control syntax or an ordinary line.
 ///
@@ -37,7 +55,10 @@ pub(super) fn shell_control_lines(
     for line in lines {
         let line = strip_shell_prompt(line.trim().trim_matches('`'));
         let statements = statements(line);
-        let first = line.split_whitespace().next().unwrap_or_default();
+        let first = statements
+            .first()
+            .and_then(|s| s.split_whitespace().next())
+            .unwrap_or_default();
         let case_item =
             blocks.last().is_some_and(|(closer, _)| *closer == "esac") && first.ends_with(')');
         let closes_block = statements.len() > 1
@@ -53,9 +74,7 @@ pub(super) fn shell_control_lines(
             continue;
         }
         for statement in statements {
-            if !statement.is_empty()
-                && !control_statement(statement, &mut blocks, script, allow_unlisted)
-            {
+            if !control_statement(statement, &mut blocks, script, allow_unlisted) {
                 return None;
             }
         }
@@ -64,37 +83,100 @@ pub(super) fn shell_control_lines(
     blocks.is_empty().then_some(kinds)
 }
 
+/// Join escaped newlines before checking block headers. A backslash in a
+/// comment or single-quoted string leaves the next physical line independent.
+///
+/// # Returns
+/// The logical shell input, borrowing the sample when it has no line continuations.
+pub(super) fn join_continuations(sample: &str) -> Cow<'_, str> {
+    if !sample.contains("\\\n") && !sample.contains("\\\r\n") {
+        return Cow::Borrowed(sample);
+    }
+    let mut joined = String::with_capacity(sample.len());
+    let mut state = LineState::default();
+    for line in sample.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\r', '\n']);
+        let continued = body
+            .strip_suffix('\\')
+            .filter(|_| line.ends_with('\n') && scan_line(body, &mut state, |_| {}));
+        if let Some(prefix) = continued {
+            joined.push_str(prefix);
+        } else {
+            joined.push_str(line);
+            state = LineState::default();
+        }
+    }
+    Cow::Owned(joined)
+}
+
+#[test]
+fn only_unescaped_backslashes_outside_comments_and_single_quotes_join_lines() {
+    assert_eq!(join_continuations("a\\\nb\\\r\nc\\"), "abc\\");
+    assert_eq!(
+        join_continuations("\"first\\\ndon't\\\nstop\""),
+        "\"firstdon'tstop\""
+    );
+    assert_eq!(join_continuations("word\\\n#part\\\n2"), "word#part2");
+    for literal in ["# trailing \\\nnext", "'quoted\\\n'", "pair\\\\\nnext"] {
+        assert_eq!(join_continuations(literal), literal);
+    }
+}
+
 /// Split a control line at each `;` outside quotes and parentheses, so an
 /// arithmetic header `for ((i = 0; i < 3; i++))` and `echo "a; b"` stay whole.
 /// Ignore comments before splitting so a commented-out closer cannot end a block.
 fn statements(line: &str) -> Vec<&str> {
     let mut out = Vec::new();
-    let mut depth = 0i32;
-    let mut quote = None;
+    scan_line(line, &mut LineState::default(), |statement| {
+        if !statement.is_empty() {
+            out.push(statement);
+        }
+    });
+    out
+}
+
+/// Lexical context carried across escaped newlines within a logical shell line.
+#[derive(Default)]
+struct LineState {
+    depth: i32,
+    quote: Option<char>,
+    in_word: bool,
+}
+
+/// Emit trimmed statements and report whether an escape continues the line.
+fn scan_line<'a>(line: &'a str, state: &mut LineState, mut emit: impl FnMut(&'a str)) -> bool {
     let mut start = 0;
-    for (index, ch) in line.char_indices() {
-        match (quote, ch) {
-            (Some(open), _) if ch == open => quote = None,
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quote = Some(ch),
-            (None, '(') => depth += 1,
-            (None, ')') => depth -= 1,
-            (None, '#')
-                if depth == 0
-                    && (index == start || line[..index].ends_with(char::is_whitespace)) =>
-            {
-                out.push(line[start..index].trim());
-                return out;
+    let mut chars = line.char_indices();
+    while let Some((index, ch)) = chars.next() {
+        if ch == '\\' && state.quote != Some('\'') {
+            // An escaped character cannot end a quote, word or statement.
+            if chars.next().is_none() {
+                emit(line[start..].trim());
+                return true;
             }
-            (None, ';') if depth <= 0 => {
-                out.push(line[start..index].trim());
+            state.in_word = true;
+            continue;
+        }
+        match (state.quote, ch) {
+            (Some(open), _) if ch == open => state.quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => state.quote = Some(ch),
+            (None, '(') => state.depth += 1,
+            (None, ')') => state.depth -= 1,
+            (None, '#') if state.depth == 0 && !state.in_word => {
+                emit(line[start..index].trim());
+                return false;
+            }
+            (None, ';') if state.depth <= 0 => {
+                emit(line[start..index].trim());
                 start = index + 1;
             }
             _ => {}
         }
+        state.in_word = !ch.is_whitespace() && ch != ';';
     }
-    out.push(line[start..].trim());
-    out
+    emit(line[start..].trim());
+    false
 }
 
 /// Apply one `;`-separated statement of a control line to the open blocks.
