@@ -138,16 +138,15 @@ fn refused_version_overlay_selection_preserves_picker_pin_and_queued_state() {
         harness.app.version_ui.history_modal_open = history;
         harness.app.version_ui.diff_modal_open = !history;
         harness.app.pending_selection_id = Some("queued".into());
-        harness.app.pending_editor_open = Some(PendingEditorOpen {
-            target: EditorOpenTarget::Picker {
+        harness.app.pending_editor_open = Some(PendingEditorOpen::new(
+            EditorOpenTarget::Picker {
                 id: "queued".into(),
                 query: "needle".into(),
                 scope: SearchScope::Body,
                 case_sensitive: true,
             },
-            input_events: vec![egui::Event::Text("retained input".into())],
-            ready_epoch: None,
-        });
+            vec![egui::Event::Text("retained input".into())],
+        ));
         harness.app.pending_delete_id = Some("alpha".into());
 
         for target in ["beta", "alpha"] {
@@ -167,10 +166,12 @@ fn refused_version_overlay_selection_preserves_picker_pin_and_queued_state() {
                 }
             );
             assert_eq!(
-                opening.input_events,
-                vec![egui::Event::Text("retained input".into())]
+                opening.input_batches,
+                VecDeque::from([EditorInputBatch::Native(vec![egui::Event::Text(
+                    "retained input".into()
+                )])])
             );
-            assert!(opening.ready_epoch.is_none());
+            assert_eq!(opening.phase, EditorOpenPhase::Opening);
             assert!(harness.cmd_rx.try_recv().is_err());
         }
 

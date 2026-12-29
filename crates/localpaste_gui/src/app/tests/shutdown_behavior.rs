@@ -292,7 +292,7 @@ fn native_close_drains_loading_editor_input_before_saving() {
             vec![command_key_event(egui::Key::A), egui::Event::Cut]
         } else {
             harness.app.paste_into_editor(&ctx, vec!["tail".into()]);
-            vec![]
+            vec![egui::Event::Text("!".into())]
         };
         let output = run_full_update_with_input(&mut harness.app, &ctx, native_close_input(events));
         assert!(
@@ -318,13 +318,15 @@ fn native_close_drains_loading_editor_input_before_saving() {
                         .pending_editor_open
                         .as_ref()
                         .expect("retained input")
-                        .input_events
-                        .len(),
-                    2,
+                        .input_batches,
+                    VecDeque::from([EditorInputBatch::Native(vec![
+                        command_key_event(egui::Key::A),
+                        egui::Event::Cut
+                    ])]),
                     "canceling close must preserve the accepted commands"
                 );
             } else {
-                assert!(harness.app.pending_editor_paste.is_some());
+                assert!(harness.app.pending_editor_open.is_some());
             }
         }
 
@@ -349,11 +351,17 @@ fn native_close_drains_loading_editor_input_before_saving() {
             assert!(!output.viewport_output[&egui::ViewportId::ROOT]
                 .commands
                 .contains(&egui::ViewportCommand::CancelClose));
-        } else {
+        } else if cut {
             assert!(close_commands.contains(&egui::ViewportCommand::Close));
+        } else {
+            assert!(!close_commands.contains(&egui::ViewportCommand::Close));
+            let output = run_discovery_frame_once(&mut harness.app, &ctx, vec![]);
+            assert!(output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::Close));
         }
         let saved = save_on_exit_and_reopen(harness, &db_path);
-        assert_eq!(saved.content, if cut { "" } else { "existing\ntail" });
+        assert_eq!(saved.content, if cut { "" } else { "existing\ntail!" });
     }
 }
 

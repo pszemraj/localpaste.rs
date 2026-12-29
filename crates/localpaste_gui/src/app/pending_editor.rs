@@ -1,0 +1,271 @@
+//! Retain and replay input while ownership moves to a new editor.
+
+use super::ui::shortcut_help::discovery_escape;
+use super::*;
+
+/// The editor target and its initial caret placement after loading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum EditorOpenTarget {
+    /// The worker has yet to assign a paste id.
+    Creating(u64),
+    Created(String),
+    /// Start the first clipboard payload on a new last line.
+    Append(String),
+    Picker {
+        id: String,
+        query: String,
+        scope: SearchScope,
+        case_sensitive: bool,
+    },
+}
+
+/// One input slice, preserving clipboard deduplication and the point where Save runs.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum EditorInputBatch {
+    Native(Vec<egui::Event>),
+    Append(Vec<egui::Event>),
+}
+
+/// Ordered editor input follows the accepted target through any outgoing saves.
+#[derive(Debug, Clone)]
+pub(super) struct PendingEditorOpen {
+    pub(super) target: EditorOpenTarget,
+    pub(super) input_batches: VecDeque<EditorInputBatch>,
+    /// A later focus change must not be mistaken for fresh repair input.
+    after_replay: Vec<egui::Event>,
+    pub(super) phase: EditorOpenPhase,
+}
+
+/// Input belongs to the target until the outgoing save needs a repair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EditorOpenPhase {
+    Opening,
+    /// A Save immediately following queued edits still covers those edits.
+    SaveFailed,
+    /// Interaction with the outgoing draft keeps subsequent retries on it.
+    Repairing,
+    /// Only this loaded editor epoch may consume the queued input.
+    Ready(u64),
+}
+
+impl PendingEditorOpen {
+    /// Creates an editor open with any input already accepted for its target.
+    ///
+    /// # Arguments
+    /// - `target`: Paste or creation request that owns the editor input.
+    /// - `input_events`: Initial slice, or an empty vector when no input has been accepted.
+    ///
+    /// # Returns
+    /// The pending editor open before its target is ready for replay.
+    pub(super) fn new(target: EditorOpenTarget, input_events: Vec<egui::Event>) -> Self {
+        let mut input_batches = VecDeque::new();
+        if !input_events.is_empty() {
+            let batch = if matches!(target, EditorOpenTarget::Append(_)) {
+                EditorInputBatch::Append(input_events)
+            } else {
+                EditorInputBatch::Native(input_events)
+            };
+            input_batches.push_back(batch);
+        }
+        Self {
+            target,
+            input_batches,
+            after_replay: Vec::new(),
+            phase: EditorOpenPhase::Opening,
+        }
+    }
+
+    /// Identifies the intended editor.
+    ///
+    /// # Returns
+    /// The paste id once the backend has assigned it.
+    pub(super) fn id(&self) -> Option<&str> {
+        match &self.target {
+            EditorOpenTarget::Creating(_) => None,
+            EditorOpenTarget::Created(id)
+            | EditorOpenTarget::Append(id)
+            | EditorOpenTarget::Picker { id, .. } => Some(id),
+        }
+    }
+}
+
+/// Which interaction an event represents while the target is unavailable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingInput {
+    Insert,
+    Save,
+    Edit,
+    ChangeFocus,
+    Cancel,
+    Other,
+}
+
+impl PendingInput {
+    /// Classify once for both the normal load and failed-save paths.
+    fn from_event(event: &egui::Event) -> Self {
+        if discovery_escape(event) {
+            return Self::Cancel;
+        }
+        match shortcuts::runtime_shortcut_action(event) {
+            Some(RuntimeShortcutAction::PlainPaste | RuntimeShortcutAction::PasteIntoEditor) => {
+                Self::Insert
+            }
+            Some(RuntimeShortcutAction::Save) => Self::Save,
+            // Cmd+Backspace deletes to the line start in an editor.
+            Some(RuntimeShortcutAction::DeleteSelected) => Self::Edit,
+            Some(_) => Self::ChangeFocus,
+            None => match event {
+                egui::Event::PointerButton { pressed: true, .. } => Self::ChangeFocus,
+                // These can be large. Classify them without copying the payload.
+                egui::Event::Text(_) | egui::Event::Paste(_) => Self::Insert,
+                _ => match commands_from_events(std::slice::from_ref(event), true).first() {
+                    Some(
+                        VirtualInputCommand::InsertNewline
+                        | VirtualInputCommand::InsertTab
+                        | VirtualInputCommand::ImePreedit(_)
+                        | VirtualInputCommand::ImeCommit(_)
+                        | VirtualInputCommand::ImeDeleteSurrounding { .. },
+                    ) => Self::Insert,
+                    Some(_) => Self::Edit,
+                    None => Self::Other,
+                },
+            },
+        }
+    }
+}
+
+impl LocalPasteApp {
+    /// Holds editor events with their accepted target until its load completes.
+    pub(super) fn retain_pending_editor_input(&mut self, events: &mut Vec<egui::Event>) {
+        if self.keyboard_overlay_open() {
+            return;
+        }
+        let Some(opening) = self.pending_editor_open.as_mut() else {
+            return;
+        };
+        let failed = self.pending_selection_id.is_some()
+            && matches!(
+                opening.phase,
+                EditorOpenPhase::SaveFailed | EditorOpenPhase::Repairing
+            );
+        if failed {
+            if events.iter().any(discovery_escape) {
+                self.clear_pending_selection_request();
+                return;
+            }
+            if self.focus_editor_next || opening.phase == EditorOpenPhase::Repairing {
+                opening.phase = EditorOpenPhase::Repairing;
+                return;
+            }
+        } else if !opening.after_replay.is_empty() {
+            opening.after_replay.append(events);
+            return;
+        }
+        let mut incoming = std::mem::take(events).into_iter();
+        let mut retained = Vec::new();
+        while let Some(event) = incoming.next() {
+            let input = PendingInput::from_event(&event);
+            if failed {
+                // An asynchronous error can arrive in the middle of a word. Keep
+                // insertions together until an explicit gesture targets the draft.
+                match input {
+                    PendingInput::Insert if !opening.after_replay.is_empty() => {
+                        opening.after_replay.push(event);
+                        continue;
+                    }
+                    PendingInput::Insert | PendingInput::Other => {}
+                    PendingInput::Save => {
+                        // Retry the prerequisite now and save the queued edits on replay.
+                        events.push(event.clone());
+                    }
+                    _ => {
+                        opening.phase = EditorOpenPhase::Repairing;
+                        events.push(event);
+                        events.extend(incoming);
+                        break;
+                    }
+                }
+            }
+            if matches!(input, PendingInput::Cancel | PendingInput::ChangeFocus) {
+                // The target editor owns its accepted edits and Save. Deliver a later
+                // focus change only after those events have reached that editor.
+                if input != PendingInput::Cancel
+                    && (!opening.input_batches.is_empty() || !retained.is_empty())
+                    && !matches!(opening.target, EditorOpenTarget::Picker { .. })
+                {
+                    opening.after_replay.push(event);
+                    opening.after_replay.extend(incoming);
+                    break;
+                } else {
+                    self.pending_editor_open = None;
+                    events.push(event);
+                    events.extend(incoming);
+                    return;
+                }
+            }
+            if input != PendingInput::Other {
+                retained.push(event);
+            } else {
+                // Apply native focus immediately and preserve its position in the replay.
+                if matches!(event, egui::Event::WindowFocused(_)) {
+                    retained.push(event.clone());
+                }
+                events.push(event);
+            }
+        }
+        if !retained.is_empty() {
+            opening
+                .input_batches
+                .push_back(EditorInputBatch::Native(retained));
+        }
+    }
+
+    /// Replays the new editor's input only after all backend outcomes are reconciled.
+    pub(super) fn replay_pending_editor_input(&mut self, ctx: &egui::Context) {
+        if self.editor_shortcuts_blocked() {
+            return;
+        }
+        let Some(events) = self.take_ready_pending_editor_input() else {
+            return;
+        };
+        self.focus_editor_next = true;
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(VIRTUAL_EDITOR_ID)));
+        ctx.input_mut(|input| input.events.splice(0..0, events).for_each(drop));
+        if self.pending_editor_open.is_some() {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Takes one input slice retained with an editor open once its paste has loaded.
+    ///
+    /// # Returns
+    /// The retained events in arrival order, or `None` while the load is outstanding.
+    pub(super) fn take_ready_pending_editor_input(&mut self) -> Option<Vec<egui::Event>> {
+        let EditorOpenPhase::Ready(epoch) = self.pending_editor_open.as_ref()?.phase else {
+            return None;
+        };
+        let mut opening = self.pending_editor_open.take()?;
+        if epoch != self.active_buffer_epoch
+            || self.selected_id.as_deref() != opening.id()
+            || self.selected_paste.is_none()
+        {
+            return None;
+        }
+        let batch = opening.input_batches.pop_front()?;
+        if !opening.input_batches.is_empty() {
+            self.pending_editor_open = Some(opening);
+        } else if !opening.after_replay.is_empty() {
+            opening
+                .after_replay
+                .append(&mut self.deferred_discovery_events);
+            self.deferred_discovery_events = opening.after_replay;
+        }
+        Some(match batch {
+            EditorInputBatch::Native(events) => events,
+            EditorInputBatch::Append(mut events) => {
+                self.prepare_editor_append(&mut events);
+                events
+            }
+        })
+    }
+}

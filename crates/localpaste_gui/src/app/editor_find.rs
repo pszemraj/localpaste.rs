@@ -71,17 +71,22 @@ impl LocalPasteApp {
         if opening.id().is_none() {
             return false;
         }
-        if self.selected_id.as_deref() != opening.id() || opening.ready_epoch.is_some() {
+        if self.selected_id.as_deref() != opening.id()
+            || matches!(opening.phase, EditorOpenPhase::Ready(_))
+        {
             self.pending_editor_open = None;
             return false;
         }
-        self.focus_editor_next = true;
         let target = opening.target.clone();
-        if opening.input_events.is_empty() {
+        if opening.input_batches.is_empty() {
             self.pending_editor_open = None;
         } else {
-            opening.ready_epoch = Some(self.active_buffer_epoch);
+            opening.phase = EditorOpenPhase::Ready(self.active_buffer_epoch);
         }
+        if matches!(target, EditorOpenTarget::Append(_)) {
+            return false;
+        }
+        self.focus_editor_next = true;
         let EditorOpenTarget::Picker {
             query,
             scope,

@@ -227,91 +227,59 @@ impl LocalPasteApp {
         {
             return;
         }
-        match self.pending_editor_paste.as_mut() {
-            Some(pending) if pending.id == id => pending.texts.extend(texts),
-            _ => self.pending_editor_paste = Some(PendingEditorPaste { id, texts }),
+        let events = texts.into_iter().map(egui::Event::Paste).collect();
+        if let Some(opening) = self
+            .pending_editor_open
+            .as_mut()
+            .filter(|opening| opening.id() == Some(id.as_str()))
+        {
+            // An append from outside the editor can arrive while the outgoing
+            // draft needs repair. Keep the earlier edits and their save order.
+            opening
+                .input_batches
+                .push_back(EditorInputBatch::Append(events));
+            return;
         }
-        // A loaded target takes the text now, so placement never depends on load timing.
-        self.maybe_apply_pending_editor_paste(ctx);
+        self.pending_editor_open = Some(PendingEditorOpen::new(
+            EditorOpenTarget::Append(id.clone()),
+            events,
+        ));
+        if self
+            .selected_paste
+            .as_ref()
+            .is_some_and(|paste| paste.id == id)
+        {
+            self.finish_editor_open();
+            self.replay_pending_editor_input(ctx);
+        }
     }
 
-    /// Appends queued `Ctrl/Cmd+Shift+V` payloads once their target paste is loaded.
-    ///
-    /// Payloads apply in press order. The queue is dropped when selection
-    /// moves to a different paste first.
+    /// Moves the caret to the end and starts the first append payload on its own line.
     ///
     /// # Arguments
-    /// - `ctx`: Context used to apply the editor edit and request focus.
-    pub(super) fn maybe_apply_pending_editor_paste(&mut self, ctx: &egui::Context) {
-        if self.pending_editor_paste_target_loaded() && !self.editor_shortcuts_blocked() {
-            self.apply_pending_editor_paste(ctx);
-        }
-    }
-
-    /// Drops queued `Ctrl/Cmd+Shift+V` payloads whose target lost the selection.
-    ///
-    /// # Returns
-    /// `true` when payloads remain and their target paste is loaded in the editor.
-    pub(super) fn pending_editor_paste_target_loaded(&mut self) -> bool {
-        let Some(pending) = self.pending_editor_paste.as_ref() else {
-            return false;
-        };
-        let target = Some(pending.id.as_str());
-        if self.selected_id.as_deref() != target {
-            if self.pending_selection_id.as_deref() != target {
-                self.pending_editor_paste = None;
-            }
-            return false;
-        }
-        self.selected_paste.as_ref().map(|paste| paste.id.as_str()) == target
-    }
-
-    /// Appends the queued payloads to the end of the loaded target paste.
-    ///
-    /// # Arguments
-    /// - `ctx`: Context used to apply the editor edit and request focus.
-    pub(super) fn apply_pending_editor_paste(&mut self, ctx: &egui::Context) {
-        let Some(pending) = self.pending_editor_paste.take() else {
+    /// - `events`: First input slice, beginning with the clipboard payload to append.
+    pub(super) fn prepare_editor_append(&mut self, events: &mut [egui::Event]) {
+        let Some(egui::Event::Paste(text)) = events.first_mut() else {
             return;
         };
-        // A composition abandoned by clicking elsewhere would restore its old
-        // caret when the paste cancels it, so drop it before measuring the end.
+        // An abandoned composition can restore its old caret when canceled.
         if self.cancel_virtual_ime_preedit_if_active(Instant::now()) {
             self.mark_dirty();
         }
-        // An open Find bar selects its first hit in a newly loaded buffer when
-        // it next renders; settle that first so the append's caret placement wins.
         self.ensure_editor_find_matches_current();
-        let mut texts = pending.texts.into_iter();
-        let Some(mut text) = texts.next() else {
-            return;
-        };
-        let len = self.virtual_editor_buffer.len_chars();
-        if len > 0
+        self.editor_find.focus_requested = false;
+        let end = self.virtual_editor_buffer.len_chars();
+        self.virtual_editor_state.set_cursor(end, end);
+        if end > 0
             && !matches!(
                 self.virtual_editor_buffer
-                    .slice_chars(len - 1..len)
+                    .slice_chars(end - 1..end)
                     .as_str(),
                 "\n" | "\r"
             )
         {
-            // Appended text starts after the last line rather than extending it.
             text.insert(0, '\n');
         }
-        // Later payloads continue at the caret, like presses that arrive after
-        // the first has focused the editor, so each stays a separate undo step.
-        let commands: Vec<_> = [
-            VirtualInputCommand::MoveDocEnd { select: false },
-            VirtualInputCommand::Paste(text),
-        ]
-        .into_iter()
-        .chain(texts.map(VirtualInputCommand::Paste))
-        .collect();
-        if self.apply_virtual_commands(ctx, &commands).changed {
-            self.mark_dirty();
-        }
-        self.focus_editor_next = true;
-        ctx.request_repaint();
     }
 
     /// Returns whether a virtual paste command should be skipped due to explicit paste-as-new intent.

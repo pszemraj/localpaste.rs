@@ -11,8 +11,8 @@ mod selection_load;
 use super::delete_flow::PickerDeleteOutcome;
 use super::util::parse_tags_csv;
 use super::{
-    EditorOpenTarget, ExportCompletion, LocalPasteApp, MetadataDraftSnapshot, PendingEditorOpen,
-    SaveStatus, SidebarCollection, ToastAction, BACKEND_EVENT_POLL_INTERVAL,
+    EditorOpenPhase, EditorOpenTarget, ExportCompletion, LocalPasteApp, MetadataDraftSnapshot,
+    PendingEditorOpen, SaveStatus, SidebarCollection, ToastAction, BACKEND_EVENT_POLL_INTERVAL,
     BACKEND_EVENT_POLL_WINDOW, PALETTE_SEARCH_LIMIT, SEARCH_DEBOUNCE,
 };
 use crate::backend::{CoreCmd, CoreErrorSource, CoreEvent, PasteSummary};
@@ -533,7 +533,8 @@ impl LocalPasteApp {
                     && !self.metadata_save_in_flight
                     && self.save_status == SaveStatus::Saved
                     && !self.metadata_dirty;
-                if !self.creating_editor() {
+                // The pending editor owns its selection and any accepted input.
+                if self.pending_editor_open.is_none() {
                     if can_select_restored {
                         // An API edit may have committed since Undo. Load under the edit lock.
                         self.select_paste(paste_id);
@@ -710,11 +711,10 @@ impl LocalPasteApp {
             "Create failed: backend unavailable.",
         ) {
             self.clear_pending_selection_request();
-            self.pending_editor_open = Some(PendingEditorOpen {
-                target: EditorOpenTarget::Creating(request_id),
-                input_events: Vec::new(),
-                ready_epoch: None,
-            });
+            self.pending_editor_open = Some(PendingEditorOpen::new(
+                EditorOpenTarget::Creating(request_id),
+                Vec::new(),
+            ));
         }
     }
 

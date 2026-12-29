@@ -548,16 +548,25 @@ impl LocalPasteApp {
             self.set_picker_delete_transition_blocked_status();
             return;
         }
-        let opening = PendingEditorOpen {
-            target: EditorOpenTarget::Picker {
-                id: id.clone(),
-                query: self.paste_picker_query.trim().to_owned(),
-                scope: self.paste_picker_scope,
-                case_sensitive: env_flag_enabled("LOCALPASTE_SEARCH_CASE_SENSITIVE"),
-            },
-            input_events: Vec::new(),
-            ready_epoch: None,
-        };
+        // Reopening the same target must keep its queued edits and recovery state.
+        let opening = self
+            .pending_editor_open
+            .as_ref()
+            .filter(|opening| {
+                opening.id() == Some(id.as_str()) && !opening.input_batches.is_empty()
+            })
+            .cloned()
+            .unwrap_or_else(|| {
+                PendingEditorOpen::new(
+                    EditorOpenTarget::Picker {
+                        id: id.clone(),
+                        query: self.paste_picker_query.trim().to_owned(),
+                        scope: self.paste_picker_scope,
+                        case_sensitive: env_flag_enabled("LOCALPASTE_SEARCH_CASE_SENSITIVE"),
+                    },
+                    Vec::new(),
+                )
+            });
         if self.select_paste(id.clone()) {
             self.pending_editor_open = Some(opening);
             self.pending_picker_selection_pin = self

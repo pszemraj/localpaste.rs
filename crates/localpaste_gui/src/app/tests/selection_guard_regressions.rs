@@ -533,16 +533,15 @@ fn refused_mutating_target_preserves_hidden_document_and_pending_editor_input() 
     harness.app.pending_selection_id = Some("queued".into());
     harness.app.pending_picker_selection_pin = Some("queued".into());
     harness.app.pending_delete_id = Some("alpha".into());
-    harness.app.pending_editor_open = Some(PendingEditorOpen {
-        target: EditorOpenTarget::Picker {
+    harness.app.pending_editor_open = Some(PendingEditorOpen::new(
+        EditorOpenTarget::Picker {
             id: "alpha".into(),
             query: "needle".into(),
             scope: SearchScope::Body,
             case_sensitive: true,
         },
-        input_events: vec![egui::Event::Text("retained".into())],
-        ready_epoch: None,
-    });
+        vec![egui::Event::Text("retained".into())],
+    ));
     let locks = harness.app.locks.clone();
     let _mutation = locks.begin_mutation(["beta"], None).unwrap();
     let epoch = harness.app.active_buffer_epoch;
@@ -566,10 +565,12 @@ fn refused_mutating_target_preserves_hidden_document_and_pending_editor_input() 
         }
     );
     assert_eq!(
-        pending.input_events,
-        vec![egui::Event::Text("retained".into())]
+        pending.input_batches,
+        VecDeque::from([EditorInputBatch::Native(vec![egui::Event::Text(
+            "retained".into()
+        )])])
     );
-    assert!(pending.ready_epoch.is_none());
+    assert_eq!(pending.phase, EditorOpenPhase::Opening);
     // Reconcile the hidden document after unrelated previously accepted work ends.
     harness.app.pending_selection_id = None;
     harness.app.pending_picker_selection_pin = None;
@@ -770,11 +771,11 @@ fn native_paste_during_deferred_picker_open_retains_editor_paste_input() {
                 .pending_editor_open
                 .as_ref()
                 .unwrap()
-                .input_events,
-            vec![
+                .input_batches,
+            VecDeque::from([EditorInputBatch::Native(vec![
                 key_event(egui::Key::V, modifiers),
                 egui::Event::Paste("native payload".into())
-            ]
+            ])])
         );
         assert!(harness.cmd_rx.try_recv().is_err());
         assert_eq!(harness.app.active_snapshot(), before);

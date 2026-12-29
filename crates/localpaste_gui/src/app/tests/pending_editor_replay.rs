@@ -1,0 +1,346 @@
+//! Replay boundaries for input accepted while an editor target loads.
+
+use super::run_discovery_frame_once as one_frame;
+use super::*;
+
+/// Queue text for a newly created paste whose outgoing save has not finished.
+fn switch_waiting_for_save(harness: &mut TestHarness, ctx: &egui::Context, text: &str) {
+    let app = &mut harness.app;
+    app.mark_dirty();
+    app.create_new_paste();
+    let CoreCmd::CreatePaste { request_id, .. } = recv_cmd(&harness.cmd_rx) else {
+        panic!("missing create");
+    };
+    if !text.is_empty() {
+        one_frame(app, ctx, vec![egui::Event::Text(text.into())]);
+    }
+    let mut new = Paste::new(String::new(), "New".into());
+    new.id = "new".into();
+    app.apply_event(CoreEvent::PasteCreated {
+        request_id: Some(request_id),
+        paste: new,
+    });
+    assert!(
+        matches!(recv_cmd(&harness.cmd_rx), CoreCmd::UpdatePasteVirtual { id, .. } if id == "alpha")
+    );
+}
+
+fn fail_outgoing_save(app: &mut LocalPasteApp) {
+    app.apply_event(CoreEvent::Error {
+        source: crate::backend::CoreErrorSource::SaveContent,
+        message: "save failed".into(),
+    });
+}
+
+/// Retry the prerequisite save and deliver the resulting load to the intended editor.
+fn finish_switch_after_retry(h: &mut TestHarness, ctx: &egui::Context) {
+    let app = &mut h.app;
+    one_frame(app, ctx, vec![command_key_event(egui::Key::S)]);
+    assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual { id, .. } if id == "alpha"));
+    app.apply_event(CoreEvent::PasteSaved {
+        paste: app.selected_paste.clone().unwrap(),
+    });
+    let CoreCmd::GetPaste {
+        id,
+        selection_epoch,
+    } = recv_cmd(&h.cmd_rx)
+    else {
+        panic!("missing load after repair");
+    };
+    assert_eq!(id, "new");
+    let mut new = Paste::new(String::new(), "New".into());
+    new.id = id;
+    app.apply_event(CoreEvent::PasteLoaded {
+        paste: new,
+        selection_epoch,
+    });
+}
+
+#[test]
+fn a_save_error_cannot_split_typing_across_two_pastes() {
+    for prefix in ["", "newno"] {
+        let (mut h, _events) = make_app_with_event_tx();
+        let ctx = egui::Context::default();
+        h.app.focus_editor_next = true;
+        one_frame(&mut h.app, &ctx, vec![]);
+        let original = h.app.active_snapshot();
+        switch_waiting_for_save(&mut h, &ctx, prefix);
+        fail_outgoing_save(&mut h.app);
+        let suffix = &"newnote"[prefix.len()..];
+        one_frame(
+            &mut h.app,
+            &ctx,
+            vec![
+                egui::Event::Text(suffix.into()),
+                command_key_event(egui::Key::S),
+            ],
+        );
+        assert_eq!(h.app.active_snapshot(), original);
+        assert!(
+            matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual { id, .. } if id == "alpha")
+        );
+        fail_outgoing_save(&mut h.app);
+        // Retrying alone does not move subsequent typing back to the old paste.
+        one_frame(&mut h.app, &ctx, vec![egui::Event::Text("!".into())]);
+        assert_eq!(h.app.active_snapshot(), original);
+        one_frame(&mut h.app, &ctx, vec![command_key_event(egui::Key::A)]);
+        finish_switch_after_retry(&mut h, &ctx);
+        if !prefix.is_empty() {
+            one_frame(&mut h.app, &ctx, vec![]);
+            assert_eq!(h.app.active_snapshot(), prefix);
+        }
+        one_frame(&mut h.app, &ctx, vec![]);
+        assert_eq!(h.app.active_snapshot(), "newnote");
+        assert!(
+            matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual { id, content, .. } if id == "new" && content == "newnote")
+        );
+        one_frame(&mut h.app, &ctx, vec![]);
+        assert_eq!(h.app.active_snapshot(), "newnote!");
+    }
+}
+
+#[test]
+fn append_during_repair_preserves_earlier_edits_for_the_same_target() {
+    let (mut h, _events) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    switch_waiting_for_save(&mut h, &ctx, "first");
+    let app = &mut h.app;
+    fail_outgoing_save(app);
+    one_frame(app, &ctx, vec![command_key_event(egui::Key::F)]);
+    run_discovery_frame_with_modifiers(
+        app,
+        &ctx,
+        vec![egui::Event::Paste("second".into())],
+        primary_command_modifiers() | egui::Modifiers::SHIFT,
+    );
+    let opening = app.pending_editor_open.as_ref().unwrap();
+    assert_eq!(opening.id(), Some("new"));
+    assert_eq!(opening.phase, EditorOpenPhase::Repairing);
+    assert_eq!(opening.input_batches.len(), 2);
+    finish_switch_after_retry(&mut h, &ctx);
+    let app = &mut h.app;
+    one_frame(app, &ctx, vec![]);
+    one_frame(app, &ctx, vec![]);
+    assert_eq!(app.active_snapshot(), "first\nsecond");
+}
+
+#[test]
+fn choosing_the_queued_paste_in_the_picker_keeps_its_edits_during_repair() {
+    let (mut h, _events) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    switch_waiting_for_save(&mut h, &ctx, "first");
+    let app = &mut h.app;
+    fail_outgoing_save(app);
+    one_frame(
+        app,
+        &ctx,
+        vec![key_event(
+            egui::Key::K,
+            primary_command_modifiers() | egui::Modifiers::SHIFT,
+        )],
+    );
+    assert!(app.paste_picker_open);
+    app.open_palette_selection("new".into());
+    assert!(!app.paste_picker_open);
+    assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual { id, .. } if id == "alpha"));
+    fail_outgoing_save(app);
+    assert_eq!(app.pending_selection_id.as_deref(), Some("new"));
+    finish_switch_after_retry(&mut h, &ctx);
+    one_frame(&mut h.app, &ctx, vec![]);
+    assert_eq!(h.app.active_snapshot(), "first");
+}
+
+#[test]
+fn a_focus_change_deferred_before_an_error_waits_through_repair() {
+    let (mut h, _events) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    switch_waiting_for_save(&mut h, &ctx, "first");
+    let app = &mut h.app;
+    one_frame(app, &ctx, vec![command_key_event(egui::Key::N)]);
+    fail_outgoing_save(app);
+    one_frame(app, &ctx, vec![]);
+    assert!(h.cmd_rx.is_empty(), "new must wait for the first editor");
+    finish_switch_after_retry(&mut h, &ctx);
+    let app = &mut h.app;
+    one_frame(app, &ctx, vec![]);
+    assert_eq!(app.active_snapshot(), "first");
+    for _ in 0..3 {
+        one_frame(app, &ctx, vec![]);
+    }
+    assert!(h
+        .cmd_rx
+        .try_iter()
+        .any(|cmd| matches!(cmd, CoreCmd::CreatePaste { .. })));
+}
+
+#[test]
+fn delete_undo_ack_keeps_input_for_the_opening_picker_result() {
+    for outgoing_dirty in [false, true] {
+        let (mut harness, _events) = make_app_with_event_tx();
+        let ctx = egui::Context::default();
+        let app = &mut harness.app;
+        app.notify(
+            "Paste deleted.",
+            Some(ToastAction::UndoDelete {
+                undo_token: "undo-restored".into(),
+            }),
+        );
+        app.restore_deleted_paste("undo-restored".into());
+        assert!(matches!(
+            recv_cmd(&harness.cmd_rx),
+            CoreCmd::RestoreDeletedPaste { undo_token } if undo_token == "undo-restored"
+        ));
+        if outgoing_dirty {
+            set_active_content(app, "outgoing draft");
+            app.save_status = SaveStatus::Dirty;
+        }
+        app.open_palette_selection("picked".into());
+        let first = recv_cmd(&harness.cmd_rx);
+        let load = if outgoing_dirty {
+            assert!(matches!(first, CoreCmd::UpdatePasteVirtual { id, .. } if id == "alpha"));
+            None
+        } else {
+            Some(first)
+        };
+        one_frame(app, &ctx, vec![egui::Event::Text("for picked".into())]);
+        assert!(app.pending_editor_open.as_ref().is_some_and(|opening| {
+            opening.id() == Some("picked") && !opening.input_batches.is_empty()
+        }));
+
+        let mut restored = Paste::new("restored content".into(), "Restored".into());
+        restored.id = "restored".into();
+        app.apply_event(CoreEvent::PasteRestored {
+            paste: restored,
+            undo_token: "undo-restored".into(),
+        });
+        assert_eq!(
+            app.pending_editor_open
+                .as_ref()
+                .and_then(PendingEditorOpen::id),
+            Some("picked"),
+            "delete undo must leave the pending editor in charge of its input"
+        );
+        assert!(app.all_pastes.iter().any(|paste| paste.id == "restored"));
+        assert!(matches!(
+            recv_cmd(&harness.cmd_rx),
+            CoreCmd::ListPastes { .. }
+        ));
+        let load = load.unwrap_or_else(|| {
+            let mut outgoing = Paste::new("outgoing draft".into(), "Alpha".into());
+            outgoing.id = "alpha".into();
+            app.apply_event(CoreEvent::PasteSaved { paste: outgoing });
+            recv_cmd(&harness.cmd_rx)
+        });
+        let CoreCmd::GetPaste {
+            id,
+            selection_epoch,
+        } = load
+        else {
+            panic!("expected pending picker paste to load");
+        };
+        assert_eq!(id, "picked");
+        let mut picked = Paste::new(String::new(), "Picked".into());
+        picked.id = id;
+        app.apply_event(CoreEvent::PasteLoaded {
+            paste: picked,
+            selection_epoch,
+        });
+        one_frame(app, &ctx, vec![]);
+        assert_eq!(app.selected_id.as_deref(), Some("picked"));
+        assert_eq!(app.active_snapshot(), "for picked");
+        assert!(app.pending_editor_open.is_none());
+    }
+}
+
+#[test]
+fn delayed_picker_open_replays_two_native_cuts_separately() {
+    let (mut harness, _events) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    let app = &mut harness.app;
+    app.open_palette_selection("picked".into());
+    for _ in 0..2 {
+        one_frame(
+            app,
+            &ctx,
+            vec![
+                key_event(egui::Key::ArrowRight, egui::Modifiers::SHIFT),
+                command_key_event(egui::Key::X),
+                egui::Event::Cut,
+            ],
+        );
+    }
+    let mut loaded = Paste::new("abc".into(), "Picked".into());
+    loaded.id = "picked".into();
+    app.apply_event(CoreEvent::PasteLoaded {
+        paste: loaded,
+        selection_epoch: app.active_buffer_epoch,
+    });
+    for (clipboard, body) in [("a", "bc"), ("b", "c")] {
+        let output = one_frame(app, &ctx, vec![]);
+        let copied: Vec<_> = output
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(copied, vec![clipboard]);
+        assert_eq!(app.active_snapshot(), body);
+    }
+}
+
+#[test]
+fn delayed_editor_save_dispatches_before_a_later_native_undo() {
+    let (mut harness, _events) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    let app = &mut harness.app;
+    one_frame(
+        app,
+        &ctx,
+        vec![
+            command_key_event(egui::Key::N),
+            egui::Event::Text("first".into()),
+            command_key_event(egui::Key::S),
+        ],
+    );
+    let CoreCmd::CreatePaste {
+        request_id,
+        content,
+    } = recv_cmd(&harness.cmd_rx)
+    else {
+        panic!("expected a new paste request");
+    };
+    // The first batch's suffix is still deferred when the next batch arrives.
+    one_frame(app, &ctx, vec![command_key_event(egui::Key::Z)]);
+    let loaded = Paste::new(content, "New".into());
+    let target = loaded.id.clone();
+    app.apply_event(CoreEvent::PasteCreated {
+        request_id: Some(request_id),
+        paste: loaded.clone(),
+    });
+    app.apply_event(CoreEvent::PasteLoaded {
+        paste: loaded,
+        selection_epoch: app.active_buffer_epoch,
+    });
+    one_frame(app, &ctx, vec![]);
+    assert!(harness.cmd_rx.try_iter().any(|command| matches!(
+        command,
+        CoreCmd::UpdatePasteVirtual { id, content, .. }
+            if id == target && content == "first"
+    )));
+    app.apply_event(CoreEvent::Error {
+        source: crate::backend::CoreErrorSource::SaveContent,
+        message: "Save failed".into(),
+    });
+    assert_eq!(
+        app.status.as_ref().map(|status| status.text.as_str()),
+        Some("Save failed")
+    );
+    one_frame(app, &ctx, vec![]);
+    assert_eq!(app.active_snapshot(), "");
+}

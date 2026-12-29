@@ -376,9 +376,9 @@ fn new_and_explicit_clipboard_create_keep_the_following_edits_in_order() {
             Paste::new(content, "new".into()),
             Some(request_id),
         );
-        for _ in 0..2 {
+        for suffix in ["!abc", "!abc?"] {
             run_discovery_frame_once(app, &ctx, vec![]);
-            assert_eq!(app.active_snapshot(), format!("{initial}!abc?"));
+            assert_eq!(app.active_snapshot(), format!("{initial}{suffix}"));
         }
         assert!(app.pending_editor_open.is_none());
         assert!(harness.cmd_rx.is_empty());
@@ -496,7 +496,7 @@ fn canceled_failed_and_superseded_creates_never_redirect_input() {
 
 #[test]
 fn save_follows_retained_input_through_an_outgoing_save_retry() {
-    for retry in [false, true] {
+    for (retry, error_precedes_save) in [(false, false), (true, false), (true, true)] {
         let (mut h, _events) = make_app_with_event_tx();
         let app = &mut h.app;
         let ctx = egui::Context::default();
@@ -513,7 +513,9 @@ fn save_follows_retained_input_through_an_outgoing_save_retry() {
             unreachable!()
         };
         run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("new note".into())]);
-        run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::S)]);
+        if !error_precedes_save {
+            run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::S)]);
+        }
         assert!(h.cmd_rx.is_empty());
         let paste = Paste::new(content, "New".into());
         app.apply_event(CoreEvent::PasteCreated {
@@ -528,6 +530,17 @@ fn save_follows_retained_input_through_an_outgoing_save_retry() {
                 source: crate::backend::CoreErrorSource::SaveContent,
                 message: "too big".into(),
             });
+            if error_precedes_save {
+                // The failure can land between the last letter and its Save chord.
+                run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::S)]);
+                assert!(
+                    matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual {id, ..} if id == "alpha")
+                );
+                app.apply_event(CoreEvent::Error {
+                    source: crate::backend::CoreErrorSource::SaveContent,
+                    message: "still too big".into(),
+                });
+            }
             app.focus_editor_next = true;
             run_discovery_frame_once(
                 app,
@@ -560,9 +573,11 @@ fn save_follows_retained_input_through_an_outgoing_save_retry() {
         });
         run_discovery_frame_once(app, &ctx, vec![]);
         assert_eq!(app.active_snapshot(), "new note");
+        run_discovery_frame_once(app, &ctx, vec![]);
         assert!(
-            matches!(recv_cmd(&h.cmd_rx),CoreCmd::UpdatePasteVirtual{id:target,..} if target==id)
+            matches!(recv_cmd(&h.cmd_rx),CoreCmd::UpdatePasteVirtual{id:target,content,..} if target==id && content=="new note")
         );
+        assert!(h.cmd_rx.is_empty());
     }
 }
 

@@ -26,7 +26,8 @@ In the focused editor, `Ctrl/Cmd+A/C/X/Z/Y` select all, copy, cut, undo, and red
 
 - `Ctrl/Cmd+V` pastes into the focused editor or text field. Without a focused text input, it creates a paste and puts the caret after the text. Whitespace-only text raises a toast and creates nothing.
 - `Ctrl/Cmd+Shift+V` pastes at the caret in the focused editor. Outside the editor, including the title and sidebar search, it appends on a new last line of the open paste or the paste whose load is pending. The top sidebar paste is the fallback when no paste is open. An empty store creates one. The palette, picker, and help route the text to their own queries.
-- When New or a clipboard action creates a paste, edits and Save wait for the previous draft to save and the new body to load. They run before a later click or focus shortcut. Find refreshes before the caret moves to the end. `Escape` discards input still queued for the new editor.
+- When New or a clipboard action creates a paste, or Shift+Paste targets a body that is still loading, edits and Save wait for the previous draft to save and the target body to load. The queued input runs before a later click or focus shortcut. Replay preserves a Save before edits from a later input batch and keeps separate Cut gestures distinct. Find refreshes before the caret moves to the end.
+- If the outgoing save fails, continued typing stays with the target. `Ctrl/Cmd+S` retries the failed write and saves the queued edits once the target opens. Click the outgoing draft, move its caret, undo or delete to start repairing it. Save then applies to that repair alone. `Escape` discards input still queued for the target editor.
 
 egui-winit sends a Paste event without a V press. LocalPaste reads the ordered `ModifiersChanged` events and records each paste chord before deferring any input. Releasing Ctrl/Cmd or Shift in the same batch preserves the routing above. Native deactivation clears the modifier state. egui-winit normalizes clipboard CRLF to LF. Text submitted through the API or CLI keeps its original line endings.
 
@@ -122,7 +123,7 @@ Within each date group, gaps above the median receive extra vertical space up to
 
 The scope menu and language filter split the row below search. The language filter appears once any paste has a language, offers **All languages**, and combines with [the smart filter](../language-detection.md#filter-and-search-semantics). Smart chips use three rows for time windows, content kinds, and Unfiled or Short. The rows wrap in a narrower sidebar and fit its default width at display scales from 100% to 200%. The minimum window fits six paste rows.
 
-A refresh or empty result preserves unsaved work and the edit lock until saving completes. Selecting the active paste cancels a pending switch. A repeated load reply cannot overwrite an initialized draft.
+A refresh or empty result preserves unsaved work and the edit lock until saving completes. The target of queued editor input stays selected even if a background refresh omits its row. Selecting the active paste cancels a pending switch. A repeated load reply cannot overwrite an initialized draft.
 
 See [API refresh and polling](../architecture.md#gui-save-pipeline) for when sidebar rows and open-picker results update.
 
@@ -176,7 +177,7 @@ The palette offers Duplicate once the selected paste body has loaded. It copies 
 
 The palette, picker, and help are mutually exclusive. Their query owns the keyboard. `Escape` or the toggle shortcut returns focus to the originating input if it still exists. Input batched around transitions keeps arrival order. `Enter` applies the preceding query before routing later input, and commands that open another workflow keep that workflow's focus.
 
-Closing the window waits for retained input or an active restore before [saving on exit](../architecture.md#gui-save-pipeline). If the wait exceeds two seconds or a backup is in progress, the window stays open. Close it again after the operation finishes. A Cut must reach the clipboard before the app saves its deletion. If the app exits before replaying the input, it leaves the batch containing Cut unapplied.
+Closing the window waits for retained input or an active restore before [saving on exit](../architecture.md#gui-save-pipeline). If the wait exceeds two seconds or a backup is in progress, the window stays open. Close it again after the operation finishes. A Cut must reach the clipboard before the app saves its deletion. If forced to exit during replay, the app applies edits up to the first pending Cut and leaves that Cut and subsequent input unapplied.
 
 Discovery blocks background New, Paste into Editor, Save, Delete, sidebar focus, and Properties shortcuts. It also cancels delayed **Paste as new paste** replies. Commands chosen in the palette remain available. See [Diff and History restrictions](#diff-and-history-workflows).
 
@@ -300,7 +301,7 @@ Start the [GUI](devlog.md#build-and-run) with the [disposable fixture dataset](g
 - Paste a 20-30 line block near the bottom of the visible editor. Check that the inserted tail and caret appear.
 - In Markdown, select `phrase` and paste `https://example.com/docs`. Check `[phrase](https://example.com/docs)`, Undo with selection restored, Redo, and persistence after restart. Repeat with non-URL text, a plain paste, an empty selection, and the URL destination selected. Compare with the [Markdown paste behavior](#editor).
 - Run the [native paste probes](#navigation-probe) for app switching, F1 dismissal, rapid repeats, and persisted records. Also leave a sidebar filter active and Find open on `foo`. Create a paste from `foo bar` and immediately paste `!`. The editor should contain `foo bar!` even if the filter hides it.
-- Check [shifted paste routing](#keyboard-and-navigation-contract) from the title, sidebar search, focused editor, and no open paste. Click another paste and issue the chord before it loads. Verify that the append belongs to the new selection.
+- Check [shifted paste routing](#keyboard-and-navigation-contract) from the title, sidebar search, focused editor, and no open paste. Click another paste and issue the chord before it loads. Immediately type a suffix and press Save. Reopen both pastes to verify that only the newly selected body has the appended text and suffix.
 - Start **Paste as new paste**, open Help, dismiss it, then paste fresh text. Verify that a delayed clipboard reply from the canceled action cannot overwrite the fresh paste.
 
 - With a native IME, select `日本` in `a日本b`. Begin composition and wait beyond the autosave delay. Use [`lpaste get`](../cli-gui-workflows.md#search-and-retrieve-pastes) to check that the saved text still contains `日本`. Cancel and check the original selection. Repeat, commit, and verify that Undo restores the original text as one step.

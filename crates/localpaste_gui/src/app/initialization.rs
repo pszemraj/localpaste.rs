@@ -222,7 +222,6 @@ impl LocalPasteApp {
             last_virtual_click_pos: None,
             last_virtual_click_count: 0,
             paste_as_new_intent: super::PasteAsNewIntent::Idle,
-            pending_editor_paste: None,
             editor_input_trace_enabled: false,
             highlight_trace_enabled: false,
             nav_probe: None,

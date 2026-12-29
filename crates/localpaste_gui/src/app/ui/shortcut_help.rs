@@ -24,11 +24,24 @@ impl LocalPasteApp {
         input: &mut egui::RawInput,
     ) {
         let mut events = std::mem::take(&mut self.deferred_discovery_events);
-        events.append(&mut input.events);
+        // A deferred suffix and fresh native input came from different slices.
         self.retain_pending_editor_input(&mut events);
+        self.retain_pending_editor_input(&mut input.events);
+        events.append(&mut input.events);
+        let editor_focused = self.focus_editor_next
+            || self.virtual_editor_state.has_focus
+            || ctx.memory(|memory| memory.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID)));
+        let plain_creates = matches!(
+            self.paste_as_new_intent,
+            crate::app::PasteAsNewIntent::Requested(_)
+        ) || (!ctx.egui_wants_keyboard_input() && !editor_focused);
+        let shift_focuses = !self.editor_shortcuts_blocked() && !editor_focused;
         let mut completed_paste_action = None;
         let mut current_paste_action = None;
-        let first_boundary = events.iter().enumerate().find_map(|(index, event)| {
+        let mut pointer_button_seen = false;
+        let mut keyboard_input_seen = false;
+        let mut paste_payload_seen = false;
+        let mut boundaries = events.iter().enumerate().filter_map(|(index, event)| {
             let action = shortcuts::runtime_shortcut_action(event);
             let paste_shortcut = matches!(
                 action,
@@ -39,18 +52,46 @@ impl LocalPasteApp {
             if paste_shortcut {
                 current_paste_action = action;
             }
-            if matches!(event, egui::Event::Paste(_)) {
+            let paste_payload = matches!(event, egui::Event::Paste(_));
+            if paste_payload {
                 completed_paste_action = current_paste_action;
             }
-            (opens_input_owner(event)
+            // Render both sides of a click so its selection or focus change cannot
+            // redirect earlier clipboard input or miss the target of later input.
+            let pointer_button = matches!(event, egui::Event::PointerButton { .. });
+            let clipboard_input = paste_shortcut || paste_payload;
+            let takes_editor_focus = match current_paste_action {
+                Some(RuntimeShortcutAction::PasteIntoEditor) => shift_focuses,
+                _ => plain_creates,
+            };
+            let clipboard_boundary = (pointer_button && paste_payload_seen)
+                || (clipboard_input
+                    && (pointer_button_seen || (keyboard_input_seen && takes_editor_focus)));
+            pointer_button_seen |= pointer_button;
+            paste_payload_seen |= paste_payload;
+            let opens_owner = opens_input_owner(event);
+            let dismisses_discovery = self.discovery_open() && discovery_escape(event);
+            keyboard_input_seen |= !paste_shortcut
+                && !opens_owner
+                && !dismisses_discovery
+                && matches!(
+                    event,
+                    egui::Event::Text(_)
+                        | egui::Event::Ime(_)
+                        | egui::Event::Key { pressed: true, .. }
+                        | egui::Event::Cut
+                        | egui::Event::Copy
+                );
+            (opens_owner
+                || clipboard_boundary
                 || paste_owner_changes
-                || (self.discovery_open() && discovery_escape(event))
+                || dismisses_discovery
                 || self.discovery_accepts_enter(event, index > 0))
             .then_some(index)
         });
         // Opening needs a rendered sizing pass before its query accepts input.
         // Dismissal can immediately deliver its suffix to the existing opener.
-        let split_at = first_boundary.and_then(|index| {
+        let split_at = boundaries.next().and_then(|index| {
             let only_modifiers_before = events
                 .iter()
                 .take(index)
@@ -61,39 +102,22 @@ impl LocalPasteApp {
                 .get(index)
                 .is_some_and(|event| self.discovery_boundary_closes(event))
             {
-                events
-                    .iter()
-                    .enumerate()
-                    .skip(index + 1)
-                    .find_map(|(index, event)| {
-                        (opens_input_owner(event)
-                            || discovery_escape(event)
-                            || self.discovery_accepts_enter(event, true))
-                        .then_some(index)
-                    })
+                boundaries.next()
             } else {
                 Some(index + 1)
             }
         });
-        // Finish a paste that can create an editor before dispatching its suffix.
-        // Shift+Paste can keep a whole batch when it has an append target.
+        // Finish a paste that can take editor focus before dispatching its suffix.
         let mut split_at = split_at.unwrap_or(events.len());
-        let plain_creates = matches!(
-            self.paste_as_new_intent,
-            crate::app::PasteAsNewIntent::Requested(_)
-        ) || (!ctx.egui_wants_keyboard_input()
-            && !self.focus_editor_next
-            && !self.virtual_editor_state.has_focus);
-        let shift_creates = self.editor_paste_target().is_none();
-        if plain_creates || shift_creates {
-            let mut creates = plain_creates;
+        if plain_creates || shift_focuses {
+            let mut takes_focus = plain_creates;
             for (index, event) in events.iter().take(split_at).enumerate() {
                 match shortcuts::runtime_shortcut_action(event) {
-                    Some(RuntimeShortcutAction::PasteIntoEditor) => creates = shift_creates,
-                    Some(RuntimeShortcutAction::PlainPaste) => creates = plain_creates,
+                    Some(RuntimeShortcutAction::PasteIntoEditor) => takes_focus = shift_focuses,
+                    Some(RuntimeShortcutAction::PlainPaste) => takes_focus = plain_creates,
                     _ => {}
                 }
-                if creates && matches!(event, egui::Event::Paste(_)) {
+                if takes_focus && matches!(event, egui::Event::Paste(_)) {
                     split_at = index + 1;
                     break;
                 }
@@ -106,94 +130,6 @@ impl LocalPasteApp {
             ctx.request_repaint();
         }
         input.events = events;
-    }
-
-    /// Holds editor events with their accepted creation or picker selection until its load completes.
-    fn retain_pending_editor_input(&mut self, events: &mut Vec<egui::Event>) {
-        if self.keyboard_overlay_open() {
-            return;
-        }
-        let Some(opening) = self.pending_editor_open.as_mut() else {
-            return;
-        };
-        if self.pending_selection_id.is_some()
-            && matches!(opening.target, EditorOpenTarget::AwaitingSaveRetry(_))
-        {
-            // The current editor needs its keyboard and pointer to repair the failed save.
-            if events.iter().any(discovery_escape) {
-                self.clear_pending_selection_request();
-            }
-            return;
-        }
-        let mut incoming = std::mem::take(events).into_iter();
-        while let Some(event) = incoming.next() {
-            let action = shortcuts::runtime_shortcut_action(&event);
-            // Delete-selected also edits text (Cmd+Backspace deletes to line start).
-            // Save belongs to the same editor as the edits preceding it.
-            let editor_action = matches!(
-                action,
-                Some(
-                    RuntimeShortcutAction::PlainPaste
-                        | RuntimeShortcutAction::PasteIntoEditor
-                        | RuntimeShortcutAction::DeleteSelected
-                        | RuntimeShortcutAction::Save
-                )
-            );
-            let cancel = discovery_escape(&event);
-            if cancel
-                || matches!(event, egui::Event::PointerButton { pressed: true, .. })
-                || (action.is_some() && !editor_action)
-            {
-                // A new editor owns its accepted edits and Save. Deliver a later
-                // focus change only after those events have reached that editor.
-                let destination = if !cancel
-                    && !opening.input_events.is_empty()
-                    && !matches!(opening.target, EditorOpenTarget::Picker { .. })
-                {
-                    &mut self.deferred_discovery_events
-                } else {
-                    self.pending_editor_open = None;
-                    events
-                };
-                destination.push(event);
-                destination.extend(incoming);
-                break;
-            }
-            let editor_event = editor_action
-                || !commands_from_events(std::slice::from_ref(&event), true).is_empty();
-            if editor_event {
-                opening.input_events.push(event);
-            } else {
-                // Apply native focus immediately and preserve its position in the replay.
-                if matches!(event, egui::Event::WindowFocused(_)) {
-                    opening.input_events.push(event.clone());
-                }
-                events.push(event);
-            }
-        }
-    }
-
-    /// Replays the new editor's input only after all backend outcomes are reconciled.
-    pub(in crate::app) fn replay_pending_editor_input(&mut self, ctx: &egui::Context) {
-        let Some(events) = self.take_ready_pending_editor_input() else {
-            return;
-        };
-        self.focus_editor_next = true;
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(VIRTUAL_EDITOR_ID)));
-        ctx.input_mut(|input| input.events.splice(0..0, events).for_each(drop));
-    }
-
-    /// Takes the editor input retained with an editor open once its paste has loaded.
-    ///
-    /// # Returns
-    /// The retained events in arrival order, or `None` while the load is outstanding.
-    pub(in crate::app) fn take_ready_pending_editor_input(&mut self) -> Option<Vec<egui::Event>> {
-        let epoch = self.pending_editor_open.as_ref()?.ready_epoch?;
-        let opening = self.pending_editor_open.take()?;
-        (epoch == self.active_buffer_epoch
-            && self.selected_id.as_deref() == opening.id()
-            && self.selected_paste.is_some())
-        .then_some(opening.input_events)
     }
 
     /// Whether a discovery query owns keyboard input independently of version dialogs.
@@ -499,8 +435,11 @@ fn opens_input_owner(event: &egui::Event) -> bool {
     )
 }
 
-/// Whether an unmodified Escape press dismisses discovery.
-fn discovery_escape(event: &egui::Event) -> bool {
+/// Recognize the shared cancellation gesture for discovery and pending edits.
+///
+/// # Returns
+/// True on an unmodified Escape press.
+pub(in crate::app) fn discovery_escape(event: &egui::Event) -> bool {
     matches!(event, egui::Event::Key {
         key: egui::Key::Escape,
         pressed: true,

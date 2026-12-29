@@ -126,6 +126,16 @@ impl LocalPasteApp {
         if self.creating_editor() || self.selection_transition_block_reason().is_some() {
             return;
         }
+        if self.pending_editor_open.as_ref().is_some_and(|opening| {
+            !opening.input_batches.is_empty()
+                && opening.id().is_some_and(|id| {
+                    self.selected_id.as_deref() == Some(id)
+                        || self.pending_selection_id.as_deref() == Some(id)
+                })
+        }) {
+            // A projection can omit a paste that still exists and owns accepted input.
+            return;
+        }
         if let Some(pending) = self.pending_selection_id.clone() {
             if self.pastes.iter().any(|paste| paste.id == pending) {
                 self.try_apply_pending_selection();

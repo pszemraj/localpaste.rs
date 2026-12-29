@@ -2,42 +2,38 @@
 
 use super::*;
 
-impl PendingEditorOpen {
-    /// Identifies the intended editor.
-    ///
-    /// # Returns
-    /// The paste id once the backend has assigned it.
-    pub(in crate::app) fn id(&self) -> Option<&str> {
-        match &self.target {
-            EditorOpenTarget::Creating(_) => None,
-            EditorOpenTarget::Created(id)
-            | EditorOpenTarget::AwaitingSaveRetry(id)
-            | EditorOpenTarget::Picker { id, .. } => Some(id),
-        }
-    }
-}
-
 impl LocalPasteApp {
-    /// Keep accepted input for a newly created paste through an outgoing save failure.
+    /// Keep accepted input for a creation or append through an outgoing save failure.
     ///
     /// # Arguments
     /// - `message`: The failure reported by the backend.
     pub(super) fn handle_failed_switch_save(&mut self, message: String) {
         if let Some(opening) = self.pending_editor_open.as_mut() {
+            if matches!(opening.phase, EditorOpenPhase::Ready(_)) {
+                // A replayed Save failed in the loaded target. Later input still belongs there.
+                self.notify(message, None);
+                return;
+            }
             match &opening.target {
                 EditorOpenTarget::Creating(_) => {
                     // Creation will initiate its own switch when the row arrives.
                     self.notify(message, None);
                     return;
                 }
-                EditorOpenTarget::Created(id) | EditorOpenTarget::AwaitingSaveRetry(id)
-                    if !opening.input_events.is_empty() =>
-                {
-                    opening.target = EditorOpenTarget::AwaitingSaveRetry(id.clone());
+                EditorOpenTarget::Created(_) | EditorOpenTarget::Append(_) => {
+                    if opening.phase == EditorOpenPhase::Opening {
+                        opening.phase = EditorOpenPhase::SaveFailed;
+                    }
                     // Wait for another edit or explicit Save before retrying.
                     self.last_edit_at = None;
                     self.deferred_close_started_at = None;
-                    self.notify(format!("{message} Save the current paste to resume the new one. Escape cancels the switch."), None);
+                    self.notify(
+                        format!(
+                            "{}. Click to edit this draft. Save to resume queued input or Escape to cancel.",
+                            message.trim_end_matches('.')
+                        ),
+                        None,
+                    );
                     return;
                 }
                 _ => {}
@@ -88,11 +84,10 @@ impl LocalPasteApp {
             if self.pending_editor_open.is_some() {
                 return;
             }
-            self.pending_editor_open = Some(PendingEditorOpen {
-                target: EditorOpenTarget::Created(paste_id.clone()),
-                input_events: Vec::new(),
-                ready_epoch: None,
-            });
+            self.pending_editor_open = Some(PendingEditorOpen::new(
+                EditorOpenTarget::Created(paste_id.clone()),
+                Vec::new(),
+            ));
         }
         let paste_listed = !search_active && self.pastes.iter().any(|item| item.id == paste_id);
         if self.selection_transition_block_reason().is_some() {

@@ -180,9 +180,10 @@ fn cmd_backspace_while_a_picker_paste_loads_is_held_as_editor_input() {
             selection_epoch: harness.app.active_buffer_epoch,
         });
         settle(&mut harness.app, &ctx, vec![]);
+        settle(&mut harness.app, &ctx, vec![]);
         cmds.extend(harness.cmd_rx.try_iter());
 
-        // The held typing and `Cmd+Backspace` replay as one line edit in the loaded paste.
+        // The held typing and `Cmd+Backspace` both replay in the loaded paste.
         assert!(
             !cmds
                 .iter()

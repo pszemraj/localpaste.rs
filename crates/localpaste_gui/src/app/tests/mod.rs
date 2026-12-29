@@ -634,6 +634,7 @@ mod metadata_language_sync;
 mod modal_chrome;
 mod modal_viewport_fit;
 mod paste_into_editor;
+mod pending_editor_replay;
 mod persistence;
 mod picker_copy;
 mod picker_find;

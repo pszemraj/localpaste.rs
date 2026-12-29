@@ -13,6 +13,7 @@ mod initialization;
 mod interaction_helpers;
 mod nav_probe;
 mod paste_intent;
+mod pending_editor;
 use self::paste_intent::PasteAsNewIntent;
 mod perf_trace;
 mod shortcuts;
@@ -56,6 +57,7 @@ use localpaste_core::config::env_flag_enabled;
 use localpaste_core::models::paste::{Paste, SearchScope};
 use localpaste_core::Config;
 use localpaste_server::{AppState, EmbeddedServer, LockOwnerId, PasteLockManager};
+use pending_editor::{EditorInputBatch, EditorOpenPhase, EditorOpenTarget, PendingEditorOpen};
 use perf_trace::VirtualInputPerfStats;
 use shortcuts::{pressed_runtime_shortcuts, RuntimeShortcutAction};
 use std::collections::{HashSet, VecDeque};
@@ -179,7 +181,6 @@ pub(crate) struct LocalPasteApp {
     last_virtual_click_pos: Option<egui::Pos2>,
     last_virtual_click_count: u8,
     paste_as_new_intent: PasteAsNewIntent,
-    pending_editor_paste: Option<PendingEditorPaste>,
     db_path: String,
     locks: Arc<PasteLockManager>,
     lock_owner_id: LockOwnerId,
@@ -264,36 +265,6 @@ struct StagedHighlightInvalidation {
 enum PaletteCopyAction {
     Raw(String),
     Fenced(String),
-}
-
-/// `Ctrl/Cmd+Shift+V` payloads waiting for their target paste to load, in press order.
-#[derive(Debug, Clone)]
-struct PendingEditorPaste {
-    id: String,
-    texts: Vec<String>,
-}
-
-/// A new paste has only a request id until the worker assigns its canonical id.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum EditorOpenTarget {
-    Creating(u64),
-    Created(String),
-    /// Keep new input parked while the user corrects a failed outgoing save.
-    AwaitingSaveRetry(String),
-    Picker {
-        id: String,
-        query: String,
-        scope: SearchScope,
-        case_sensitive: bool,
-    },
-}
-
-/// Ordered editor input follows the accepted target through any outgoing saves.
-#[derive(Debug, Clone)]
-struct PendingEditorOpen {
-    target: EditorOpenTarget,
-    input_events: Vec<egui::Event>,
-    ready_epoch: Option<u64>,
 }
 
 /// Selected-picker delete ownership retained through its replacement load.
@@ -514,7 +485,6 @@ impl eframe::App for LocalPasteApp {
         enforce_window_bounds(ctx, _frame, &mut self.window_checked, min_size, max_size);
 
         self.replay_pending_editor_input(ctx);
-        self.maybe_apply_pending_editor_paste(ctx);
 
         self.flush_clipboard_output(ctx);
         // Exclude older queued writes; native TextEdit and selectable labels copy

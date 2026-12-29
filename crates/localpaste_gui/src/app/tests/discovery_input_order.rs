@@ -750,6 +750,7 @@ fn picker_enter_suffix_waits_for_delayed_selection_load() {
             _ => "pasted content",
         };
         let expected = if focus_tail.is_empty() {
+            frame(&mut harness.app, &ctx, vec![]);
             format!("{prefix}tail")
         } else {
             prefix.to_owned()
@@ -802,7 +803,7 @@ fn pending_editor_input_is_discarded_on_failure_reselection_or_workflow_cancel()
             .pending_editor_open
             .as_ref()
             .unwrap()
-            .input_events
+            .input_batches
             .is_empty());
         match outcome {
             "failed" => harness.app.apply_event(CoreEvent::PasteLoadFailed {
