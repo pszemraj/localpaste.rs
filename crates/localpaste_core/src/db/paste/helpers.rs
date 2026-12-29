@@ -16,6 +16,7 @@ use redb::ReadableTable;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 /// Converts a timestamp into a reverse-sorted key for newest-first indexes.
 ///
@@ -286,34 +287,41 @@ pub(super) struct PreparedQuery<'a> {
     pub(super) literal: Cow<'a, str>,
     pub(super) case_sensitive: bool,
     canonical: String,
-    terms: Vec<String>,
+    terms: HashSet<String>,
 }
 
 impl<'a> PreparedQuery<'a> {
-    /// Prepare a trimmed query for the chosen case policy.
+    /// Prepare a trimmed query for the chosen scope and case policy.
     ///
     /// # Arguments
     /// - `query`: Trimmed search text.
     /// - `case_sensitive`: Whether literal matches must preserve case.
+    /// - `scope`: Whether to prepare additional fields for metadata scoring.
     ///
     /// # Returns
-    /// The literal text, canonical language form, and terms.
-    pub(super) fn new(query: &'a str, case_sensitive: bool) -> Self {
+    /// The literal text, with a canonical language form and terms when used.
+    pub(super) fn new(query: &'a str, case_sensitive: bool, scope: SearchScope) -> Self {
         let literal = if case_sensitive {
             Cow::Borrowed(query)
         } else {
             Cow::Owned(query.to_lowercase())
         };
-        let canonical = if case_sensitive {
-            String::new()
-        } else {
+        let score_metadata = matches!(scope, SearchScope::All | SearchScope::Metadata);
+        let canonical = if score_metadata && !case_sensitive {
             crate::detection::canonical::canonicalize(&literal)
+        } else {
+            String::new()
+        };
+        let terms = if score_metadata {
+            split_meta_query_terms(query, case_sensitive)
+        } else {
+            HashSet::new()
         };
         Self {
             literal,
             case_sensitive,
             canonical,
-            terms: split_meta_query_terms(query, case_sensitive),
+            terms,
         }
     }
 }
@@ -474,18 +482,17 @@ pub(super) fn score_meta_match(
 /// match the stored terms `release`, `note`, and `café`. Case-sensitive search
 /// only trims edge punctuation and keeps the query's case. Parts shorter than
 /// two characters are skipped and repeats are dropped.
-fn split_meta_query_terms(query: &str, case_sensitive: bool) -> Vec<String> {
-    let mut terms: Vec<String> = Vec::new();
+fn split_meta_query_terms(query: &str, case_sensitive: bool) -> HashSet<String> {
+    let mut terms = HashSet::new();
     for part in query.split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '-') {
         let term = if case_sensitive {
             crate::semantic::trim_term_edges(part).to_string()
         } else {
             crate::semantic::normalize_term(part)
         };
-        if term.chars().count() < 2 || terms.contains(&term) {
-            continue;
+        if term.chars().count() >= 2 {
+            terms.insert(term);
         }
-        terms.push(term);
     }
     terms
 }
@@ -695,7 +702,7 @@ impl From<LegacyPasteMeta> for PasteMeta {
 #[cfg(test)]
 mod tests {
     use super::{reverse_timestamp_key, score_meta_match, split_meta_query_terms, PreparedQuery};
-    use crate::models::paste::PasteMeta;
+    use crate::models::paste::{PasteMeta, SearchScope};
     use crate::semantic::{DerivedMeta, PasteKind};
     use chrono::{TimeZone, Utc};
 
@@ -708,6 +715,16 @@ mod tests {
         assert!(super::contains_search("ÉCOLE", "école", false));
         assert!(!super::contains_search("short", "longer needle", false));
         assert!(!super::contains_search("Needle", "needle", true));
+    }
+
+    #[test]
+    fn literal_scopes_only_prepare_the_literal_query() {
+        for scope in [SearchScope::Title, SearchScope::Body] {
+            let query = PreparedQuery::new("Café notes", false, scope);
+            assert_eq!(query.literal, "café notes");
+            assert!(query.terms.is_empty());
+            assert!(query.canonical.is_empty());
+        }
     }
 
     #[test]
@@ -757,18 +774,11 @@ mod tests {
             ..base
         };
 
-        assert_eq!(
-            score_meta_match(&cs_meta, &PreparedQuery::new("csharp", false), true),
-            2
-        );
-        assert_eq!(
-            score_meta_match(&csharp_meta, &PreparedQuery::new("cs", false), true),
-            3
-        );
-        assert_eq!(
-            score_meta_match(&css_meta, &PreparedQuery::new("csharp", false), true),
-            0
-        );
+        let csharp = PreparedQuery::new("csharp", false, SearchScope::Metadata);
+        let cs = PreparedQuery::new("cs", false, SearchScope::Metadata);
+        assert_eq!(score_meta_match(&cs_meta, &csharp, true), 2);
+        assert_eq!(score_meta_match(&csharp_meta, &cs, true), 3);
+        assert_eq!(score_meta_match(&css_meta, &csharp, true), 0);
     }
 
     #[test]
@@ -810,13 +820,12 @@ mod tests {
             ..base
         };
 
-        let handle_score =
-            score_meta_match(&by_handle, &PreparedQuery::new("cargo test", false), true);
-        let term_score =
-            score_meta_match(&by_terms, &PreparedQuery::new("cargo test", false), true);
-        let tag_score = score_meta_match(&by_tag, &PreparedQuery::new("cargo test", false), true);
-        let language_score =
-            score_meta_match(&by_language, &PreparedQuery::new("test", false), true);
+        let cargo_test = PreparedQuery::new("cargo test", false, SearchScope::Metadata);
+        let test = PreparedQuery::new("test", false, SearchScope::Metadata);
+        let handle_score = score_meta_match(&by_handle, &cargo_test, true);
+        let term_score = score_meta_match(&by_terms, &cargo_test, true);
+        let tag_score = score_meta_match(&by_tag, &cargo_test, true);
+        let language_score = score_meta_match(&by_language, &test, true);
 
         assert!(handle_score > term_score);
         assert!(term_score > tag_score);
@@ -826,12 +835,17 @@ mod tests {
     #[test]
     fn split_meta_query_terms_dedupes_and_skips_short_tokens() {
         assert_eq!(
-            split_meta_query_terms(" cargo test  c c cargo ", false),
-            vec!["cargo", "test"]
+            split_meta_query_terms(" --cargo test  c c Cargo ", false),
+            ["cargo".into(), "test".into()].into()
         );
         assert_eq!(
-            split_meta_query_terms("docker-compose postgres", false),
-            vec!["docker-compose", "postgres"]
+            split_meta_query_terms(" Docker-compose Postgres docker-compose ", true),
+            [
+                "Docker-compose".into(),
+                "Postgres".into(),
+                "docker-compose".into()
+            ]
+            .into()
         );
     }
 }

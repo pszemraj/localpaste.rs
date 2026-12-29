@@ -45,7 +45,7 @@ impl PasteDb {
         let metadata_only = matches!(scope, SearchScope::Title | SearchScope::Metadata);
         let read_txn = self.db.begin_read()?;
         let metas = read_txn.open_table(PASTES_META)?;
-        let query = PreparedQuery::new(query, options.case_sensitive);
+        let query = PreparedQuery::new(query, options.case_sensitive, scope);
         let pastes = if metadata_only {
             None
         } else {
