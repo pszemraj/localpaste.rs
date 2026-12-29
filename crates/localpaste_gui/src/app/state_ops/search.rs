@@ -61,7 +61,7 @@ impl LocalPasteApp {
         self.palette_search_last_input_at = input_at;
     }
 
-    /// Retain a picker failure until explicit Retry or new query/scope input.
+    /// Clear picker results and show the failure until the next search or refresh.
     pub(super) fn fail_palette_search(&mut self, message: String) {
         self.palette_search_pending = false;
         self.palette_search_results.clear();
@@ -293,7 +293,7 @@ impl LocalPasteApp {
         }
     }
 
-    /// Retains search failures and existing rows until explicit Retry or changed input.
+    /// Show a current sidebar failure without clearing rows or interrupting a queued refresh.
     ///
     /// # Arguments
     /// - `collection`: Collection used by the failed request.
