@@ -81,7 +81,7 @@ tools/nav_probe_run_macos.sh --build --assert --summary
 
 macOS `paste_*` scenarios use persisted fixtures and the `LocalPasteReview` test bundle, with a fresh temporary `DB_PATH` and the loopback endpoint published by the GUI. The helper types and pastes through native events, reads bodies and metadata through the embedded API, and checks them again after restarting the GUI.
 
-App switch scenarios use `Cmd+Tab` and copy synthetic text from a new Safari window. Safari must already be running. Only that window is closed. Every clipboard item and representation is privately backed up and restored byte for byte, unless outside clipboard activity has superseded the test copy.
+App switch scenarios use `Cmd+Tab` and copy synthetic text from a new Safari window. Run them in a disposable session with Safari already running. Cleanup sends `Cmd+W` to Safari's front window, so keep other windows closed. The probe backs up every clipboard item and representation and checks the test text before restoring them. Avoid copying anything else until it finishes.
 
 Use `--key-delay-ms 80` for a held chord or `--key-delay-ms 0` for rapid release. In paste scenarios only the paste chord uses that delay. Setup chords use an 80 ms hold. With `--capture`, the runner writes `<log stem>.capture.json` beside the log with the scenario and isolated endpoint, then waits for `<log stem>.continue`. Completed paste records contain the synthetic API readback and restart comparison. An unmet native precondition fails the assertion. The no-open scenario uses the one-shot selection setup flag to bypass normal startup selection.
 

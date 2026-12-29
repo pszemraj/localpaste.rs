@@ -45,6 +45,7 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 
 ## Native checks and tooling
 
+- [ ] Make the [macOS paste probe](../../tools/nav_probe_paste_macos.py) retain the exact Safari window it creates and close only that window, even when setup fails. Run clipboard cleanup independently of window and process cleanup. Check pasteboard ownership by change count so another copy of the same text keeps its own formats.
 - [ ] Add a native cold-start visibility check to the navigation probe, because headless tests stop at the rendering boundary. Keyboard ownership is covered by the macOS, Linux X11, and Windows runners in [the navigation probe](gui-notes.md#navigation-probe).
 - [ ] Check [fresh MSI installs and upgrades](gui-notes.md#windows-installer-taskbar-check), startup with a clean Windows profile, physical hold and release gestures, and intercepted F1. Synthetic chords do not cover these cases. IME and CJK checks are optional.
 - [ ] Split files flagged by [`check-loc`](devlog.md#check-loc) by responsibility as each module gets new work. Keep the relevant tests with each extraction.
@@ -59,6 +60,8 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 - [ ] Evaluate a shared test bootstrap utility for temporary DB + backend event receive flows across GUI/server/core tests while keeping unit-vs-integration boundaries explicit (avoid forcing production API exposure only for tests).
 
 ## Audit exceptions
+
+The production-only visibility scan omits sibling tests. The CLI [discovery tests](../../crates/localpaste_cli/src/tests.rs) use `api_url`, `matches_api_identity`, `discovered_server_from_file_with_reachability` and `default_resolution_connect_hint`. The GUI [restore tests](../../crates/localpaste_gui/src/app/tests/history_restore.rs) use `rollback_deferred_save_dispatches`. These helpers need parent-module visibility.
 
 Restore and hard reset have distinct HTTP behavior. The [handlers](../../crates/localpaste_server/src/handlers/paste.rs) share locking and error handling in `with_version_mutation`. The AST audit also matches the separate Axum wrappers.
 

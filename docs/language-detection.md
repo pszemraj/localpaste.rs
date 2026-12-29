@@ -175,7 +175,7 @@ The lookup order and fallback candidates are in [`syntax.rs`](../crates/localpas
 
 ## Virtual editor async highlight flow
 
-At 256 KiB or more, the active editor stops highlighting. The toolbar, sidebar, picker, Diff candidate list, and History version list display `plain` at this size. The stored language stays available for filters and export. See [highlight request handling](dev/highlighting.md#requests).
+At 256 KiB or more, the active editor stops highlighting. The sidebar, picker, Diff candidate list, and History version list display `plain` at this size. The toolbar keeps the editable language setting. The stored language stays available for filters and export. See [highlight request handling](dev/highlighting.md#requests).
 
 ## Label refinement
 
