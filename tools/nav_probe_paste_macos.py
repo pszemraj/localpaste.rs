@@ -8,6 +8,7 @@ state; all editing, selection, focus transfer and pasting use native events.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,24 @@ from typing import Any
 from nav_probe_common import (
     read_frames, paste_rows_equal, read_api, read_api_endpoint, read_pastes, wait_for,
 )
+
+
+def snapshot_query_overlay(
+    snapshot_frontmost: Callable[[], list[dict[str, Any]]], expected_text: str,
+) -> list[dict[str, Any]]:
+    """Give AX time to report focus when the exact pasted query is already visible."""
+    deadline = time.monotonic() + 2
+    while True:
+        rows = snapshot_frontmost()
+        if any(row.get("focused") for row in rows):
+            return rows
+        if not any(row.get("role") == "AXTextField" and row.get("value") == expected_text
+                   for row in rows):
+            return rows
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return rows
+        time.sleep(min(0.05, remaining))
 
 
 def main() -> None:
@@ -110,9 +129,14 @@ def main() -> None:
             process.wait(timeout=10)
             process = None
 
-    def snapshot() -> list[dict[str, Any]]:
+    def snapshot(*, require_frontmost: bool = False) -> list[dict[str, Any]]:
         """Return the native accessibility snapshot rows of the GUI window."""
-        return json.loads(driver("snapshot", pid=process.pid))
+        if require_frontmost:
+            driver("frontmost", pid=process.pid)
+        rows = json.loads(driver("snapshot", pid=process.pid))
+        if require_frontmost:
+            driver("frontmost", pid=process.pid)
+        return rows
 
     def latest() -> dict[str, Any]:
         """Return the most recent logged frame for this scenario."""
@@ -209,7 +233,10 @@ def main() -> None:
             if mode in ("insert", "markdown", "no_open"):
                 key(1, "command")
         time.sleep(1.5)
-        ui = snapshot()
+        if mode == "overlay":
+            ui = snapshot_query_overlay(lambda: snapshot(require_frontmost=True), clipboard)
+        else:
+            ui = snapshot()
         observed = latest()
         rows = read_pastes(endpoint)
         current_original = next(row for row in rows if row["id"] == original["id"])
