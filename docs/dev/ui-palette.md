@@ -22,7 +22,7 @@ The desktop uses a dark palette on every system theme. See the [theme setup](../
 
 The theme pins ordinary widget text to `COLOR_TEXT_PRIMARY` through egui's text-color override, which also captures plain-string placeholders. Text inputs therefore set placeholders with `MutedHintExt::muted_hint`, which renders them as weak text in `COLOR_TEXT_MUTED`. [`clippy.toml`](../../clippy.toml) rejects raw `TextEdit::hint_text` calls.
 
-Command palette, paste picker, Diff, and History rows use the tertiary hover fill. Sidebar rows rest on that fill and use the border color on hover. Selected rows keep the blue selection fill under the pointer.
+Command palette, paste picker, Diff, and History rows use the tertiary hover fill. Sidebar rows rest on that fill and use the border color on hover. Sidebar titles use primary text. Language labels use secondary text and switch to primary on selection. Selected rows keep the blue selection fill under the pointer.
 
 ## Editor font
 

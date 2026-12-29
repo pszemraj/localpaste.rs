@@ -301,11 +301,18 @@ impl LocalPasteApp {
                                     egui::StrokeKind::Middle,
                                 );
 
+                                // The selectable widget foreground is the blue selection stroke.
+                                // Custom galleys need the same text override as ordinary widgets.
+                                let lang_color = if selected {
+                                    COLOR_TEXT_PRIMARY
+                                } else {
+                                    COLOR_TEXT_SECONDARY
+                                };
                                 let lang_galley = sidebar_row_galley(
                                     ui,
                                     lang_label.as_str(),
                                     egui::TextStyle::Small,
-                                    COLOR_TEXT_MUTED,
+                                    lang_color,
                                     SIDEBAR_LANGUAGE_COLUMN_WIDTH,
                                 );
                                 let (title_rect, lang_rect) = sidebar_row_text_rects(
@@ -318,7 +325,7 @@ impl LocalPasteApp {
                                     ui,
                                     paste.name.as_str(),
                                     egui::TextStyle::Button,
-                                    row_visuals.text_color(),
+                                    COLOR_TEXT_PRIMARY,
                                     title_rect.width(),
                                 );
                                 let title_pos = egui::Align2::LEFT_CENTER
@@ -327,7 +334,7 @@ impl LocalPasteApp {
                                 ui.painter().with_clip_rect(title_rect).galley(
                                     title_pos,
                                     title_galley,
-                                    row_visuals.text_color(),
+                                    COLOR_TEXT_PRIMARY,
                                 );
                                 let lang_pos = egui::Align2::RIGHT_CENTER
                                     .anchor_size(lang_rect.right_center(), lang_galley.size())
@@ -335,7 +342,7 @@ impl LocalPasteApp {
                                 ui.painter().with_clip_rect(lang_rect).galley(
                                     lang_pos,
                                     lang_galley,
-                                    COLOR_TEXT_MUTED,
+                                    lang_color,
                                 );
 
                                 if super::clicked_here(

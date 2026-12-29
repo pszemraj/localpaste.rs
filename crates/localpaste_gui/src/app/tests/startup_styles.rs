@@ -85,6 +85,39 @@ fn rendered_text_colors(output: &egui::FullOutput, text: &str) -> Vec<egui::Colo
 }
 
 #[test]
+fn selected_sidebar_text_uses_the_foreground_instead_of_the_selection_stroke() {
+    let mut harness = make_app();
+    let app = &mut harness.app;
+    app.all_pastes = vec![
+        test_summary("alpha", "Selected entry", Some("rust"), 1),
+        test_summary("beta", "Other entry", Some("python"), 1),
+    ];
+    app.pastes = app.all_pastes.clone().into();
+    let ctx = egui::Context::default();
+    let output = run_frames(2, || {
+        run_full_update_with_input(
+            app,
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(viewport_rect(DEFAULT_WINDOW_SIZE)),
+                ..Default::default()
+            },
+        )
+    });
+    for label in ["Selected entry", "rust", "Other entry"] {
+        assert_eq!(
+            rendered_text_colors(&output, label),
+            vec![COLOR_TEXT_PRIMARY],
+            "{label}"
+        );
+    }
+    assert_eq!(
+        rendered_text_colors(&output, "python"),
+        vec![COLOR_TEXT_SECONDARY]
+    );
+}
+
+#[test]
 fn placeholders_render_muted_while_widget_text_keeps_body_color() {
     let mut harness = make_app();
     let ctx = egui::Context::default();
