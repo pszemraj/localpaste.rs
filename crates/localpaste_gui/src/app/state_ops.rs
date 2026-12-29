@@ -264,6 +264,18 @@ impl LocalPasteApp {
         if !self.selection_load_is_current(&event) {
             return;
         }
+        if matches!(
+            event,
+            CoreEvent::PasteCreated { .. }
+                | CoreEvent::PasteSaved { .. }
+                | CoreEvent::PasteMetaSaved { .. }
+                | CoreEvent::PasteDeleted { .. }
+                | CoreEvent::PasteRestored { .. }
+                | CoreEvent::PasteVersionRestored { .. }
+                | CoreEvent::FolderDeleted { .. }
+        ) {
+            self.schedule_picker_refresh();
+        }
         self.on_version_event(&event);
         match event {
             CoreEvent::QueryAt { generation, event } => {
@@ -477,7 +489,12 @@ impl LocalPasteApp {
                 {
                     return;
                 }
-                self.fail_palette_search(message);
+                if self.palette_search_last_input_at.is_some() {
+                    // Keep a follow-up scan scheduled by a write.
+                    self.palette_search_pending = false;
+                } else {
+                    self.fail_palette_search(message);
+                }
             }
             CoreEvent::PasteDeleted { id, undo_token } => {
                 let was_selected = self.apply_paste_deleted(&id);

@@ -1,8 +1,7 @@
 //! Delete workflows that must coordinate with local editor save state.
 
-use super::{LocalPasteApp, PickerDeleteTransition, SaveStatus, SEARCH_DEBOUNCE};
+use super::{LocalPasteApp, PickerDeleteTransition, SaveStatus};
 use crate::backend::CoreCmd;
-use std::time::Instant;
 
 /// Status explaining why discovery retains input during a selected-paste delete.
 pub(super) const PICKER_DELETE_TRANSITION_BLOCKED_STATUS: &str =
@@ -35,10 +34,6 @@ impl LocalPasteApp {
         self.all_pastes.retain(|paste| paste.id != id);
         self.pastes.retain(|paste| paste.id != id);
         self.palette_search_results.retain(|paste| paste.id != id);
-        if self.paste_picker_open {
-            self.palette_search_last_sent.clear();
-            self.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-        }
         self.clear_pending_palette_copy_for(id);
         self.clear_picker_selection_context_for(id);
         if was_selected {

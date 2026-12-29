@@ -53,10 +53,6 @@ impl LocalPasteApp {
                 .get_or_insert_with(|| Instant::now() - SEARCH_DEBOUNCE);
         }
         self.request_refresh();
-        if self.paste_picker_open && !self.paste_picker_query.trim().is_empty() {
-            self.palette_search_error = None;
-            self.palette_search_last_input_at
-                .get_or_insert_with(|| Instant::now() - SEARCH_DEBOUNCE);
-        }
+        self.schedule_picker_refresh();
     }
 }

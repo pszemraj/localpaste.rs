@@ -76,7 +76,7 @@ Both return `equal`. Only `diff` computes the `unified` lines. The GUI and API u
 
 The sidebar and picker each have a read-only worker with room for one pending query. Changing the input replaces that query and cancels the previous scan at the next row. Refreshing the same query lets the scan finish and queues one follow-up.
 
-[Committed API writes](../crates/localpaste_gui/src/app/api_refresh.rs) invalidate query caches, wake the UI and refresh the sidebar and open picker. The GUI also refreshes on focus after a two-second debounce and at 30-second intervals. It keeps one list request outstanding and discards replies superseded by newer input or local writes.
+[Committed API writes](../crates/localpaste_gui/src/app/api_refresh.rs) invalidate query caches, wake the UI and refresh the sidebar and open picker. Successful GUI writes that change pastes also rerun the open picker query. The GUI refreshes the sidebar on focus after a two-second debounce and at 30-second intervals. It keeps one list request outstanding and discards replies superseded by newer input or local writes.
 
 [Autosave and manual saves](../crates/localpaste_gui/src/app/state_ops.rs) send separate content and metadata commands. The [backend worker](../crates/localpaste_gui/src/backend/worker.rs) checks the editor rope's byte length against [`MAX_PASTE_SIZE`](config_reference.env) before allocating a string for storage. [Shutdown](../crates/localpaste_gui/src/app/shutdown.rs) drains pending saves for up to two seconds and waits up to five seconds for the worker to acknowledge shutdown. The final save is best effort.
 

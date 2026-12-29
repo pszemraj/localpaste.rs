@@ -36,6 +36,15 @@ impl LocalPasteApp {
         self.reset_paste_picker_results(Some(Instant::now()));
     }
 
+    /// Rerun an open picker query after a committed write, keeping its current rows and selection.
+    pub(in crate::app) fn schedule_picker_refresh(&mut self) {
+        if self.paste_picker_open && !self.paste_picker_query.trim().is_empty() {
+            self.palette_search_error = None;
+            self.palette_search_last_input_at
+                .get_or_insert_with(|| Instant::now() - SEARCH_DEBOUNCE);
+        }
+    }
+
     /// Clears stale picker results and schedules its next search.
     ///
     /// # Arguments
@@ -312,8 +321,11 @@ impl LocalPasteApp {
             self.forget_sidebar_search_answered_after_edit(&query);
             return;
         }
-        self.search_last_input_at = None;
         self.query_perf.search_last_sent_at = None;
+        // A write can schedule a newer scan before the failure is consumed.
+        if self.search_last_input_at.is_some() {
+            return;
+        }
         self.search_error = Some(message.clone());
         self.notify(message, None);
     }

@@ -353,8 +353,12 @@ fn paste_picker_reports_pending_searches_and_discards_closed_results() {
     let ctx = egui::Context::default();
     harness.app.open_paste_picker();
     harness.app.set_paste_picker_query("needle".into());
-    harness.app.palette_search_last_sent = "needle".into();
-    harness.app.palette_search_pending = true;
+    harness.app.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::SearchPalette { query, .. } if query == "needle"
+    ));
 
     let picker_input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(

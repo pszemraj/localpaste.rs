@@ -78,6 +78,130 @@ fn committed_api_writes_coalesce_and_reissue_open_queries() {
 }
 
 #[test]
+fn queued_api_refresh_survives_in_flight_search_failures() {
+    let (mut harness, events) = make_app_with_event_tx();
+    let app = &mut harness.app;
+    let ctx = egui::Context::default();
+    app.set_search_query("needle".into());
+    app.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+    app.maybe_dispatch_search(SearchSurface::Sidebar);
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::SearchPastes { .. }
+    ));
+    app.open_paste_picker();
+    app.set_paste_picker_query("needle".into());
+    app.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+    app.maybe_dispatch_search(SearchSurface::Picker);
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::SearchPalette { .. }
+    ));
+
+    let generation = app.backend.current_local_query_generation();
+    let failures = [
+        CoreEvent::SearchFailed {
+            collection: SidebarCollection::All,
+            scope: app.search_scope,
+            query: "needle".into(),
+            folder_id: None,
+            language: None,
+            message: "Sidebar scan failed".into(),
+        },
+        CoreEvent::PaletteSearchFailed {
+            scope: app.paste_picker_scope,
+            query: "needle".into(),
+            message: "Picker scan failed".into(),
+        },
+    ];
+    for failure in failures {
+        events.send(query_reply(generation, failure)).unwrap();
+    }
+    app.backend
+        .query_generation()
+        .fetch_add(1, Ordering::AcqRel);
+    app.api_refresh.notify();
+    app.poll_background_work(&ctx);
+    app.maybe_dispatch_search(SearchSurface::Sidebar);
+    app.maybe_dispatch_search(SearchSurface::Picker);
+    let commands: Vec<_> = harness.cmd_rx.try_iter().collect();
+    assert!(commands.iter().any(
+        |command| matches!(command, CoreCmd::SearchPastes { query, .. } if query == "needle")
+    ));
+    assert!(commands.iter().any(
+        |command| matches!(command, CoreCmd::SearchPalette { query, .. } if query == "needle")
+    ));
+}
+
+#[test]
+fn local_paste_writes_reissue_settled_picker_searches() {
+    let mut saved = Paste::new("needle".into(), "Needle".into());
+    saved.id = "alpha".into();
+    let cases = [
+        (
+            SearchScope::Body,
+            CoreEvent::PasteSaved {
+                paste: saved.clone(),
+            },
+        ),
+        (
+            SearchScope::Title,
+            CoreEvent::PasteMetaSaved {
+                paste: saved.clone(),
+            },
+        ),
+        (
+            SearchScope::All,
+            CoreEvent::PasteRestored {
+                paste: saved,
+                undo_token: "token".into(),
+            },
+        ),
+    ];
+    for (scope, event) in cases {
+        let (mut harness, _events) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        app.open_paste_picker();
+        app.set_paste_picker_query("needle".into());
+        app.set_paste_picker_scope(scope);
+        app.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+        app.maybe_dispatch_search(SearchSurface::Picker);
+        assert!(matches!(
+            recv_cmd(&harness.cmd_rx),
+            CoreCmd::SearchPalette { .. }
+        ));
+        let previous = test_summary("beta", "Previous match", None, 7);
+        let reply = |items| CoreEvent::PaletteSearchResults {
+            scope,
+            query: "needle".into(),
+            items,
+        };
+        app.apply_event(reply(vec![previous.clone()]));
+        app.paste_picker_selected_id = Some(previous.id.clone());
+
+        app.apply_event(event);
+        assert_eq!(app.palette_search_results[0].id, previous.id);
+        app.maybe_dispatch_search(SearchSurface::Picker);
+        assert_eq!(
+            harness
+                .cmd_rx
+                .try_iter()
+                .filter(|cmd| matches!(cmd,
+                    CoreCmd::SearchPalette { query, scope: sent_scope, .. }
+                        if query == "needle" && *sent_scope == scope
+                ))
+                .count(),
+            1,
+            "must refresh the existing {scope:?} query after a local write"
+        );
+        let saved = test_summary("alpha", "Saved match", None, 6);
+        app.apply_event(reply(vec![saved, previous]));
+        assert_eq!(app.palette_search_results[0].id, "alpha");
+        assert_eq!(app.paste_picker_selected_id.as_deref(), Some("beta"));
+    }
+}
+
+#[test]
 fn stale_list_reply_schedules_refresh_after_local_save() {
     let (mut harness, _events) = make_app_with_event_tx();
     let app = &mut harness.app;
