@@ -199,9 +199,7 @@ pub fn delete_folder_tree_and_migrate_guarded<G, F>(
 where
     F: FnOnce(&[String]) -> Result<G, AppError>,
 {
-    use crate::db::paste::{
-        apply_update_request, deserialize_paste, reverse_timestamp_key, write_paste_rows,
-    };
+    use crate::db::paste::{deserialize_paste, reverse_timestamp_key, write_paste_rows};
     use crate::db::tables::{FOLDERS, FOLDERS_DELETING, PASTES};
 
     let _folder_guard = TransactionOps::acquire_folder_txn_guard(db)?;
@@ -212,22 +210,14 @@ where
     let delete_order = folder_delete_order(&folders, root_id);
     let delete_set: HashSet<&str> = delete_order.iter().map(|id| id.as_str()).collect();
     let mut affected_paste_ids = Vec::new();
-    db.pastes.scan_canonical_paste_folders(|id, folder_id| {
-        if folder_id.is_some_and(|folder_id| delete_set.contains(folder_id)) {
-            affected_paste_ids.push(id.to_owned());
-        }
-        Ok(())
-    })?;
+    db.pastes
+        .scan_canonical_paste_folders(true, |id, folder_id| {
+            if folder_id.is_some_and(|folder_id| delete_set.contains(folder_id)) {
+                affected_paste_ids.push(id.to_owned());
+            }
+            Ok(())
+        })?;
     let _external_guard = acquire_guard(&affected_paste_ids)?;
-    let clear_folder_update = UpdatePasteRequest {
-        content: None,
-        name: None,
-        language: None,
-        language_is_manual: None,
-        folder_id: Some(String::new()),
-        tags: None,
-    };
-
     let write_txn = db.db.begin_write()?;
     {
         let mut pastes = write_txn.open_table(PASTES)?;
@@ -246,7 +236,7 @@ where
             let old_recency_key = reverse_timestamp_key(paste.updated_at);
             drop(paste_guard);
 
-            apply_update_request(&mut paste, &clear_folder_update);
+            paste.folder_id = None;
             write_paste_rows(
                 &write_txn,
                 &mut pastes,
@@ -275,16 +265,17 @@ fn count_folder_assignments<'a>(
         .iter()
         .map(|folder| (folder.id.as_str(), 0))
         .collect::<HashMap<_, _>>();
-    db.pastes.scan_canonical_paste_folders(|id, folder_id| {
-        if let Some(folder_id) = folder_id {
-            if let Some(count) = counts.get_mut(folder_id) {
-                *count += 1;
-            } else {
-                on_orphan(id, folder_id)?;
+    db.pastes
+        .scan_canonical_paste_folders(false, |id, folder_id| {
+            if let Some(folder_id) = folder_id {
+                if let Some(count) = counts.get_mut(folder_id) {
+                    *count += 1;
+                } else {
+                    on_orphan(id, folder_id)?;
+                }
             }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        })?;
     Ok(counts)
 }
 
@@ -416,6 +407,7 @@ mod tests {
         db.folders.create(&child).expect("create child");
 
         let mut paste = Paste::new("content".to_string(), "name".to_string());
+        paste.updated_at -= chrono::Duration::days(30);
         paste.folder_id = Some(child.id.clone());
         TransactionOps::create_paste_with_folder(&db, &paste, &child.id).expect("create paste");
 
@@ -424,6 +416,11 @@ mod tests {
 
         let moved = db.pastes.get(&paste.id).expect("get").expect("exists");
         assert_eq!(moved.folder_id, None);
+        assert_eq!(moved.updated_at, paste.updated_at);
+        assert_eq!(
+            db.pastes.list_meta(10, None).unwrap()[0].updated_at,
+            paste.updated_at
+        );
     }
 
     #[test]
@@ -537,6 +534,28 @@ mod tests {
                 .expect("marker lookup"),
             "delete markers must not leak on failed atomic delete"
         );
+
+        let unrelated = Paste::new("outside tree".into(), "elsewhere".into());
+        db.pastes.create(&unrelated).unwrap();
+        let txn = db.db.begin_write().unwrap();
+        {
+            let mut pastes = txn.open_table(PASTES).unwrap();
+            pastes.remove("corrupt-row").unwrap();
+            pastes
+                .insert(unrelated.id.as_str(), &b"invalid canonical bytes"[..])
+                .unwrap();
+        }
+        txn.commit().unwrap();
+        delete_folder_tree_and_migrate(&db, &root.id).unwrap();
+        assert!(db.folders.get(&root.id).unwrap().is_none());
+        assert!(db
+            .pastes
+            .get(&paste_id)
+            .unwrap()
+            .unwrap()
+            .folder_id
+            .is_none());
+        assert!(db.pastes.get(&unrelated.id).is_err());
     }
 
     #[test]

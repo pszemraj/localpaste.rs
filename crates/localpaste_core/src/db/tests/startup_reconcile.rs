@@ -45,12 +45,18 @@ fn existing_database_is_never_reinitialized_when_empty_truncated_or_missing() {
     let error = open_test_database_result(path).err().unwrap();
     assert!(error.to_string().contains("missing"), "{error}");
     assert!(!data.exists());
-    std::fs::copy(backup, &data).unwrap();
+    std::fs::copy(&backup, &data).unwrap();
     let restored = open_test_database_result(path).unwrap();
     assert_eq!(
         restored.pastes.get(&saved.id).unwrap().unwrap().content,
         saved.content
     );
+    drop(restored);
+    std::fs::remove_file(&backup).unwrap();
+    std::fs::remove_file(&data).unwrap();
+    let error = open_test_database_result(path).err().unwrap();
+    assert!(error.to_string().contains("initialized store"), "{error}");
+    assert!(!data.exists());
 }
 
 #[test]
@@ -69,6 +75,9 @@ fn database_new_creates_backup_before_existing_schema_repair() {
         pastes
             .insert(paste.id.as_str(), encoded.as_slice())
             .expect("insert paste");
+        pastes
+            .insert("unreadable", &b"invalid paste row"[..])
+            .expect("insert unreadable row beside a readable paste");
     }
     write_txn.commit().expect("commit raw old db");
     drop(raw_db);
@@ -85,6 +94,15 @@ fn database_new_creates_backup_before_existing_schema_repair() {
             .expect("load paste")
             .is_some(),
         "startup repair must preserve canonical paste rows"
+    );
+    assert!(matches!(
+        db.pastes.get("unreadable"),
+        Err(AppError::Serialization(_))
+    ));
+    assert_eq!(
+        db.pastes.list_meta(10, None).unwrap()[0].id,
+        paste.id,
+        "healthy rows must still receive their metadata projection"
     );
     drop(db);
 
@@ -104,6 +122,10 @@ fn database_new_creates_backup_before_existing_schema_repair() {
             .expect("backup paste lookup")
             .is_some(),
         "startup backup must contain pre-repair paste rows"
+    );
+    assert_eq!(
+        pastes.get("unreadable").unwrap().unwrap().value(),
+        b"invalid paste row",
     );
 }
 

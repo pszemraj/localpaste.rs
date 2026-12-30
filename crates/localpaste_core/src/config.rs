@@ -69,6 +69,9 @@ fn resolve_home_dir() -> Option<PathBuf> {
 }
 
 fn normalize_db_path_value(raw: String, strict_empty: bool) -> Result<String, String> {
+    if raw.trim() == "~" {
+        return Err("DB_PATH must name a database directory, such as ~/LocalPaste".into());
+    }
     let expanded = expand_tilde(raw);
     if expanded.trim().is_empty() {
         if strict_empty {
@@ -136,6 +139,9 @@ pub fn resolve_db_path_with_explicit_or_env(
     allow_default: bool,
 ) -> Result<String, String> {
     if let Some(raw) = explicit {
+        if raw.trim() == "~" {
+            return Err("--db-path must name a database directory, such as ~/LocalPaste".into());
+        }
         let expanded = expand_tilde(raw);
         if expanded.trim().is_empty() {
             return Err("--db-path cannot be empty".to_string());
@@ -551,6 +557,17 @@ mod tests {
 
         let err = db_path_from_env_strict().expect_err("strict db path should reject blank");
         assert!(err.contains("DB_PATH"));
+
+        let _db_path = EnvGuard::set("DB_PATH", "~");
+        assert!(db_path_from_env_or_default()
+            .unwrap_err()
+            .contains("DB_PATH"));
+        assert!(db_path_from_env_strict().unwrap_err().contains("DB_PATH"));
+        assert!(
+            resolve_db_path_with_explicit_or_env(Some("~".into()), false)
+                .unwrap_err()
+                .contains("--db-path")
+        );
     }
 
     #[test]

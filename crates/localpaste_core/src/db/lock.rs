@@ -4,6 +4,7 @@ use crate::error::AppError;
 use crate::DB_OWNER_LOCK_FILE_NAME;
 use fs2::FileExt;
 use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// Process-lifetime owner lock guard.
@@ -13,6 +14,22 @@ pub struct OwnerLockGuard {
     file: File,
     /// Resolve aliases once so the lock, database and backups use the same directory.
     pub(super) db_dir: PathBuf,
+}
+
+impl OwnerLockGuard {
+    /// Whether a previous writer successfully initialized this database.
+    pub(super) fn store_was_initialized(&self) -> io::Result<bool> {
+        Ok(self.file.metadata()?.len() != 0)
+    }
+
+    /// Mark successful startup without replacing the inode that owns the writer lock.
+    pub(super) fn mark_store_initialized(&self) -> io::Result<()> {
+        if !self.store_was_initialized()? {
+            (&self.file).write_all(b"initialized\n")?;
+            self.file.sync_data()?;
+        }
+        Ok(())
+    }
 }
 
 impl Drop for OwnerLockGuard {

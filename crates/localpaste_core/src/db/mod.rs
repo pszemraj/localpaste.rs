@@ -594,6 +594,18 @@ impl Database {
         let (opened, existed) = match fs::symlink_metadata(&db_file) {
             Ok(_) => (open_existing_redb(&db_file), true),
             Err(error) if error.kind() == ErrorKind::NotFound => {
+                let previously_opened = guard.store_was_initialized().map_err(|error| {
+                    AppError::StorageMessage(format!(
+                        "Could not inspect owner lock for '{}': {error}",
+                        db_file.display()
+                    ))
+                })?;
+                if previously_opened {
+                    return Err(AppError::StorageMessage(format!(
+                        "Database '{}' is missing from an initialized store. Check your storage or restore a verified backup to a separate directory.",
+                        db_file.display()
+                    )));
+                }
                 check_for_missing_store(&guard.db_dir)?;
                 (create_new_redb(&db_file), false)
             }
@@ -697,7 +709,15 @@ impl Database {
         }
 
         let folder_txn_lock = Self::shared_folder_txn_lock_for_db(&db)?;
-        Self::from_shared_with_coordination(db, Some(guard), folder_txn_lock)
+        let database =
+            Self::from_shared_with_coordination(db, Some(guard.clone()), folder_txn_lock)?;
+        if let Err(error) = guard.mark_store_initialized() {
+            tracing::warn!(
+                path = %db_file.display(),
+                "Could not record that the database was initialized: {error}"
+            );
+        }
+        Ok(database)
     }
 
     /// Compatibility no-op. redb durability is guaranteed on commit.

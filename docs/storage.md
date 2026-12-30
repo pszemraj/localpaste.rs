@@ -18,14 +18,14 @@ On Linux and macOS, the GUI or standalone server migrates a lone redb store from
 - If a move is interrupted, start the GUI or standalone server again. A temporary hard link named `.data.redb.migration-source` identifies the original cache database, so a retry includes later edits to that file. If the original was already retired, startup finishes publishing the prepared copy.
 - If the cache disappears or is replaced during a move, startup and CLI discovery can stop with a recovery path. Copy the indicated file (`.data.redb.migrating` in the destination or the source link in the cache) into a fresh directory as `data.redb` and follow the [backup restore steps](deployment.md#backups). Keep both directories until you verify the copy.
 - If the locations contain distinct stores, startup and CLI discovery stop and report both paths. This can happen when an older version creates an empty cache database after migration. Set `DB_PATH` to the directory you want to open. For the migrated store, use the path in the table above. Give `lpaste` the same `DB_PATH` for GUI discovery or [set the server URL explicitly](cli-gui-workflows.md#connect-to-the-running-gui).
-- If the migrated store is missing and only the recovery file remains, default startup stops. Apply the [backup restore steps](deployment.md#backups) to `data.redb.before-migration` to open a copy in a separate directory.
+- If the migrated store is missing and only the recovery file remains, default startup stops. Check the prior home directory or `XDG_DATA_HOME` first, since `data.redb.before-migration` contains only data from before the move. Apply the [backup restore steps](deployment.md#backups) to inspect a copy in a separate directory.
 
 The GUI shows a dialog if startup cannot select, migrate or open the database.
 
 ## Backend and file layout
 
 - `DB_PATH/data.redb` holds the database in redb 3.x format. On Unix, LocalPaste creates new databases and backups with owner-only permissions and removes group and other permissions when opening an existing database. It logs a warning if the filesystem prevents that change.
-- `DB_PATH/db.owner.lock` coordinates writers.
+- `DB_PATH/db.owner.lock` coordinates writers and records whether a database was opened successfully in this directory.
 - `DB_PATH/.api-addr` serves [GUI endpoint discovery](architecture.md#discovery-and-trust).
 - `DB_PATH/gui-state.ron` can hold the window and session state separately from database backups. See [where GUI state lives](dev/gui-notes.md#startup-and-styling).
 
@@ -69,11 +69,11 @@ If a historical body is missing, the GUI completes the deletion without Undo and
 
 LocalPaste can reject older databases or leave individual pastes unreadable. Moving the default directory leaves row formats intact. Legacy sled directories without `data.redb` are refused. If an existing database is rejected, point `DB_PATH` at a fresh directory.
 
-A zero-byte or truncated database must be restored from a verified copy. LocalPaste also refuses to initialize a missing database if its directory contains a prior backup, GUI state, API discovery data or a migration file.
+A zero-byte or truncated database must be restored from a verified copy. LocalPaste also refuses to initialize a missing database if its directory records successful initialization or contains a prior backup, GUI state, API discovery data or a migration file.
 
 ### Startup repair
 
-If a required table is missing or the projection schema marker is missing or stale, startup backs up the existing database beside `data.redb` before repairing it. The backup uses the [normal filename format](deployment.md#backups) and bypasses configured backup destinations and retention. Startup aborts if the backup fails. Rebuilding `pastes_meta` leaves its source rows intact and uses the [detection and retrieval rules](language-detection.md#filter-and-search-semantics).
+If a required table is missing or the projection schema marker is missing or stale, startup backs up the existing database beside `data.redb` before repairing it. The backup uses the [normal filename format](deployment.md#backups) and bypasses configured backup destinations and retention. Startup aborts if the backup fails. Rebuilding `pastes_meta` leaves its source rows intact and uses the [detection and retrieval rules](language-detection.md#filter-and-search-semantics). When a paste cannot be decoded, LocalPaste logs its ID, keeps any previous metadata without body-derived fields, and continues rebuilding the readable rows.
 
 LocalPaste clears folder delete markers at startup and stops if that fails. Once the markers are clear, it checks for missing parents, folder cycles, orphaned paste assignments and incorrect paste counts. These repairs run directly on the database. If folder reconciliation fails, LocalPaste logs the error and continues.
 

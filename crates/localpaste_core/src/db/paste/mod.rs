@@ -104,34 +104,51 @@ impl PasteDb {
     /// `Ok(())` when the derived metadata projection is fully rewritten.
     ///
     /// # Errors
-    /// Returns an error when any read, decode, write, or commit step fails.
+    /// Returns an error when storage access, encoding, or commit fails.
     pub fn rebuild_meta_index(&self) -> Result<(), AppError> {
+        let write_txn = self.db.begin_write()?;
         let rebuilt = {
-            let read_txn = self.db.begin_read()?;
-            let pastes = read_txn.open_table(PASTES)?;
+            let pastes = write_txn.open_table(PASTES)?;
+            let previous = write_txn.open_table(PASTES_META)?;
             let mut metas = Vec::new();
             for item in pastes.iter()? {
-                let (_, value) = item?;
-                let paste = deserialize_paste(value.value())?;
-                metas.push(PasteMeta::from(&paste));
+                let (key, value) = item?;
+                match deserialize_paste(value.value()) {
+                    Ok(paste) => metas.push(PasteMeta::from(&paste)),
+                    Err(error) => {
+                        let id = key.value();
+                        tracing::warn!(
+                            paste_id = id,
+                            "Could not rebuild metadata for unreadable paste: {error}"
+                        );
+                        if let Some(prior) = previous.get(id)? {
+                            if let Ok(mut meta) = deserialize_meta(prior.value()) {
+                                if meta.id == id {
+                                    // Old derived fields may contain body text and cannot be recomputed.
+                                    meta.derived = Default::default();
+                                    metas.push(meta);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             metas
         };
 
-        let write_txn = self.db.begin_write()?;
         {
             let mut metas = write_txn.open_table(PASTES_META)?;
+            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
             let mut meta_state = write_txn.open_table(PASTES_META_STATE)?;
-            let existing_ids = metas
-                .iter()?
-                .map(|item| item.map(|(key, _)| key.value().to_string()))
-                .collect::<Result<Vec<_>, _>>()?;
-            for id in existing_ids {
-                let _ = metas.remove(id.as_str())?;
-            }
+            metas.retain(|_, _| false)?;
+            updated.retain(|_, _| false)?;
             for meta in rebuilt {
                 let encoded = bincode::serialize(&meta)?;
                 metas.insert(meta.id.as_str(), encoded.as_slice())?;
+                updated.insert(
+                    (reverse_timestamp_key(meta.updated_at), meta.id.as_str()),
+                    (),
+                )?;
             }
             let encoded_version = bincode::serialize(&CURRENT_PASTES_META_SCHEMA_VERSION)?;
             meta_state.insert(META_SCHEMA_VERSION_KEY, encoded_version.as_slice())?;
@@ -548,12 +565,20 @@ impl PasteDb {
 
     /// Scan canonical paste ids and folder assignments without deriving metadata.
     ///
+    /// # Arguments
+    /// - `trust_unreadable_metadata`: Use a matching persisted folder assignment when the body cannot be decoded.
+    /// - `on_paste`: Visit each paste id and its known assignment.
+    ///
     /// # Returns
     /// `Ok(())` when scan completes.
     ///
     /// # Errors
     /// Returns an error when storage access, deserialization, or callback execution fails.
-    pub(crate) fn scan_canonical_paste_folders<F>(&self, mut on_paste: F) -> Result<(), AppError>
+    pub(crate) fn scan_canonical_paste_folders<F>(
+        &self,
+        trust_unreadable_metadata: bool,
+        mut on_paste: F,
+    ) -> Result<(), AppError>
     where
         F: FnMut(&str, Option<&str>) -> Result<(), AppError>,
     {
@@ -561,8 +586,28 @@ impl PasteDb {
         let pastes_table = read_txn.open_table(PASTES)?;
         for item in pastes_table.iter()? {
             let (key, value) = item?;
-            let paste = deserialize_paste(value.value())?;
-            on_paste(key.value(), paste.folder_id.as_deref())?;
+            let id = key.value();
+            let folder_id = match deserialize_paste(value.value()) {
+                Ok(paste) => paste.folder_id,
+                Err(error) if trust_unreadable_metadata => {
+                    let meta_table = read_txn.open_table(PASTES_META)?;
+                    let meta = meta_table.get(id)?.and_then(|row| {
+                        deserialize_meta(row.value())
+                            .ok()
+                            .filter(|meta| meta.id == id)
+                    });
+                    let Some(meta) = meta else {
+                        return Err(error.into());
+                    };
+                    tracing::warn!(
+                        paste_id = id,
+                        "Using last indexed assignment for unreadable paste: {error}"
+                    );
+                    meta.folder_id
+                }
+                Err(error) => return Err(error.into()),
+            };
+            on_paste(id, folder_id.as_deref())?;
         }
         Ok(())
     }
