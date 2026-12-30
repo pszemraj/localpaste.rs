@@ -3,6 +3,67 @@
 use super::*;
 
 impl LocalPasteApp {
+    /// Creates a new empty paste.
+    pub(in crate::app) fn create_new_paste(&mut self) {
+        self.create_new_paste_with_content(String::new());
+    }
+
+    /// Creates a new paste pre-populated with `content`.
+    pub(in crate::app) fn create_new_paste_with_content(&mut self, content: String) {
+        if self.mutation_shortcut_block_reason().is_some() {
+            self.set_mutation_shortcut_blocked_status();
+            return;
+        }
+        self.create_request_id = self.create_request_id.wrapping_add(1);
+        let request_id = self.create_request_id;
+        if self.send_backend_cmd_or_status(
+            CoreCmd::CreatePaste {
+                request_id,
+                content,
+            },
+            "Create failed: backend unavailable.",
+        ) {
+            self.clear_pending_selection_request();
+            self.pending_editor_open = Some(PendingEditorOpen::new(
+                EditorOpenTarget::Creating(request_id),
+                Vec::new(),
+            ));
+        }
+    }
+
+    /// Show a created or restored row in the current projection, rerunning active searches.
+    fn publish_paste(&mut self, paste: &Paste) {
+        self.upsert_cached_paste_summary(paste);
+        if self.search_query.trim().is_empty() {
+            self.recompute_visible_pastes();
+        } else {
+            self.search_last_sent.clear();
+            self.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+        }
+    }
+
+    /// Publish Undo without taking selection from a deferred switch or an outstanding load.
+    pub(super) fn apply_restored_paste(&mut self, paste: Paste, undo_token: &str) {
+        self.pending_undo_restore_tokens.remove(undo_token);
+        self.remove_undo_toast(undo_token);
+        self.publish_paste(&paste);
+        // A sidebar click does not create a PendingEditorOpen. It still owns
+        // selection both before the outgoing save and while its body loads.
+        if self.pending_editor_open.is_none()
+            && self.pending_selection_id.is_none()
+            && (self.selected_id.is_none() || self.selected_paste.is_some())
+        {
+            if self.selection_transition_block_reason().is_some() {
+                self.queue_pending_selection(paste.id);
+            } else if !self.select_paste(paste.id) {
+                self.request_refresh();
+                return;
+            }
+        }
+        self.set_status("Restored deleted paste.");
+        self.request_refresh();
+    }
+
     /// Keep accepted input for a creation or append through an outgoing save failure.
     ///
     /// # Arguments
@@ -61,14 +122,7 @@ impl LocalPasteApp {
     pub(super) fn apply_created_paste(&mut self, paste: Paste, request_id: Option<u64>) {
         let paste_id = paste.id.clone();
         let search_active = !self.search_query.trim().is_empty();
-        // `all_pastes` is authoritative; `pastes` must stay a derived projection.
-        self.upsert_cached_paste_summary(&paste);
-        if search_active {
-            self.search_last_sent.clear();
-            self.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-        } else {
-            self.recompute_visible_pastes();
-        }
+        self.publish_paste(&paste);
         // Older requests still created real rows, but only the current
         // request may take focus or receive the retained input.
         if let Some(request_id) = request_id {
@@ -303,7 +357,8 @@ impl LocalPasteApp {
 
     /// Applies a queued selection switch once save and workflow fences have cleared.
     pub(in crate::app) fn try_apply_pending_selection(&mut self) {
-        if self.selection_transition_block_reason().is_some() {
+        if self.pending_selection_id.is_none() || self.selection_transition_block_reason().is_some()
+        {
             return;
         }
         if self.save_in_flight || self.metadata_save_in_flight {
@@ -313,6 +368,17 @@ impl LocalPasteApp {
             return;
         }
         if self.save_status == SaveStatus::Dirty || self.metadata_dirty {
+            // A newer draft may have been staged while the previous save ran.
+            // In particular, metadata has no timer to send a follow-up save.
+            if !self.pending_editor_open.as_ref().is_some_and(|opening| {
+                matches!(
+                    opening.phase,
+                    EditorOpenPhase::SaveFailed | EditorOpenPhase::Repairing
+                )
+            }) && !self.dispatch_deferred_saves()
+            {
+                self.handle_failed_switch_save("Could not save before switching.".into());
+            }
             return;
         }
         let Some(pending) = self.pending_selection_id.take() else {

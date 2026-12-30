@@ -149,6 +149,7 @@ fn title_commit_before_a_content_ack_keeps_the_detected_language() {
     let content_cmd = recv_cmd(&fixture.harness.cmd_rx);
 
     fixture.type_title("Script");
+    fixture.harness.app.edit_tags = "python,cli".into();
     fixture.harness.app.save_metadata_now();
     let meta_cmd = recv_cmd(&fixture.harness.cmd_rx);
     assert_eq!(
@@ -179,12 +180,65 @@ fn title_commit_before_a_content_ack_keeps_the_detected_language() {
         "the saved draft leaves nothing to apply"
     );
     assert_eq!(app.edit_name, "Script");
+    assert_eq!(app.edit_tags, "python, cli");
     assert_eq!(app.edit_language.as_deref(), Some("python"));
 
     let stored = fixture.persisted();
     assert_eq!(stored.name, "Script");
+    assert_eq!(stored.tags, ["python", "cli"]);
     assert_eq!(stored.language.as_deref(), Some("python"));
     assert!(stored.language_is_manual);
+}
+
+#[test]
+fn new_editor_waits_for_tags_and_detection_without_stranding_input() {
+    for newer_edit in [false, true] {
+        let mut fixture = LanguageSyncFixture::new();
+        let app = &mut fixture.harness.app;
+        app.edit_tags = "python,cli".into();
+        app.refresh_metadata_dirty();
+        set_active_content(app, PYTHON_SOURCE);
+        app.mark_dirty();
+        app.create_new_paste();
+        let mut input = vec![egui::Event::Text("next note".into())];
+        app.retain_pending_editor_input(&mut input);
+        assert!(input.is_empty());
+        let created = fixture.forward();
+        fixture.harness.app.apply_event(created);
+        let content = fixture.forward();
+        assert_python_ack(&content);
+        fixture.harness.app.apply_event(content);
+        if newer_edit {
+            fixture.type_title("Updated during save");
+        }
+        let tags = fixture.forward();
+        fixture.harness.app.apply_event(tags);
+        if newer_edit {
+            let latest = fixture.forward();
+            assert!(matches!(latest, CoreEvent::PasteMetaSaved { .. }));
+            fixture.harness.app.apply_event(latest);
+        }
+        let loaded = fixture.forward();
+        assert!(matches!(loaded, CoreEvent::PasteLoaded { .. }));
+        let app = &mut fixture.harness.app;
+        app.apply_event(loaded);
+        assert_eq!(
+            app.take_ready_pending_editor_input().unwrap(),
+            [egui::Event::Text("next note".into())]
+        );
+        assert!(app.pending_selection_id.is_none());
+        let stored = fixture.persisted();
+        assert_eq!(stored.tags, ["python", "cli"]);
+        assert_eq!(stored.language.as_deref(), Some("python"));
+        assert_eq!(
+            stored.name,
+            if newer_edit {
+                "Updated during save"
+            } else {
+                "Untitled"
+            }
+        );
+    }
 }
 
 #[test]

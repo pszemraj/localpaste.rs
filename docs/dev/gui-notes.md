@@ -125,7 +125,7 @@ Within each date group, gaps above the median receive extra vertical space up to
 
 The scope menu and language filter split the row below search. The language filter appears once any paste has a language, offers **All languages**, and combines with [the smart filter](../language-detection.md#filter-and-search-semantics). Smart chips use three rows for time windows, content kinds, and Unfiled or Short. The rows wrap in a narrower sidebar and fit its default width at display scales from 100% to 200%. The minimum window fits six paste rows.
 
-A refresh or empty result preserves unsaved work and the edit lock until saving completes. Queued input stays with its target even if a refresh omits its row or Undo restores a deleted paste. Selecting the active paste cancels a pending switch. A repeated load reply cannot overwrite an initialized draft.
+A refresh or empty result preserves unsaved work and the edit lock until saving completes. Queued input stays with its target even if a refresh omits its row. Undo restores the deleted paste without interrupting a selection waiting for saves or a body load. Otherwise it saves the current draft, including tags, before opening the restored paste. Selecting the active paste cancels a pending switch. A repeated load reply cannot overwrite an initialized draft.
 
 See [API refresh and polling](../architecture.md#gui-save-pipeline) for when sidebar rows and open-picker results update.
 

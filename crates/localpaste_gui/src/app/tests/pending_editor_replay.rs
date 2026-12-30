@@ -174,8 +174,8 @@ fn a_focus_change_deferred_before_an_error_waits_through_repair() {
 }
 
 #[test]
-fn delete_undo_ack_keeps_input_for_the_opening_picker_result() {
-    for outgoing_dirty in [false, true] {
+fn delete_undo_ack_keeps_the_opening_sidebar_or_picker_result() {
+    for (outgoing_dirty, picker) in [(false, true), (true, true), (false, false), (true, false)] {
         let (mut harness, _events) = make_app_with_event_tx();
         let ctx = egui::Context::default();
         let app = &mut harness.app;
@@ -194,7 +194,14 @@ fn delete_undo_ack_keeps_input_for_the_opening_picker_result() {
             set_active_content(app, "outgoing draft");
             app.save_status = SaveStatus::Dirty;
         }
-        app.open_palette_selection("picked".into());
+        app.all_pastes
+            .push(test_summary("picked", "Picked", None, 0));
+        app.recompute_visible_pastes();
+        if picker {
+            app.open_palette_selection("picked".into());
+        } else {
+            assert!(app.select_paste("picked".into()));
+        }
         let first = recv_cmd(&harness.cmd_rx);
         let load = if outgoing_dirty {
             assert!(matches!(first, CoreCmd::UpdatePasteVirtual { id, .. } if id == "alpha"));
@@ -202,10 +209,12 @@ fn delete_undo_ack_keeps_input_for_the_opening_picker_result() {
         } else {
             Some(first)
         };
-        one_frame(app, &ctx, vec![egui::Event::Text("for picked".into())]);
-        assert!(app.pending_editor_open.as_ref().is_some_and(|opening| {
-            opening.id() == Some("picked") && !opening.input_batches.is_empty()
-        }));
+        if picker {
+            one_frame(app, &ctx, vec![egui::Event::Text("for picked".into())]);
+            assert!(app.pending_editor_open.as_ref().is_some_and(|opening| {
+                opening.id() == Some("picked") && !opening.input_batches.is_empty()
+            }));
+        }
 
         let mut restored = Paste::new("restored content".into(), "Restored".into());
         restored.id = "restored".into();
@@ -217,7 +226,7 @@ fn delete_undo_ack_keeps_input_for_the_opening_picker_result() {
             app.pending_editor_open
                 .as_ref()
                 .and_then(PendingEditorOpen::id),
-            Some("picked"),
+            picker.then_some("picked"),
             "delete undo must leave the pending editor in charge of its input"
         );
         assert!(app.all_pastes.iter().any(|paste| paste.id == "restored"));
@@ -247,9 +256,34 @@ fn delete_undo_ack_keeps_input_for_the_opening_picker_result() {
         });
         one_frame(app, &ctx, vec![]);
         assert_eq!(app.selected_id.as_deref(), Some("picked"));
-        assert_eq!(app.active_snapshot(), "for picked");
+        assert_eq!(
+            app.active_snapshot(),
+            if picker { "for picked" } else { "" }
+        );
         assert!(app.pending_editor_open.is_none());
     }
+}
+
+#[test]
+fn undo_flushes_unsaved_tags_before_opening_the_restored_paste() {
+    let mut h = make_app();
+    let app = &mut h.app;
+    app.edit_tags = "one,two".into();
+    app.refresh_metadata_dirty();
+    let restored = Paste::new("restored body".into(), "Restored".into());
+    let target = restored.id.clone();
+    app.apply_event(CoreEvent::PasteRestored {
+        paste: restored,
+        undo_token: "undo".into(),
+    });
+    assert!(
+        matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteMeta { tags: Some(tags), .. } if tags == ["one", "two"])
+    );
+    assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::ListPastes { .. }));
+    let mut saved = app.selected_paste.clone().unwrap();
+    saved.tags = vec!["one".into(), "two".into()];
+    app.apply_event(CoreEvent::PasteMetaSaved { paste: saved });
+    assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::GetPaste { id, .. } if id == target));
 }
 
 #[test]

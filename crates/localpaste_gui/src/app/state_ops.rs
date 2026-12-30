@@ -397,13 +397,13 @@ impl LocalPasteApp {
                 self.metadata_save_in_flight = false;
                 self.upsert_cached_paste_summary(&paste);
                 if self.selected_id.as_deref() == Some(paste.id.as_str()) {
-                    let draft_saved = self.metadata_matches_request(requested_metadata.as_ref());
+                    let draft_saved =
+                        self.metadata_matches_request(requested_metadata.as_ref(), &paste);
                     self.selected_paste = Some(paste.clone());
                     if draft_saved {
                         self.sync_editor_metadata(&paste);
                     } else {
-                        // Edits made after dispatch, or a language adopted from a content
-                        // ack, stay dirty only where the draft differs from the saved row.
+                        // Preserve edits made after dispatch.
                         self.refresh_metadata_dirty();
                     }
                 }
@@ -518,32 +518,7 @@ impl LocalPasteApp {
                 self.notify(message, None);
             }
             CoreEvent::PasteRestored { paste, undo_token } => {
-                let paste_id = paste.id.clone();
-                self.pending_undo_restore_tokens.remove(&undo_token);
-                self.remove_undo_toast(&undo_token);
-                self.upsert_cached_paste_summary(&paste);
-                if !self.search_query.trim().is_empty() {
-                    self.search_last_sent.clear();
-                    self.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-                } else {
-                    self.recompute_visible_pastes();
-                }
-                let can_select_restored = self.selection_transition_block_reason().is_none()
-                    && !self.save_in_flight
-                    && !self.metadata_save_in_flight
-                    && self.save_status == SaveStatus::Saved
-                    && !self.metadata_dirty;
-                // The pending editor owns its selection and any accepted input.
-                if self.pending_editor_open.is_none() {
-                    if can_select_restored {
-                        // An API edit may have committed since Undo. Load under the edit lock.
-                        self.select_paste(paste_id);
-                    } else {
-                        self.queue_pending_selection(paste_id);
-                    }
-                }
-                self.set_status("Restored deleted paste.");
-                self.request_refresh();
+                self.apply_restored_paste(paste, &undo_token);
             }
             CoreEvent::PasteRestoreFailed {
                 undo_token,
@@ -687,34 +662,6 @@ impl LocalPasteApp {
         self.list_refresh_sent_at = None;
         if std::mem::take(&mut self.list_refresh_pending) {
             self.request_refresh();
-        }
-    }
-
-    /// Creates a new empty paste.
-    pub(super) fn create_new_paste(&mut self) {
-        self.create_new_paste_with_content(String::new());
-    }
-
-    /// Creates a new paste pre-populated with `content`.
-    pub(super) fn create_new_paste_with_content(&mut self, content: String) {
-        if self.mutation_shortcut_block_reason().is_some() {
-            self.set_mutation_shortcut_blocked_status();
-            return;
-        }
-        self.create_request_id = self.create_request_id.wrapping_add(1);
-        let request_id = self.create_request_id;
-        if self.send_backend_cmd_or_status(
-            CoreCmd::CreatePaste {
-                request_id,
-                content,
-            },
-            "Create failed: backend unavailable.",
-        ) {
-            self.clear_pending_selection_request();
-            self.pending_editor_open = Some(PendingEditorOpen::new(
-                EditorOpenTarget::Creating(request_id),
-                Vec::new(),
-            ));
         }
     }
 
@@ -877,10 +824,21 @@ impl LocalPasteApp {
         }
     }
 
-    fn metadata_matches_request(&self, request: Option<&MetadataDraftSnapshot>) -> bool {
-        request
-            .map(|snapshot| self.metadata_draft_snapshot() == *snapshot)
-            .unwrap_or(!self.metadata_dirty)
+    fn metadata_matches_request(
+        &self,
+        request: Option<&MetadataDraftSnapshot>,
+        saved: &Paste,
+    ) -> bool {
+        let Some(request) = request else {
+            return !self.metadata_dirty;
+        };
+        // A content acknowledgement can update the draft's language between
+        // dispatch and this reply. The saved row confirms that change too.
+        self.edit_name == request.name
+            && self.edit_tags == request.tags_csv
+            && (self.draft_language_matches(saved)
+                || (self.edit_language == request.language
+                    && self.edit_language_is_manual == request.language_is_manual))
     }
 
     /// Copies persisted paste metadata into editable metadata fields.
