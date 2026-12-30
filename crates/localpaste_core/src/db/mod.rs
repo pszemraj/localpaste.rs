@@ -329,8 +329,8 @@ fn needs_startup_schema_snapshot(db: &redb::Database) -> Result<bool, AppError> 
     Ok(!required_tables_current || !meta_index_schema_current(&read_txn)?)
 }
 
-fn create_startup_schema_snapshot(path: &str, db: &redb::Database) -> Result<(), AppError> {
-    let backup_manager = backup::BackupManager::new(path);
+fn create_startup_schema_snapshot(db_file: &Path, db: &redb::Database) -> Result<(), AppError> {
+    let backup_manager = backup::BackupManager::for_source_file(db_file);
     let backup_path = backup_manager.create_backup(db)?;
     if !backup_path.is_empty() {
         tracing::info!(
@@ -484,7 +484,7 @@ impl Database {
         let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(path)?);
         let db_file = db_dir.join(REDB_FILE_NAME);
         let existed = db_file.is_file();
-        Self::finish_open(path, guard, RedbDatabase::create(db_file), existed)
+        Self::finish_open(&db_file, guard, RedbDatabase::create(&db_file), existed)
     }
 
     /// Open an existing store under its owner lock without creating a missing database.
@@ -503,11 +503,32 @@ impl Database {
         guard: Arc<lock::OwnerLockGuard>,
     ) -> Result<Self, AppError> {
         let db_file = Path::new(path).join(REDB_FILE_NAME);
-        Self::finish_open(path, guard, RedbDatabase::open(db_file), true)
+        Self::open_locked_file(&db_file, guard)
+    }
+
+    /// Open and repair an existing file under the directory's owner lock.
+    ///
+    /// Migration can open the staged copy before publishing it as `data.redb`.
+    /// Any startup backup goes beside the file in the locked directory.
+    ///
+    /// # Arguments
+    /// - `db_file`: Existing database file in the locked directory.
+    /// - `guard`: Exclusive directory owner lock for the returned handle.
+    ///
+    /// # Returns
+    /// The initialized database.
+    ///
+    /// # Errors
+    /// Returns an error if the file cannot be opened or startup repair fails.
+    pub(crate) fn open_locked_file(
+        db_file: &Path,
+        guard: Arc<lock::OwnerLockGuard>,
+    ) -> Result<Self, AppError> {
+        Self::finish_open(db_file, guard, RedbDatabase::open(db_file), true)
     }
 
     fn finish_open(
-        path: &str,
+        db_file: &Path,
         guard: Arc<lock::OwnerLockGuard>,
         opened: Result<RedbDatabase, DatabaseError>,
         db_file_existed: bool,
@@ -543,7 +564,7 @@ impl Database {
         };
 
         if db_file_existed && needs_startup_schema_snapshot(db.as_ref())? {
-            create_startup_schema_snapshot(path, db.as_ref()).map_err(|err| {
+            create_startup_schema_snapshot(db_file, db.as_ref()).map_err(|err| {
                 AppError::StorageMessage(format!(
                     "Failed to create startup backup before database schema repair: {}",
                     err

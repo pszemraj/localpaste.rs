@@ -44,10 +44,23 @@ impl BackupManager {
     /// # Returns
     /// A new [`BackupManager`] bound to `db_path`.
     pub fn new(db_path: &str) -> Self {
-        let backup_dir = PathBuf::from(db_path);
+        Self::for_source_file(&Path::new(db_path).join(REDB_FILE_NAME))
+    }
+
+    /// Create an in-place backup manager for a database file that may be staged for migration.
+    ///
+    /// # Returns
+    /// A backup manager that writes snapshots beside `db_file`.
+    ///
+    /// # Panics
+    /// Panics if `db_file` has no containing directory.
+    pub(super) fn for_source_file(db_file: &Path) -> Self {
         Self {
-            db_file_path: backup_dir.join(REDB_FILE_NAME),
-            backup_dir,
+            db_file_path: db_file.to_owned(),
+            backup_dir: db_file
+                .parent()
+                .expect("database file path has a parent")
+                .to_owned(),
             retention_limit: None,
         }
     }

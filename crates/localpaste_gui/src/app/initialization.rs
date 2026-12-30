@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Displays a database startup error for desktop launches without a visible console.
+fn show_database_startup_error(error: &localpaste_core::AppError) {
+    rfd::MessageDialog::new()
+        .set_title("LocalPaste could not open the database")
+        .set_level(rfd::MessageLevel::Error)
+        .set_description(error.to_string())
+        .show();
+}
+
 impl LocalPasteApp {
     /// Construct a new app instance from the current environment config.
     ///
@@ -15,16 +24,12 @@ impl LocalPasteApp {
     /// Returns an error if the database path is invalid or the underlying store
     /// cannot be opened.
     pub(crate) fn new() -> Result<Self, localpaste_core::AppError> {
-        let mut config = Config::from_env().map_err(|message| {
-            // Desktop launchers may hide stderr. Show both paths before exiting.
-            rfd::MessageDialog::new()
-                .set_title("LocalPaste database selection")
-                .set_level(rfd::MessageLevel::Error)
-                .set_description(&message)
-                .show();
-            localpaste_core::AppError::StorageMessage(message)
-        })?;
-        let db = config.open_database()?;
+        let mut config = Config::from_env()
+            .map_err(localpaste_core::AppError::StorageMessage)
+            .inspect_err(show_database_startup_error)?;
+        let db = config
+            .open_database()
+            .inspect_err(show_database_startup_error)?;
         let version_history_limit = db.paste_version_retention_limit();
         info!("native GUI opened database at {}", config.db_path);
 

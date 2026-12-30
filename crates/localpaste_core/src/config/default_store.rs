@@ -4,6 +4,8 @@ use super::{expand_tilde, resolve_home_dir};
 #[cfg(not(windows))]
 use crate::db::{looks_like_legacy_sled_layout, tables::REDB_FILE_NAME};
 #[cfg(not(windows))]
+use std::os::unix::fs::MetadataExt;
+#[cfg(not(windows))]
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -38,6 +40,45 @@ pub(super) fn persistent_store() -> PathBuf {
 #[cfg(not(windows))]
 /// Recovery filename left next to the cache store after a successful move.
 pub(super) const RECOVERY: &str = "data.redb.before-migration";
+
+#[cfg(not(windows))]
+/// Durable, validated destination copy while a default-store move is pending.
+pub(super) const MIGRATION_COPY: &str = ".data.redb.migrating";
+
+#[cfg(not(windows))]
+/// Check whether migration retired the source and still has a copy to publish.
+///
+/// # Arguments
+/// - `cache`: Former default database directory.
+/// - `target`: Destination database directory.
+///
+/// # Returns
+/// Whether the retirement backup and prepared copy are both present.
+pub(super) fn has_prepared_move(cache: &Path, target: &Path) -> bool {
+    cache.join(RECOVERY).is_file()
+        && target
+            .join(MIGRATION_COPY)
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+}
+
+#[cfg(not(windows))]
+/// Check whether two regular files are names for the same published copy.
+///
+/// # Arguments
+/// - `staged`: Metadata captured for the staging name without following symlinks.
+/// - `published`: Final database path.
+///
+/// # Returns
+/// Whether the two names identify the same regular file.
+pub(super) fn same_migration_file(staged: &std::fs::Metadata, published: &Path) -> bool {
+    published.symlink_metadata().is_ok_and(|published| {
+        staged.is_file()
+            && published.is_file()
+            && staged.dev() == published.dev()
+            && staged.ino() == published.ino()
+    })
+}
 
 #[cfg(not(windows))]
 /// Locate the former non-Windows default.
@@ -90,17 +131,32 @@ pub(super) fn default_db_path() -> Result<String, String> {
     {
         let cached = cache_store();
         if has_store(&cached)? {
-            if !has_store(&persistent)? {
+            if !has_store(&persistent)? && !has_prepared_move(&cached, &persistent) {
                 return path_string(cached);
             }
             let canonical = |dir: &Path| {
                 dir.canonicalize()
                     .map_err(|e| format!("Cannot resolve '{}': {e}", dir.display()))
             };
-            if canonical(&cached)? != canonical(&persistent)? {
+            // A writer can retire the cache after discovery's first check.
+            if has_store(&cached)? && canonical(&cached)? != canonical(&persistent)? {
                 return Err(format!(
                     "Found LocalPaste databases in '{}' and '{}'. Set DB_PATH to the store you want to open. Neither store was changed.",
                     cached.display(), persistent.display()));
+            }
+        }
+        if has_prepared_move(&cached, &persistent) {
+            let staged = persistent.join(MIGRATION_COPY);
+            let published = persistent.join(REDB_FILE_NAME);
+            if has_store(&persistent)?
+                && staged
+                    .symlink_metadata()
+                    .is_ok_and(|staged| !same_migration_file(&staged, &published))
+            {
+                return Err(format!(
+                    "Found a LocalPaste database in '{}' and an unfinished migration from '{}'. Set DB_PATH to choose a store. Neither store was changed.",
+                    persistent.display(), cached.display()
+                ));
             }
         } else if cached.join(RECOVERY).is_file() && !has_store(&persistent)? {
             return Err(format!(

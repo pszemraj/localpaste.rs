@@ -12,11 +12,14 @@ Set [`DB_PATH`](config_reference.env) to a nonblank directory path to disable au
 | macOS | `~/Library/Application Support/io.github.pszemraj.localpaste/db` |
 | Windows | `%LOCALAPPDATA%\localpaste\db` |
 
-On Linux and macOS, the GUI or standalone server migrates a lone redb store from `~/.cache/localpaste/db` on startup. It locks both locations, stages and opens a copy in the destination, then keeps the original as `data.redb.before-migration` in the old directory. Copy the recovery file and any existing backups out of the cache before clearing it.
+On Linux and macOS, the GUI or standalone server migrates a lone redb store from `~/.cache/localpaste/db` on startup. It locks both locations, stages a copy in the destination and completes startup repair on that copy. It then renames the original to `data.redb.before-migration` in the old directory and publishes the copy as `data.redb` in the destination. Copy the recovery file and any existing backups out of the cache before clearing it.
 
 - A busy source or destination blocks migration. Close the other writer and retry. If staging fails while the destination is empty, LocalPaste logs a warning and uses the original.
-- If both directories contain distinct stores, startup and CLI discovery stop and report both paths. This can happen after an interrupted move or when an older version creates an empty cache database after migration. Set `DB_PATH` to the directory you want to open. For the migrated store, use the path in the table above. Give `lpaste` the same `DB_PATH` for GUI discovery or [set the server URL explicitly](cli-gui-workflows.md#connect-to-the-running-gui).
+- If a move is interrupted, start the GUI or standalone server again. It retries from the active cache store or finishes publishing the prepared copy if it already retired the cache store.
+- If the locations contain distinct stores, startup and CLI discovery stop and report both paths. This can happen when an older version creates an empty cache database after migration. Set `DB_PATH` to the directory you want to open. For the migrated store, use the path in the table above. Give `lpaste` the same `DB_PATH` for GUI discovery or [set the server URL explicitly](cli-gui-workflows.md#connect-to-the-running-gui).
 - If the migrated store is missing and only the recovery file remains, default startup stops. Apply the [backup restore steps](deployment.md#backups) to `data.redb.before-migration` to open a copy in a separate directory.
+
+The GUI shows a dialog if startup cannot select, migrate or open the database.
 
 ## Backend and file layout
 

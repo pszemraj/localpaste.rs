@@ -1,5 +1,7 @@
 //! Move an unambiguous cache store on writer startup. Discovery never writes.
 
+#[cfg(not(windows))]
+use super::default_store::{cache_store, has_prepared_move, persistent_store};
 use super::Config;
 use crate::db::{
     backup::BackupManager, lock, looks_like_legacy_sled_layout, tables::REDB_FILE_NAME,
@@ -10,9 +12,13 @@ use std::{path::Path, sync::Arc};
 impl Config {
     #[cfg(not(windows))]
     fn uses_cache_default(&self) -> bool {
+        self.uses_default(&cache_store()) && Path::new(&self.db_path) != persistent_store()
+    }
+
+    #[cfg(not(windows))]
+    fn uses_default(&self, path: &Path) -> bool {
         std::env::var("DB_PATH").map_or(true, |path| path.trim().is_empty())
-            && Path::new(&self.db_path) == super::default_store::cache_store()
-            && Path::new(&self.db_path) != super::default_store::persistent_store()
+            && Path::new(&self.db_path) == path
     }
 
     /// Open the configured store and update its path after a successful default-store move.
@@ -26,6 +32,12 @@ impl Config {
         #[cfg(not(windows))]
         if self.uses_cache_default() {
             return move_store::open_cache_store(self);
+        }
+        #[cfg(not(windows))]
+        if self.uses_default(&persistent_store())
+            && has_prepared_move(&cache_store(), Path::new(&self.db_path))
+        {
+            return move_store::resume_prepared_move(&self.db_path);
         }
         Database::new(&self.db_path)
     }
@@ -53,6 +65,12 @@ impl Config {
                     "The cache database moved before backup. Retry with the active store.".into(),
                 ));
             }
+            #[cfg(not(windows))]
+            if self.uses_default(&persistent_store()) && has_prepared_move(&cache_store(), dir) {
+                return Err(AppError::StorageMessage(
+                    "Start LocalPaste to finish the pending default database migration before backup.".into(),
+                ));
+            }
             return Ok(None);
         }
         let manager = BackupManager::from_env(&self.db_path)?;
@@ -66,7 +84,7 @@ impl Config {
 #[cfg(not(windows))]
 mod move_store {
     use super::super::default_store::{
-        default_db_path, has_store, path_string, persistent_store, RECOVERY,
+        default_db_path, has_store, path_string, same_migration_file, MIGRATION_COPY, RECOVERY,
     };
     use super::*;
     use crate::db::tables::PASTES;
@@ -78,7 +96,7 @@ mod move_store {
         AppError::StorageMessage(format!("Default database migration failed: {err}"))
     }
 
-    /// Keep both owner locks through publication, startup and retirement of the original.
+    /// Keep both owner locks until the original is retired and its copy is published.
     ///
     /// # Arguments
     /// - `config`: The cache store selected by discovery.
@@ -97,7 +115,8 @@ mod move_store {
         let selected = default_db_path().map_err(AppError::StorageMessage)?;
         if selected != config.db_path {
             config.db_path = selected;
-            return Database::new(&config.db_path);
+            drop(old_guard);
+            return config.open_database();
         }
         if !original.is_file() {
             return Err(storage(format!(
@@ -142,40 +161,69 @@ mod move_store {
         if let Err(err) = stage_copy(&original, &target) {
             return fallback(err);
         }
-        let finish = || -> Result<Database, AppError> {
-            let db = Database::open_locked(&target_path, Arc::clone(&guard))?;
-            fs::File::open(&target)
-                .and_then(|file| file.sync_all())
-                .map_err(storage)?;
-            fs::rename(&original, &recovery).map_err(|err| {
-                storage(format!("Could not retire '{}': {err}", original.display()))
-            })?;
-            Ok(db)
-        };
-        let db = match finish() {
-            Ok(db) => db,
-            Err(err) => {
-                // Both owner locks remain held, and stage_copy published this
-                // file without replacing any existing database.
-                let published = target.join(REDB_FILE_NAME);
-                fs::remove_file(&published).map_err(|cleanup_err| {
-                    AppError::StorageMessage(format!(
-                        "{err}. Could not remove migration copy '{}': {cleanup_err}. Set DB_PATH to choose a store.",
-                        published.display()
-                    ))
-                })?;
-                return Err(err);
-            }
-        };
+        // Startup repair can be slow or fail. Keep the original active until
+        // this copy has been fully opened and checked.
+        let db = open_staged_copy(&target_path, guard)?;
+        retire_original(&original, &recovery)?;
+        publish_copy(&target)?;
         tracing::info!(
             "Moved default store to '{target_path}'. Recovery copy: '{}'",
             recovery.display()
         );
+        drop(fallback);
         config.db_path = target_path;
         Ok(db)
     }
 
-    fn stage_copy(original: &Path, target: &Path) -> Result<(), AppError> {
+    /// Resume a move interrupted between retiring the cache and publishing its copy.
+    ///
+    /// # Returns
+    /// The migrated database under its owner lock.
+    ///
+    /// # Errors
+    /// Returns an error if ownership, store selection, publication or startup fails.
+    pub(super) fn resume_prepared_move(target_path: &str) -> Result<Database, AppError> {
+        let cache = cache_store();
+        let cache_path = path_string(cache.clone()).map_err(storage)?;
+        let cache_guard = lock::acquire_owner_lock_for_lifetime(&cache_path)?;
+        let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(target_path)?);
+        let target = Path::new(target_path);
+        let selected = default_db_path().map_err(AppError::StorageMessage)?;
+        if selected != target_path {
+            return Err(storage(
+                "The selected default store changed. Retry startup.",
+            ));
+        }
+        if has_prepared_move(&cache, target) {
+            // The first writer could have stopped immediately after the rename.
+            sync_directory(&cache)?;
+            publish_copy(target)?;
+            tracing::info!("Resumed default store move to '{target_path}'");
+        }
+        drop(cache_guard);
+        Database::open_locked(target_path, guard)
+    }
+
+    /// Validate and sync the copy before making its persistent staging name visible.
+    ///
+    /// # Arguments
+    /// - `original`: File in the locked cache directory.
+    /// - `target`: Locked destination directory.
+    ///
+    /// # Returns
+    /// Success once a copy is published to the staging path.
+    ///
+    /// # Errors
+    /// Returns an error if the copy cannot be validated, synced or staged.
+    pub(super) fn stage_copy(original: &Path, target: &Path) -> Result<(), AppError> {
+        let prepared = target.join(MIGRATION_COPY);
+        // The live cache remains authoritative before retirement. A previous
+        // attempt may have staged it before a subsequent writer edited it.
+        match fs::remove_file(&prepared) {
+            Ok(()) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(storage(err)),
+        }
         let staging = tempfile::Builder::new()
             .prefix(".localpaste-migration-")
             .tempdir_in(target)
@@ -189,9 +237,90 @@ mod move_store {
         fs::File::open(&staged)
             .and_then(|file| file.sync_all())
             .map_err(storage)?;
-        staged
-            .persist_noclobber(target.join(REDB_FILE_NAME))
-            .map_err(storage)
+        staged.persist_noclobber(prepared).map_err(storage)?;
+        sync_directory(target)
+    }
+
+    /// Finish startup repairs and sync them before retiring the original database.
+    ///
+    /// # Arguments
+    /// - `target_path`: Destination directory containing the staged copy.
+    /// - `guard`: Owner lock for the destination directory.
+    ///
+    /// # Returns
+    /// An open database backed by the repaired copy. Its file descriptor stays
+    /// valid when the staging name moves to the final database path.
+    ///
+    /// # Errors
+    /// Returns an error when the copy cannot be opened, repaired or synced.
+    pub(super) fn open_staged_copy(
+        target_path: &str,
+        guard: Arc<lock::OwnerLockGuard>,
+    ) -> Result<Database, AppError> {
+        let staged = Path::new(target_path).join(MIGRATION_COPY);
+        let db = Database::open_locked_file(&staged, guard)?;
+        fs::File::open(&staged)
+            .and_then(|file| file.sync_all())
+            .map_err(storage)?;
+        Ok(db)
+    }
+
+    /// Retire the cache only once a validated copy is durable in the destination.
+    ///
+    /// # Arguments
+    /// - `original`: Active cache database file.
+    /// - `recovery`: Unused recovery path in the same locked directory.
+    ///
+    /// # Returns
+    /// Success once the source directory has been synced.
+    ///
+    /// # Errors
+    /// Returns an error when renaming the original file or syncing its directory fails.
+    ///
+    /// # Panics
+    /// Panics if `original` has no containing directory.
+    pub(super) fn retire_original(original: &Path, recovery: &Path) -> Result<(), AppError> {
+        fs::rename(original, recovery)
+            .map_err(|err| storage(format!("Could not retire '{}': {err}", original.display())))?;
+        sync_directory(original.parent().expect("cache path has a directory"))
+    }
+
+    /// Publish without replacing a different database or deleting a copy on failure.
+    fn publish_copy(target: &Path) -> Result<(), AppError> {
+        let staged = target.join(MIGRATION_COPY);
+        let published = target.join(REDB_FILE_NAME);
+        let metadata = staged.symlink_metadata().map_err(storage)?;
+        let mut prepared = TempPath::from_path(&staged);
+        prepared.disable_cleanup(true);
+        if let Err(err) = prepared.persist_noclobber(&published) {
+            // Filesystems without no-replace rename use a link followed by
+            // unlink. An interruption between them can leave the two names.
+            if err.error.kind() != ErrorKind::AlreadyExists
+                || !same_migration_file(&metadata, &published)
+            {
+                return Err(storage(format!(
+                    "Could not publish '{}': {err}",
+                    published.display()
+                )));
+            }
+        }
+        sync_directory(target)?;
+        if let Err(err) = fs::remove_file(&staged) {
+            if err.kind() != ErrorKind::NotFound {
+                tracing::warn!(
+                    "Could not remove migration staging name '{}': {err}",
+                    staged.display()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Persist the preceding rename or publication on the directory.
+    fn sync_directory(dir: &Path) -> Result<(), AppError> {
+        fs::File::open(dir)
+            .and_then(|file| file.sync_all())
+            .map_err(|err| storage(format!("Could not sync '{}': {err}", dir.display())))
     }
 }
 
@@ -204,10 +333,12 @@ mod tests {
             default_store::{cache_store, persistent_store},
             is_default_db_path,
         },
+        db::{paste::META_SCHEMA_VERSION_KEY, tables::PASTES_META_STATE},
         env::{env_lock, EnvGuard},
         models::paste::{Paste, UpdatePasteRequest},
         test_support::with_db_init_test_lock,
     };
+    use redb::ReadableDatabase;
     use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
     fn with_cache_store(run: impl FnOnce(&Path, &Path, &str)) {
@@ -378,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_source_retirement_removes_published_copy_and_allows_retry() {
+    fn failed_source_retirement_leaves_no_published_copy_and_allows_retry() {
         with_cache_store(|old, new, id| {
             let mut config = Config::from_env().unwrap();
             let Some(opened) = with_read_only_directory(old, || config.open_database()) else {
@@ -396,6 +527,161 @@ mod tests {
             assert_eq!(Path::new(&retry.db_path), old);
             check_saved(&retry.open_database().unwrap(), id);
             assert_eq!(Path::new(&retry.db_path), new);
+        });
+    }
+
+    #[test]
+    fn interrupted_move_resumes_at_every_publication_boundary() {
+        use super::super::default_store::{MIGRATION_COPY, RECOVERY};
+
+        for (retired, published, removed_staging_name) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            with_cache_store(|old, new, id| {
+                let original = old.join(REDB_FILE_NAME);
+                let staged = new.join(MIGRATION_COPY);
+                let mut stale_config = Config::from_env().unwrap();
+                fs::create_dir_all(new).unwrap();
+                let old_guard =
+                    lock::acquire_owner_lock_for_lifetime(old.to_str().unwrap()).unwrap();
+                let new_guard =
+                    Arc::new(lock::acquire_owner_lock_for_lifetime(new.to_str().unwrap()).unwrap());
+                // Require the upgrade's real startup backup and projection rebuild.
+                let raw = redb::Database::open(&original).unwrap();
+                let write = raw.begin_write().unwrap();
+                write
+                    .open_table(PASTES_META_STATE)
+                    .unwrap()
+                    .remove(META_SCHEMA_VERSION_KEY)
+                    .unwrap();
+                write.commit().unwrap();
+                drop(raw);
+                move_store::stage_copy(&original, new).unwrap();
+                if retired {
+                    let ready =
+                        move_store::open_staged_copy(new.to_str().unwrap(), Arc::clone(&new_guard))
+                            .unwrap();
+                    check_saved(&ready, id);
+                    drop(ready);
+                    move_store::retire_original(&original, &old.join(RECOVERY)).unwrap();
+                }
+                if published {
+                    fs::hard_link(&staged, new.join(REDB_FILE_NAME)).unwrap();
+                }
+                if removed_staging_name {
+                    fs::remove_file(&staged).unwrap();
+                }
+                let selected = if retired { new } else { old };
+                assert_eq!(
+                    api_addr_file_path_from_env_or_default().unwrap(),
+                    selected.join(".api-addr")
+                );
+                let mut config = Config::from_env().unwrap();
+                let busy = config.open_database().err().expect("move holds both locks");
+                assert!(busy.to_string().contains("already held"), "{busy}");
+                // Exiting without cleanup releases the locks and leaves these files behind.
+                drop((new_guard, old_guard));
+
+                if retired && !published {
+                    let err = config.backup_database().unwrap_err();
+                    assert!(err.to_string().contains("finish the pending"), "{err}");
+                }
+                check_saved(&stale_config.open_database().unwrap(), id);
+                assert_eq!(Path::new(&stale_config.db_path), new);
+                assert!(!original.exists());
+                assert!(!staged.exists());
+                assert!(old.join(RECOVERY).is_file());
+                check_saved(&Config::from_env().unwrap().open_database().unwrap(), id);
+                let backups: Vec<_> = fs::read_dir(new)
+                    .unwrap()
+                    .map(|entry| entry.unwrap())
+                    .filter(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with("data.redb.backup.")
+                    })
+                    .collect();
+                assert_eq!(backups.len(), 1, "one schema backup in the destination");
+                let backup = redb::Database::open(backups[0].path()).unwrap();
+                let read = backup.begin_read().unwrap();
+                assert!(
+                    read.open_table(PASTES_META_STATE)
+                        .unwrap()
+                        .get(META_SCHEMA_VERSION_KEY)
+                        .unwrap()
+                        .is_none(),
+                    "the backup must preserve the pre-repair schema"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn staged_startup_failure_keeps_the_original_active() {
+        use super::super::default_store::RECOVERY;
+        use redb::TableHandle;
+
+        with_cache_store(|old, new, _id| {
+            let original = old.join(REDB_FILE_NAME);
+            let raw = redb::Database::open(&original).unwrap();
+            let write = raw.begin_write().unwrap();
+            write.delete_table(PASTES_META_STATE).unwrap();
+            write
+                .open_table(redb::TableDefinition::<u64, u64>::new(
+                    PASTES_META_STATE.name(),
+                ))
+                .unwrap();
+            write.commit().unwrap();
+            drop(raw);
+
+            let mut config = Config::from_env().unwrap();
+            let err = config
+                .open_database()
+                .err()
+                .expect("staged schema cannot open");
+            assert!(err.to_string().contains(PASTES_META_STATE.name()), "{err}");
+            assert!(original.is_file());
+            assert!(!old.join(RECOVERY).exists());
+            assert!(!new.join(REDB_FILE_NAME).exists());
+            assert_eq!(Path::new(&config.db_path), old);
+            assert_eq!(Path::new(&Config::from_env().unwrap().db_path), old);
+        });
+    }
+
+    #[test]
+    fn unfinished_move_does_not_overwrite_an_independent_destination() {
+        use super::super::default_store::{MIGRATION_COPY, RECOVERY};
+
+        with_cache_store(|old, new, id| {
+            let original = old.join(REDB_FILE_NAME);
+            let recovery = old.join(RECOVERY);
+            fs::create_dir_all(new).unwrap();
+            move_store::stage_copy(&original, new).unwrap();
+            let guard =
+                Arc::new(lock::acquire_owner_lock_for_lifetime(new.to_str().unwrap()).unwrap());
+            drop(move_store::open_staged_copy(new.to_str().unwrap(), guard).unwrap());
+            move_store::retire_original(&original, &recovery).unwrap();
+            let mut config = Config::from_env().unwrap();
+            let independent = Paste::new("different body".into(), "destination".into());
+            let db = Database::new(new.to_str().unwrap()).unwrap();
+            db.pastes.create(&independent).unwrap();
+            drop(db);
+
+            let err = api_addr_file_path_from_env_or_default().unwrap_err();
+            assert!(err.contains("unfinished migration"), "{err}");
+            let err = config.open_database().err().expect("two distinct stores");
+            assert!(err.to_string().contains("unfinished migration"), "{err}");
+            assert!(new.join(MIGRATION_COPY).is_file());
+            assert!(recovery.is_file());
+            assert!(!original.exists());
+            let db = Database::new(new.to_str().unwrap()).unwrap();
+            let actual = db.pastes.get(&independent.id).unwrap().unwrap();
+            assert_eq!(actual.content, independent.content);
+            assert!(db.pastes.get(id).unwrap().is_none());
         });
     }
 
