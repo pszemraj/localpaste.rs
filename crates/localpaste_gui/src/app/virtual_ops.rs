@@ -340,8 +340,7 @@ impl LocalPasteApp {
             };
             let target = layout.line_row(buffer, target_line, target_row);
             cursor = target.cursor_for_column(buffer, preferred);
-            affinity = if up
-                && cursor == target.chars.end
+            affinity = if cursor == target.chars.end
                 && target_row + 1 < layout.line_visual_rows(target_line)
             {
                 WrapBoundaryAffinity::Upstream
