@@ -45,6 +45,13 @@ fn editor_find_selects_first_match_and_wraps_navigation() {
 
     harness.app.select_editor_find_match(FindTarget::Previous);
     assert_eq!(harness.app.editor_find.active_match, Some(1));
+    harness.app.close_editor_find();
+    harness.app.virtual_editor_state.set_cursor(3, 3);
+    harness.app.open_editor_find();
+    assert_eq!(
+        harness.app.virtual_editor_state.selection_range(),
+        Some(6..12)
+    );
 }
 
 #[test]
@@ -64,6 +71,14 @@ fn editor_find_rebuilds_after_buffer_revision_changes() {
 
     harness.app.select_editor_find_match(FindTarget::Next);
     assert_eq!(harness.app.editor_find.matches, vec![0..6, 13..19]);
+    harness.app.virtual_editor_state.set_cursor(0, 19);
+    harness.app.select_editor_find_match(FindTarget::Next);
+    assert_eq!(harness.app.editor_find.active_match, Some(0));
+    harness.app.apply_virtual_commands(
+        &egui::Context::default(),
+        &[VirtualInputCommand::InsertText("needle".into())],
+    );
+    harness.app.select_editor_find_match(FindTarget::Next);
     assert_eq!(harness.app.editor_find.active_match, Some(1));
     assert_eq!(
         harness.app.virtual_editor_state.selection_range(),
@@ -152,6 +167,19 @@ fn editor_find_escape_returns_focus_and_allows_replacing_the_match() {
         vec![egui::Event::Text("replacement".to_string())],
     );
     assert_eq!(harness.app.active_snapshot(), "alpha replacement beta");
+
+    harness
+        .app
+        .reset_virtual_editor("needle one needle two needle");
+    harness.app.open_editor_find();
+    harness
+        .app
+        .apply_virtual_commands(&ctx, &[VirtualInputCommand::InsertText("x".into())]);
+    harness.app.select_editor_find_match(FindTarget::Next);
+    assert_eq!(
+        harness.app.virtual_editor_state.selection_range(),
+        Some(6..12)
+    );
 }
 
 #[test]
@@ -168,6 +196,15 @@ fn sidebar_full_text_query_primes_current_paste_find() {
     assert!(harness.app.editor_find.open);
     assert_eq!(harness.app.editor_find.query, "target");
     assert_eq!(harness.app.editor_find.matches, vec![18..24]);
+    harness.app.search_query = "second".into();
+    harness.app.prime_editor_find_from_sidebar_query();
+    assert_eq!(harness.app.editor_find.query, "second");
+    assert_eq!(
+        harness.app.virtual_editor_state.selection_range(),
+        Some(11..17)
+    );
+    harness.app.search_query = "target".into();
+    harness.app.prime_editor_find_from_sidebar_query();
     assert_eq!(
         harness.app.virtual_editor_state.selection_range(),
         Some(18..24)

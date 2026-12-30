@@ -14,10 +14,7 @@ impl LocalPasteApp {
     pub(super) fn open_editor_find(&mut self) {
         self.editor_find.open = true;
         self.editor_find.focus_requested = true;
-        self.ensure_editor_find_matches_current();
-        if let Some(active) = self.editor_find.active_match {
-            self.select_editor_find_match(FindTarget::Index(active));
-        }
+        self.rebuild_editor_find_after_option_change();
     }
 
     /// Closes Find and returns keyboard ownership to the editor, preserving query and selection.
@@ -40,24 +37,12 @@ impl LocalPasteApp {
         if !matches!(self.search_scope, SearchScope::All | SearchScope::Body) {
             return;
         }
-        if self.editor_find.open && !self.editor_find.query.is_empty() {
-            return;
-        }
         let query = self.search_query.trim().to_owned();
         if query.is_empty() {
             return;
         }
 
-        self.editor_find.query = query;
-        self.rebuild_editor_find_matches(false);
-        if self.editor_find.matches.is_empty() {
-            self.editor_find.query.clear();
-            self.editor_find.open = false;
-            return;
-        }
-        self.editor_find.open = true;
-        self.editor_find.focus_requested = false;
-        self.select_editor_find_match(FindTarget::Index(0));
+        self.prime_body_match(query, env_flag_enabled("LOCALPASTE_SEARCH_CASE_SENSITIVE"));
     }
 
     /// Settle Find and the caret before replaying input for the loaded paste.
@@ -106,13 +91,18 @@ impl LocalPasteApp {
             return true;
         }
 
+        self.prime_body_match(query, case_sensitive);
+        true
+    }
+
+    fn prime_body_match(&mut self, query: String, case_sensitive: bool) {
         let matches = find_text_ranges(
             self.active_snapshot().as_str(),
             query.as_str(),
             case_sensitive,
         );
         if matches.is_empty() {
-            return true;
+            return;
         }
         self.editor_find = EditorFindState {
             open: true,
@@ -125,7 +115,6 @@ impl LocalPasteApp {
             last_buffer_revision: Some(self.active_revision()),
         };
         self.select_editor_find_match(FindTarget::Index(0));
-        true
     }
 
     /// Replaces the current-paste find query and selects the first matching range.
@@ -329,13 +318,25 @@ impl LocalPasteApp {
             FindTarget::Next | FindTarget::Previous => {
                 self.ensure_editor_find_matches_current();
                 let count = self.editor_find.matches.len();
-                match self.editor_find.active_match {
-                    None => 0,
-                    Some(active) if matches!(target, FindTarget::Previous) => active
-                        .checked_sub(1)
-                        .unwrap_or_else(|| count.saturating_sub(1)),
-                    Some(active) if active + 1 < count => active + 1,
-                    Some(_) => 0,
+                // Edits and pointer moves can invalidate the previous ordinal.
+                // Navigate from the current caret or the edge of the selection.
+                let cursor = self.virtual_editor_state.cursor();
+                let selection = self
+                    .virtual_editor_state
+                    .selection_range()
+                    .unwrap_or(cursor..cursor);
+                if matches!(target, FindTarget::Previous) {
+                    self.editor_find
+                        .matches
+                        .iter()
+                        .rposition(|range| range.end <= selection.start)
+                        .unwrap_or_else(|| count.saturating_sub(1))
+                } else {
+                    self.editor_find
+                        .matches
+                        .iter()
+                        .position(|range| range.start >= selection.end)
+                        .unwrap_or(0)
                 }
             }
         };

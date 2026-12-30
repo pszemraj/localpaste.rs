@@ -283,6 +283,11 @@ fn a_cluster_gap_takes_no_click_hover_or_selection_fill() {
     click(&mut frames, &mut harness.app, in_gap);
     assert_eq!(harness.app.selected_id.as_deref(), Some("paste-0"));
 
+    // Normal spacing next to either row remains part of the hit target.
+    let edge = crate::app::ui::sidebar::SIDEBAR_ROW_HEIGHT / 2.0 + 0.5;
+    click(&mut frames, &mut harness.app, above + egui::vec2(0.0, edge));
+    assert_eq!(harness.app.selected_id.as_deref(), Some("paste-5"));
+
     // The row below the gap takes the click, and its selection fill stops at the row.
     click(&mut frames, &mut harness.app, below);
     assert_eq!(harness.app.selected_id.as_deref(), Some("paste-6"));

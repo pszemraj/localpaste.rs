@@ -27,8 +27,19 @@ pub(crate) enum InlineDiffPreview {
 
 fn normalize_gui_diff_lines(mut lines: Vec<String>) -> Vec<String> {
     for line in &mut lines {
-        let trimmed_len = line.trim_end_matches(['\r', '\n']).len();
-        line.truncate(trimmed_len);
+        let ending = if line.ends_with("\r\n") {
+            "CRLF"
+        } else if line.ends_with('\r') {
+            "CR"
+        } else if line.ends_with('\n') {
+            "LF"
+        } else {
+            "no newline"
+        };
+        line.truncate(line.trim_end_matches(['\r', '\n']).len());
+        if ending != "LF" && line.starts_with(['+', '-']) {
+            line.push_str(&format!("  [{ending}]"));
+        }
     }
     lines
 }
@@ -301,10 +312,17 @@ mod tests {
 
     #[test]
     fn inline_diff_preview_from_response_trims_line_endings_for_gui_rows() {
-        let preview = inline_diff_preview_from_response(DiffResponse::from_text("old\n", "new\n"));
+        let preview =
+            inline_diff_preview_from_response(DiffResponse::from_text("old\r\n", "old\n"));
         let InlineDiffPreview::Lines(lines) = preview else {
             panic!("changed content should produce diff lines");
         };
+        assert_eq!(&*lines, ["-old  [CRLF]", "+old"]);
+        let unterminated =
+            inline_diff_preview_from_response(DiffResponse::from_text("old", "old\n"));
+        assert!(
+            matches!(unterminated, InlineDiffPreview::Lines(rows) if *rows == ["-old  [no newline]", "+old"])
+        );
         assert!(
             lines
                 .iter()

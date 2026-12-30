@@ -112,7 +112,9 @@ impl DiffResponse {
                         ChangeTag::Insert => '+',
                         ChangeTag::Equal => ' ',
                     };
-                    lines.push(format!("{prefix}{change}"));
+                    // Display adds a newline to unterminated lines, hiding
+                    // changes to the final line ending from diff consumers.
+                    lines.push(format!("{prefix}{}", change.value()));
                 }
             }
         }
@@ -166,6 +168,7 @@ mod tests {
 
     #[test]
     fn unified_diff_lines_marks_separate_hunks() {
+        assert_eq!(DiffResponse::from_text("a", "a\n").unified, ["-a", "+a\n"]);
         let left = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n";
         let right = "a\nb changed\nc\nd\ne\nf\ng\nh\ni\nj\nk changed\nl\nm\n";
 

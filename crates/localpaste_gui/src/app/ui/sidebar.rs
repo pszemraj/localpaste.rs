@@ -286,8 +286,13 @@ impl LocalPasteApp {
                                 let lang_label = paste_list_language_label(paste);
                                 let row_rect =
                                     ui.allocate_rect(item_rect, egui::Sense::hover()).rect;
+                                let (above, below) =
+                                    sidebar_list.row_hit_spacing(item_idx, metrics);
+                                let mut hit_rect = row_rect;
+                                hit_rect.min.y -= above;
+                                hit_rect.max.y += below;
                                 let row_response = ui.interact(
-                                    row_rect,
+                                    hit_rect,
                                     ui.make_persistent_id(&paste.id),
                                     egui::Sense::click(),
                                 );
@@ -345,10 +350,8 @@ impl LocalPasteApp {
                                     lang_color,
                                 );
 
-                                if super::clicked_with_row_spacing(
+                                if super::clicked_here(
                                     row_response.on_hover_text(sidebar_hover_text(paste)),
-                                    ui,
-                                    sidebar_list.row_hit_spacing(item_idx, metrics),
                                 ) {
                                     if selection_blocked {
                                         self.set_selection_transition_blocked_status();
@@ -362,6 +365,9 @@ impl LocalPasteApp {
                     }
                 });
                 if let Some(id) = pending_select {
+                    if self.selected_id.as_ref() == Some(&id) {
+                        self.prime_editor_find_from_sidebar_query();
+                    }
                     self.select_paste(id);
                 }
             });

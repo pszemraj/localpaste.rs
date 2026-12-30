@@ -256,15 +256,14 @@ impl SidebarList {
     /// The portions of the neighbouring gaps that belong to this row.
     ///
     /// # Panics
-    /// Gap weights must have one entry per item, as guaranteed by list construction.
+    /// The caller supplies an item index from this list so its successor fits in `usize`.
     pub(super) fn row_hit_spacing(&self, index: usize, metrics: SidebarListMetrics) -> (f32, f32) {
         let spacing_after = |previous| {
             let next = previous + 1;
             if matches!(
                 self.items.get(previous..=next),
                 Some([SidebarListItem::Row(_), SidebarListItem::Row(_)])
-            ) && self.gaps_above[previous] == self.gaps_above[next]
-            {
+            ) {
                 metrics.item_spacing / 2.0
             } else {
                 0.0
@@ -583,7 +582,7 @@ mod tests {
             .collect();
         assert_eq!(
             hit_spacing,
-            [(0.0, 0.0), (0.0, 4.0), (4.0, 4.0), (4.0, 0.0), (0.0, 0.0)]
+            [(0.0, 0.0), (0.0, 4.0), (4.0, 4.0), (4.0, 4.0), (4.0, 0.0)]
         );
     }
 

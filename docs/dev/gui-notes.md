@@ -179,7 +179,7 @@ Deleting another paste keeps the current draft and restores the originating inpu
 
 **Find** searches the open body, selects a match, and scrolls it into view. Its label and count sit inside the query field. Switching pastes keeps the query and selects its first match. Opening a sidebar or picker All fields or Body hit primes Find with the originating query when it matches the body. This also works when the picker reopens the active draft. Metadata-only hits leave the existing Find query alone.
 
-Growing the query refines the current match from its start. Prev, Next, Case, `Enter`, and `Shift+Enter` keep keyboard focus in the query. Closing with `Escape` or **Close** returns focus to the editor and preserves the selected match and query. Find and picker excerpts share the backend's case policy. Insensitive ASCII queries fold ASCII only. Other insensitive queries lowercase whole strings, mapping matches back to whole source characters even when a character expands, such as `İ`.
+Growing the query refines the current match from its start. Navigation follows the current caret or selection after an edit. Prev, Next, Case, `Enter`, and `Shift+Enter` keep keyboard focus in the query. Closing with `Escape` or **Close** returns focus to the editor and preserves the selected match and query. Find and picker excerpts share the backend's case policy. See [search matching and ranking](../language-detection.md#search-matching-and-ranking) for whitespace, case and accent handling.
 
 ### Discovery overlays and help
 
@@ -243,7 +243,7 @@ Each time Diff opens, it focuses the comparison query. Focus survives egui's siz
 
 The left side includes unsaved edits from `active_snapshot`. Loading another paste for comparison leaves the current selection and edit locks alone. Diff keeps autosave running. The backend compares frozen text snapshots and the UI renders the cached result.
 
-[Diff row tints](ui-palette.md) extend across gaps. Each line stays on one row, with an ellipsis for overflow. Layout stops at `MAX_RENDER_CHARS_PER_LINE`. When the combined input exceeds `MAX_DIFF_INPUT_BYTES` or the diff exceeds `MAX_INLINE_DIFF_LINES`, the preview shows the sizes and limit instead of rows.
+[Diff row tints](ui-palette.md) extend across gaps. Changed rows mark CRLF, CR and missing line endings in brackets. An unmarked changed row ends with LF. Each line stays on one row, with an ellipsis for overflow. Layout stops at `MAX_RENDER_CHARS_PER_LINE`. When the combined input exceeds `MAX_DIFF_INPUT_BYTES` or the diff exceeds `MAX_INLINE_DIFF_LINES`, the preview shows the sizes and limit instead of rows.
 
 ### Window behavior
 
