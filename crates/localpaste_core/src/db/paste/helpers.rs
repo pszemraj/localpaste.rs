@@ -189,19 +189,28 @@ impl<'txn, 'id> PasteVersionHistory<'txn, 'id> {
 /// # Arguments
 /// - `paste`: Mutable paste row to update.
 /// - `update`: Incoming patch payload.
-pub(crate) fn apply_update_request(paste: &mut Paste, update: &UpdatePasteRequest) {
-    let mut content_changed = false;
+///
+/// # Returns
+/// The outgoing body and language settings for history when the body changed.
+pub(super) fn apply_update_request(
+    paste: &mut Paste,
+    update: UpdatePasteRequest,
+) -> Option<(String, Option<String>, bool)> {
     let was_manual_before_update = paste.language_is_manual;
-
-    if let Some(content) = &update.content {
-        if *content != paste.content {
-            paste.content.clone_from(content);
-            paste.is_markdown = is_markdown_content(content);
-            content_changed = true;
-        }
-    }
-    if let Some(name) = &update.name {
-        paste.name = name.clone();
+    let supplied_content = update.content.is_some();
+    let previous = update
+        .content
+        .filter(|content| *content != paste.content)
+        .map(|content| {
+            paste.is_markdown = is_markdown_content(&content);
+            (
+                std::mem::replace(&mut paste.content, content),
+                paste.language.clone(),
+                was_manual_before_update,
+            )
+        });
+    if let Some(name) = update.name {
+        paste.name = name;
     }
     if let Some(language) = &update.language {
         paste.language = Some(language.clone());
@@ -215,25 +224,19 @@ pub(crate) fn apply_update_request(paste: &mut Paste, update: &UpdatePasteReques
     let switched_manual_to_auto =
         was_manual_before_update && update.language_is_manual == Some(false);
     if update.language.is_none() && !paste.language_is_manual {
-        if content_changed || (switched_manual_to_auto && update.content.is_some()) {
+        if previous.is_some() || (switched_manual_to_auto && supplied_content) {
             paste.language = auto_detect_language(&paste.content);
         } else if switched_manual_to_auto {
             paste.language = None;
         }
     }
 
-    if let Some(ref fid) = update.folder_id {
-        paste.folder_id = if fid.is_empty() {
-            None
-        } else {
-            Some(fid.clone())
-        };
-    }
-    if let Some(tags) = &update.tags {
-        paste.tags = tags.clone();
+    if let Some(tags) = update.tags {
+        paste.tags = tags;
     }
 
     paste.updated_at = Utc::now();
+    previous
 }
 
 /// Returns `true` when a paste language satisfies the provided filter.

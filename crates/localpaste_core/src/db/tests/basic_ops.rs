@@ -37,6 +37,45 @@ fn create_source_with_manual_language_snapshot(
 }
 
 #[test]
+fn clearing_an_automatic_markdown_paste_resets_derived_fields_and_archives_the_body() {
+    let (_dir, path) = crate::test_support::setup_temp_db_path("store");
+    let db = open_test_database(&path);
+    let source = Paste::new_with_language(
+        "# Heading\n\nAn old document".into(),
+        "example".into(),
+        Some("markdown".into()),
+        false,
+    );
+    assert!(source.is_markdown);
+    db.pastes.create(&source).unwrap();
+    update_existing_paste(
+        &db,
+        &source.id,
+        update_request(Some(""), None, None, None),
+        "clear",
+    );
+    drop(db);
+    let db = open_test_database(&path);
+    let cleared = db.pastes.get(&source.id).unwrap().unwrap();
+    assert!(cleared.content.is_empty());
+    assert_eq!(cleared.language, None);
+    assert!(!cleared.is_markdown);
+    assert_eq!(
+        db.pastes.list_meta(1, None).unwrap(),
+        [PasteMeta::from(&cleared)]
+    );
+    let versions = db.pastes.list_versions(&source.id, None).unwrap().unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].language, source.language);
+    let old = db
+        .pastes
+        .get_version(&source.id, versions[0].version_id_ms)
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.content, source.content);
+}
+
+#[test]
 fn test_create_database_and_flush_noop() {
     let (db, _temp) = setup_test_db();
     assert!(db.flush().is_ok());

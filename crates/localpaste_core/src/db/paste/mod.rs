@@ -24,11 +24,9 @@ use crate::{
 use redb::{ReadableTable, ReadableTableMetadata, TableHandle};
 use std::sync::Arc;
 
-use self::helpers::{deserialize_meta, PasteVersionHistory};
+use self::helpers::{apply_update_request, deserialize_meta, PasteVersionHistory};
 
-pub(crate) use self::helpers::{
-    apply_update_request, deserialize_paste, reverse_timestamp_key, write_paste_rows,
-};
+pub(crate) use self::helpers::{deserialize_paste, reverse_timestamp_key, write_paste_rows};
 
 /// Accessor for paste-related redb tables.
 pub struct PasteDb {
@@ -293,7 +291,7 @@ impl PasteDb {
                 apply_folder_count_transition(&mut folders, paste.folder_id.as_deref(), target)?;
                 paste.folder_id = destination.map(str::to_owned);
             }
-            self.apply_patch_and_archive(&write_txn, id, &mut paste, &update)?;
+            self.apply_patch_and_archive(&write_txn, id, &mut paste, update)?;
             write_paste_rows(
                 &write_txn,
                 &mut pastes,
@@ -325,26 +323,11 @@ impl PasteDb {
         txn: &redb::WriteTransaction,
         id: &str,
         paste: &mut Paste,
-        update: &UpdatePasteRequest,
+        update: UpdatePasteRequest,
     ) -> Result<(), AppError> {
         let mut history = PasteVersionHistory::open(txn, id)?;
-        let previous = if update
-            .content
-            .as_ref()
-            .is_some_and(|content| content != &paste.content)
-        {
-            Some((
-                std::mem::take(&mut paste.content),
-                paste.language.clone(),
-                paste.language_is_manual,
-            ))
-        } else {
-            None
-        };
-        apply_update_request(paste, update);
-
         let mut dirty = false;
-        if let Some((content, language, manual)) = previous {
+        if let Some((content, language, manual)) = apply_update_request(paste, update) {
             dirty = history.archive(
                 &content,
                 language.as_deref(),
