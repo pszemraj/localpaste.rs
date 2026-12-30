@@ -471,25 +471,34 @@ fn paste_picker_reports_pending_searches_and_discards_closed_results() {
 
 #[test]
 fn paste_picker_uses_sidebar_language_guardrail_and_reveals_keyboard_selection() {
-    let mut harness = make_app();
+    let (mut harness, _event_tx) = make_app_with_event_tx();
     let ctx = egui::Context::default();
     harness.app.open_paste_picker();
     harness.app.set_paste_picker_query("all".into());
-    harness.app.palette_search_results = (0..40)
-        .map(|index| {
-            test_summary(
-                &format!("paste-{index}"),
-                &format!("Paste {index}"),
-                Some("rust"),
-                if index == 0 {
-                    HIGHLIGHT_PLAIN_THRESHOLD
-                } else {
-                    1
-                },
-            )
-        })
-        .collect();
-    harness.app.palette_search_last_sent = "all".into();
+    harness.app.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::SearchPalette { query, .. } if query == "all"
+    ));
+    harness.app.apply_event(CoreEvent::PaletteSearchResults {
+        query: "all".into(),
+        scope: SearchScope::All,
+        items: (0..40)
+            .map(|index| {
+                test_summary(
+                    &format!("paste-{index}"),
+                    &format!("Paste {index}"),
+                    Some("rust"),
+                    if index == 0 {
+                        HIGHLIGHT_PLAIN_THRESHOLD
+                    } else {
+                        1
+                    },
+                )
+            })
+            .collect(),
+    });
     let mut time = 0.0;
     let mut render = |app: &mut LocalPasteApp, events| {
         time += 0.5;
@@ -508,8 +517,7 @@ fn paste_picker_uses_sidebar_language_guardrail_and_reveals_keyboard_selection()
         )
     };
 
-    let _ = render(&mut harness.app, vec![]);
-    let initial = render(&mut harness.app, vec![]);
+    let initial = run_frames(2, || render(&mut harness.app, vec![]));
     assert!(initial.shapes.iter().any(|clipped| {
         matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.job.text.starts_with("plain"))
     }));
@@ -519,23 +527,13 @@ fn paste_picker_uses_sidebar_language_guardrail_and_reveals_keyboard_selection()
             vec![key_event(egui::Key::ArrowDown, egui::Modifiers::NONE)],
         );
     }
-    render(&mut harness.app, vec![]);
-    let output = render(&mut harness.app, vec![]);
+    let output = run_frames(2, || render(&mut harness.app, vec![]));
     assert_eq!(
         harness.app.paste_picker_selected_id.as_deref(),
         Some("paste-39")
     );
     assert!(
-        output.shapes.iter().any(|clipped| {
-            if let egui::Shape::Text(text) = &clipped.shape {
-                text.galley.job.text.starts_with("Paste 39")
-                    && clipped
-                        .clip_rect
-                        .contains_rect(egui::Rect::from_min_size(text.pos, text.galley.size()))
-            } else {
-                false
-            }
-        }),
+        super::picker_scroll::row_is_visible(&output, "Paste 39"),
         "keyboard-selected picker row must be fully visible"
     );
     render(
