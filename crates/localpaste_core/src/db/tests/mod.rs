@@ -220,6 +220,8 @@ mod document_projection;
 mod folder_transactions;
 mod row_compat;
 mod search_and_meta;
+mod search_ranking;
 mod startup_reconcile;
 mod version_compat;
+mod version_interval;
 mod version_retention;
