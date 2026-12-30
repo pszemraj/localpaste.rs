@@ -1,7 +1,11 @@
 //! Folder storage operations backed by redb.
 
-use crate::{db::tables::*, error::AppError, models::folder::*};
-use redb::{ReadableDatabase, ReadableTable};
+use crate::{
+    db::{tables::*, Connection},
+    error::AppError,
+    models::folder::*,
+};
+use redb::ReadableTable;
 use std::sync::Arc;
 
 /// Read a canonical folder row by id.
@@ -57,7 +61,7 @@ pub(crate) fn read_assignable_folder(
 
 /// Accessor for folder-related redb tables.
 pub struct FolderDb {
-    db: Arc<redb::Database>,
+    db: Arc<Connection>,
 }
 
 impl FolderDb {
@@ -68,7 +72,7 @@ impl FolderDb {
     ///
     /// # Errors
     /// Returns an error when redb transaction/table initialization fails.
-    pub fn new(db: Arc<redb::Database>) -> Result<Self, AppError> {
+    pub fn new(db: Arc<Connection>) -> Result<Self, AppError> {
         let write_txn = db.begin_write()?;
         write_txn.open_table(FOLDERS)?;
         write_txn.open_table(FOLDERS_DELETING)?;

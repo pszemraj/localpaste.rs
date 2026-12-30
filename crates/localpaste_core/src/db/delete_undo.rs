@@ -12,7 +12,7 @@ use crate::db::time_util::unix_timestamp_millis;
 use crate::db::versioning::{decode_version_meta_list, encode_version_meta_list};
 use crate::error::AppError;
 use crate::models::paste::{DeletedPasteRecord, Paste};
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableTable;
 use std::time::SystemTime;
 
 fn move_version_history(

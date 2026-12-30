@@ -15,13 +15,14 @@ use crate::{
         tables::*,
         transactions::{apply_folder_count_transition, FolderTxnGuard},
         versioning::decode_version_meta_list,
+        Connection,
     },
     error::AppError,
     models::paste::*,
     naming,
     validation::ensure_paste_content_size,
 };
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use redb::{ReadableTable, ReadableTableMetadata};
 use std::sync::Arc;
 
 use self::helpers::{deserialize_meta, PasteVersionHistory};
@@ -32,7 +33,7 @@ pub(crate) use self::helpers::{
 
 /// Accessor for paste-related redb tables.
 pub struct PasteDb {
-    db: Arc<redb::Database>,
+    db: Arc<Connection>,
     version_interval_secs: u64,
     version_retention_limit: usize,
 }
@@ -55,7 +56,7 @@ impl PasteDb {
     ///
     /// # Errors
     /// Returns an error when redb transaction/table initialization fails.
-    pub fn new(db: Arc<redb::Database>) -> Result<Self, AppError> {
+    pub fn new(db: Arc<Connection>) -> Result<Self, AppError> {
         // Strict startup paths validate interval envs before reaching storage
         // init. GUI/tool callers intentionally use permissive config loading, so
         // PasteDb follows the same fallback-to-default behavior here.

@@ -5,7 +5,7 @@ use crate::{
     models::{folder::Folder, paste::UpdatePasteRequest},
     AppError, Database,
 };
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableTable;
 use std::collections::{HashMap, HashSet};
 
 /// Map a missing-folder `NotFound` into a caller-facing validation message.

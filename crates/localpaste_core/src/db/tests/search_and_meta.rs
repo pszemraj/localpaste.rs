@@ -5,7 +5,6 @@ use crate::db::paste::{CURRENT_PASTES_META_SCHEMA_VERSION, META_SCHEMA_VERSION_K
 use crate::db::tables::{PASTES_META, PASTES_META_STATE};
 use crate::models::paste::SearchScope;
 use chrono::Duration;
-use redb::ReadableDatabase;
 
 #[test]
 fn paste_list_meta_orders_by_updated_and_honors_limit() {

@@ -83,6 +83,8 @@ Use the current schema and a fresh `DB_PATH` for development builds. Keep tempor
 
 A [write transaction](../crates/localpaste_core/src/db/transactions.rs) commits changes to [pastes](../crates/localpaste_core/src/db/paste/mod.rs), history, [folder counts](../crates/localpaste_core/src/db/folder.rs) and indexes together. Readers see the state before or after the commit. redb makes the changes durable on commit.
 
+After an I/O failure, fix the storage problem and retry the save or request. If redb has disabled the connection, LocalPaste reopens the same file under the existing owner lock once its active transactions have finished. The failed write is not replayed automatically.
+
 ## Operational expectations
 
 One writer process can open a database at a time. Use the GUI's embedded API for CLI or automation access when it owns the store. Use separate `DB_PATH` directories for concurrent writers and isolated tests. See [lock recovery](deployment.md#lock-safety) if startup reports that another writer holds the lock.

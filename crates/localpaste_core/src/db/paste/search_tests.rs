@@ -47,7 +47,9 @@ fn scopes_match_only_their_fields_and_preserve_case_policy() {
 #[test]
 fn title_and_metadata_scopes_do_not_deserialize_canonical_bodies() {
     let dir = TempDir::new().unwrap();
-    let raw = Arc::new(redb::Database::create(dir.path().join("test.redb")).unwrap());
+    let raw = Arc::new(crate::db::Connection::unmanaged(
+        redb::Database::create(dir.path().join("test.redb")).unwrap(),
+    ));
     let db = PasteDb::new(raw.clone()).unwrap();
     let paste = Paste::new("payload".into(), "Find this title".into());
     let readable = Paste::new("different payload".into(), "Readable body".into());
@@ -126,7 +128,9 @@ fn document_and_short_kinds_do_not_match_partial_kind_labels() {
 #[test]
 fn caller_filter_runs_before_body_load_and_top_k() {
     let dir = TempDir::new().unwrap();
-    let raw = Arc::new(redb::Database::create(dir.path().join("test.redb")).unwrap());
+    let raw = Arc::new(crate::db::Connection::unmanaged(
+        redb::Database::create(dir.path().join("test.redb")).unwrap(),
+    ));
     let db = PasteDb::new(raw.clone()).unwrap();
     let mut target = Paste::new_with_language(
         "needle in the included body".into(),

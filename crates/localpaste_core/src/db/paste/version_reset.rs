@@ -10,7 +10,7 @@ use crate::{
     validation::{ensure_paste_content_size, ensure_paste_content_size_bytes},
 };
 use chrono::Utc;
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableTable;
 
 enum VersionAction {
     HardReset,

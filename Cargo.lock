@@ -2496,6 +2496,7 @@ dependencies = [
  "ort",
  "rand",
  "redb",
+ "same-file",
  "serde",
  "serde_json",
  "similar",

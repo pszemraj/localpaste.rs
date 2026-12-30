@@ -6,9 +6,9 @@ use super::tables::{
     PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META, REDB_FILE_NAME,
 };
 use super::time_util::unix_timestamp_seconds;
-use super::{lock::OwnerLockGuard, Database};
+use super::{lock::OwnerLockGuard, Connection, Database, ReadTransaction};
 use crate::error::AppError;
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableTable;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::num::NonZeroUsize;
@@ -17,7 +17,7 @@ use std::time::SystemTime;
 use tempfile::TempPath;
 
 /// A read transaction pinned at the point a backup was requested.
-pub struct BackupSnapshot(redb::ReadTransaction);
+pub struct BackupSnapshot(ReadTransaction);
 
 impl BackupSnapshot {
     /// Pin the committed tables before accepting subsequent writes.
@@ -27,7 +27,7 @@ impl BackupSnapshot {
     ///
     /// # Errors
     /// Returns the database error if a read transaction cannot start.
-    pub fn capture(db: &redb::Database) -> Result<Self, AppError> {
+    pub fn capture(db: &Connection) -> Result<Self, AppError> {
         Ok(Self(db.begin_read()?))
     }
 }
@@ -147,7 +147,7 @@ impl BackupManager {
     ///
     /// # Errors
     /// Returns an error when a storage operation or backup publication fails.
-    pub fn create_backup(&self, db: &redb::Database) -> Result<String, AppError> {
+    pub fn create_backup(&self, db: &Connection) -> Result<String, AppError> {
         self.write_snapshot(BackupSnapshot::capture(db)?)
     }
 
@@ -352,7 +352,7 @@ fn path_error(action: &str, path: &Path, err: io::Error) -> AppError {
 
 #[cfg(test)]
 mod tests {
-    use super::{unix_timestamp_seconds, BackupManager, REDB_FILE_NAME};
+    use super::{unix_timestamp_seconds, BackupManager, Connection, REDB_FILE_NAME};
     use crate::db::lock::acquire_owner_lock_for_lifetime;
     use crate::db::paste::{CURRENT_PASTES_META_SCHEMA_VERSION, META_SCHEMA_VERSION_KEY};
     use crate::db::tables::{
@@ -433,7 +433,9 @@ mod tests {
     fn copy_failure_leaves_no_backup_or_staging_directory() {
         let dir = TempDir::new().expect("temp dir");
         let source_path = dir.path().join(REDB_FILE_NAME);
-        let source = redb::Database::create(&source_path).expect("create source database");
+        let source = Connection::unmanaged(
+            redb::Database::create(&source_path).expect("create source database"),
+        );
         let write = source.begin_write().expect("source write");
         write
             .open_table(PASTES)
@@ -475,7 +477,9 @@ mod tests {
         let open = |name: &str| {
             let db_path = dir.path().join(name);
             fs::create_dir(&db_path).expect("create DB directory");
-            let db = redb::Database::create(db_path.join(REDB_FILE_NAME)).expect("create DB");
+            let db = Connection::unmanaged(
+                redb::Database::create(db_path.join(REDB_FILE_NAME)).expect("create DB"),
+            );
             let guard = acquire_owner_lock_for_lifetime(db_path.to_str().unwrap()).unwrap();
             let manager = BackupManager::from_env(&guard).expect("backup manager");
             assert_eq!(manager.backup_dir().parent(), Some(destination.as_path()));

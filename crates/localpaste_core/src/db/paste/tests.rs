@@ -2,17 +2,20 @@
 
 use super::PasteDb;
 use crate::db::tables::{PASTES, PASTES_BY_UPDATED, PASTES_META, REDB_FILE_NAME};
+use crate::db::Connection;
 use crate::diff::{DiffRef, DiffRequest};
 use crate::models::paste::{Paste, UpdatePasteRequest};
 use crate::{AppError, MAX_DIFF_INPUT_BYTES};
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableTable;
 use std::sync::Arc;
 use tempfile::TempDir;
 
-fn setup_paste_db() -> (Arc<redb::Database>, PasteDb, TempDir) {
+fn setup_paste_db() -> (Arc<Connection>, PasteDb, TempDir) {
     let dir = TempDir::new().expect("temp dir");
     let db_file = dir.path().join(REDB_FILE_NAME);
-    let db = Arc::new(redb::Database::create(db_file).expect("create redb"));
+    let db = Arc::new(Connection::unmanaged(
+        redb::Database::create(db_file).expect("create redb"),
+    ));
     let paste_db = PasteDb::new(db.clone()).expect("paste db");
     (db, paste_db, dir)
 }

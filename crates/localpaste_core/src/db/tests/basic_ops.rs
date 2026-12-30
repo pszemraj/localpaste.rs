@@ -3,7 +3,6 @@
 use super::*;
 use crate::db::tables::{FOLDERS, PASTES, PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META};
 use crate::env::{env_lock, EnvGuard};
-use redb::ReadableDatabase;
 use std::time::Duration;
 
 fn create_source_with_manual_language_snapshot(

@@ -10,7 +10,7 @@ use crate::{
     diff::{ensure_diff_input_within_limit, DiffRef, DiffRequest, DiffResponse, EqualResponse},
     error::AppError,
 };
-use redb::{ReadTransaction, ReadableDatabase};
+use redb::ReadTransaction;
 
 enum ResolvedCompareInputs {
     SameRef,

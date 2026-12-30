@@ -21,6 +21,7 @@ rand.workspace = true
 thiserror = "1.0"
 tracing.workspace = true
 fs2 = "0.4"
+same-file = "1"
 blake3 = "1.5"
 memchr = "2"
 similar = "2.6"

@@ -2,6 +2,7 @@
 
 /// Backup utilities.
 pub mod backup;
+mod connection;
 mod delete_undo;
 /// Folder storage helpers.
 pub mod folder;
@@ -22,11 +23,12 @@ use crate::db::tables::{
 };
 use crate::error::AppError;
 use crate::folder_ops::reconcile_folder_invariants;
-use redb::{Database as RedbDatabase, DatabaseError, ReadableDatabase};
+use redb::{Database as RedbDatabase, DatabaseError};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+pub use connection::{Connection, ReadTransaction, WriteTransaction};
 pub use delete_undo::UndoTokenSelection;
 pub use transactions::{FolderTxnGuard, TransactionOps};
 
@@ -224,7 +226,7 @@ pub fn localpaste_process_probe() -> ProcessProbeResult {
 
 /// Database handle with access to underlying redb tables.
 pub struct Database {
-    pub db: Arc<RedbDatabase>,
+    pub db: Arc<Connection>,
     pub pastes: paste::PasteDb,
     pub folders: folder::FolderDb,
     owner_lock_guard: Option<Arc<lock::OwnerLockGuard>>,
@@ -312,7 +314,7 @@ fn meta_index_schema_current(read_txn: &redb::ReadTransaction) -> Result<bool, A
         == Some(paste::CURRENT_PASTES_META_SCHEMA_VERSION))
 }
 
-fn needs_startup_schema_snapshot(db: &redb::Database) -> Result<bool, AppError> {
+fn needs_startup_schema_snapshot(db: &Connection) -> Result<bool, AppError> {
     let read_txn = db.begin_read()?;
     let required_tables_current = table_exists(&read_txn, PASTES)?
         && table_exists(&read_txn, PASTES_META)?
@@ -329,7 +331,7 @@ fn needs_startup_schema_snapshot(db: &redb::Database) -> Result<bool, AppError> 
     Ok(!required_tables_current || !meta_index_schema_current(&read_txn)?)
 }
 
-fn create_startup_schema_snapshot(db_file: &Path, db: &redb::Database) -> Result<(), AppError> {
+fn create_startup_schema_snapshot(db_file: &Path, db: &Connection) -> Result<(), AppError> {
     let backup_manager = backup::BackupManager::for_source_file(db_file);
     let backup_path = backup_manager.create_backup(db)?;
     if !backup_path.is_empty() {
@@ -342,7 +344,7 @@ fn create_startup_schema_snapshot(db_file: &Path, db: &redb::Database) -> Result
 }
 
 impl Database {
-    fn shared_folder_txn_lock_for_db(db: &Arc<RedbDatabase>) -> Result<Arc<Mutex<()>>, AppError> {
+    fn shared_folder_txn_lock_for_db(db: &Arc<Connection>) -> Result<Arc<Mutex<()>>, AppError> {
         static REGISTRY: OnceLock<Mutex<HashMap<usize, Weak<Mutex<()>>>>> = OnceLock::new();
         let registry = REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
         let mut registry_guard = registry.lock().map_err(|_| {
@@ -361,7 +363,7 @@ impl Database {
     }
 
     fn build_shared_handle(
-        db: Arc<RedbDatabase>,
+        db: Arc<Connection>,
         owner_lock_guard: Option<Arc<lock::OwnerLockGuard>>,
         folder_txn_lock: Arc<Mutex<()>>,
     ) -> Result<Self, AppError> {
@@ -394,7 +396,7 @@ impl Database {
     }
 
     fn from_shared_with_coordination(
-        db: Arc<RedbDatabase>,
+        db: Arc<Connection>,
         owner_lock_guard: Option<Arc<lock::OwnerLockGuard>>,
         folder_txn_lock: Arc<Mutex<()>>,
     ) -> Result<Self, AppError> {
@@ -411,7 +413,7 @@ impl Database {
     /// # Errors
     /// Returns an error when table accessors, coordination primitives, or
     /// startup repair passes cannot be initialized.
-    pub fn from_shared(db: Arc<RedbDatabase>) -> Result<Self, AppError> {
+    pub fn from_shared(db: Arc<Connection>) -> Result<Self, AppError> {
         let folder_txn_lock = Self::shared_folder_txn_lock_for_db(&db)?;
         Self::from_shared_with_coordination(db, None, folder_txn_lock)
     }
@@ -549,9 +551,8 @@ impl Database {
         opened: Result<RedbDatabase, DatabaseError>,
         db_file_existed: bool,
     ) -> Result<Self, AppError> {
-        let owner_lock_guard = Some(guard);
         let db = match opened {
-            Ok(db) => Arc::new(db),
+            Ok(db) => Arc::new(Connection::owned(db, db_file, guard.clone())?),
             Err(DatabaseError::DatabaseAlreadyOpen) => match localpaste_process_probe() {
                 ProcessProbeResult::Running => {
                     return Err(AppError::StorageMessage(
@@ -589,7 +590,7 @@ impl Database {
         }
 
         let folder_txn_lock = Self::shared_folder_txn_lock_for_db(&db)?;
-        Self::from_shared_with_coordination(db, owner_lock_guard, folder_txn_lock)
+        Self::from_shared_with_coordination(db, Some(guard), folder_txn_lock)
     }
 
     /// Compatibility no-op. redb durability is guaranteed on commit.
