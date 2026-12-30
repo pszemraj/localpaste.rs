@@ -4,7 +4,7 @@ use super::{backup, check_for_missing_store, create_new_redb, lock::OwnerLockGua
 use crate::db::{tables::PASTES, REDB_FILE_NAME};
 use crate::AppError;
 use redb::ReadableDatabase;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
@@ -120,7 +120,10 @@ fn publish_error(error: PathPersistError) -> AppError {
 }
 
 fn sync_file(path: &Path) -> Result<(), AppError> {
-    File::open(path)
+    // The Windows flush API requires a writable handle.
+    OpenOptions::new()
+        .write(true)
+        .open(path)
         .and_then(|file| file.sync_all())
         .map_err(redb::StorageError::Io)?;
     Ok(())
