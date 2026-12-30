@@ -22,7 +22,7 @@ A request holds a cheap clone of the editor rope, the paste ID, buffer epoch, re
 
 ## Edit hints
 
-Each applied edit records a hint holding the start of the edit, the number of lines it touched, and the characters inserted and deleted. The start is a UTF-8 byte offset taken before the edit, not a character index. The worker maps it to a line through the rope, so line numbers agree with the editor's own lines: Ropey treats LF, CRLF, bare CR, VT, FF, NEL, and the Unicode line and paragraph separators as line breaks. The worker begins one byte before the offset, because an edit can move a CRLF boundary behind the edit position and the preceding line then needs to be rechecked.
+Direct text replacements record the starting UTF-8 byte offset in the original text, the number of lines touched and the counts of inserted and deleted characters. Undo and Redo clear this hint. The worker maps the offset to a line through the same rope the editor uses. Ropey treats LF, CRLF, bare CR, VT, FF, NEL and the Unicode line and paragraph separators as line breaks. The worker begins one byte before the offset, because an edit can move a CRLF boundary behind the edit position and the preceding line then needs to be rechecked.
 
 Syntect grammars expect LF-terminated lines. A line ending in a bare CR, VT, FF, NEL, or a Unicode separator is given to the parser with that terminator replaced by LF, while LF and CRLF lines pass unchanged, and the resulting spans are mapped back onto the original bytes, including the terminator.
 
@@ -30,13 +30,13 @@ Syntect grammars expect LF-terminated lines. A line ending in a bare CR, VT, FF,
 
 The syntect worker drains its queue and processes the newest request. Grammars load lazily on the first request. The worker caches the last pass for one language and theme: for every line, the text hash, the byte length, the spans, and the parser and highlighter state at the end of the line. Changing language or theme discards the cache.
 
-A syntect context with external backreferences, such as an open Markdown list or fence, copies its entire opening line. Consecutive equal end states share a copy. Onig compares capture regions by address, so states with backreferences compare unequal to their own copies. These lines must be parsed again.
+A syntect context with external backreferences, such as an open Markdown list or fence, copies its entire opening line. Consecutive equal end states share a copy. Onig compares capture regions by address, so states with backreferences compare unequal to their own copies. When reuse requires comparing one of these states with its copy, the worker parses the line again.
 
 The parser cache budget is the larger of `HIGHLIGHT_STATE_BUDGET_FLOOR` and the text length times `HIGHLIGHT_STATE_BYTES_PER_TEXT_BYTE`. The worker measures each distinct state before copying it. On overflow it clears the cache and finishes with the live parser, returning a full render. That pass cannot seed later patches. The next pass tries caching again.
 
-The single-edit fast path requires a matching cache base, an unchanged line count, one revision since the cached render and an edit hint. The worker reuses earlier lines and resumes highlighting at the edit. It can reuse the remaining lines once both the hash and starting parser state match past the edit span. A blank line inside a block can stay unchanged even when the rest of the block is indented.
+The single-edit fast path requires a matching cache base, an unchanged line count, one revision since the cached render and an edit hint. The worker reuses earlier lines and resumes highlighting at the edit. It can reuse the remaining lines once the line hash and both starting states (parser and highlighter) match past the edit span. A blank line inside a block can stay unchanged even when the rest of the block is indented.
 
-Every other request takes the general path. Cached lines are aligned to the new text by matching the common prefix and suffix of line hashes, and each reused line keeps its original index. A line is reused only when its hash matches and the parser state entering it equals the state its original predecessor left. Without that check, deleting a line could splice on a suffix carrying the state of the deleted line, such as the state inside a removed Markdown code fence.
+Every other request takes the general path. Cached lines are aligned to the new text by matching the common prefix and suffix of line hashes, and each reused line keeps its original index. Reuse requires a matching hash and matching parser and highlighter states at the start of the line. If the worker just reused the original predecessor, both states already match. Otherwise it checks them before reusing a line. This prevents a deleted Markdown fence from leaving the following lines styled as code.
 
 The worker replies with a patch when the request's base matches the cache, the line count is unchanged, and the changed range is smaller than the whole buffer. Otherwise it sends a full render with a changed range when it can determine one. The invariant behind both paths is that an incremental result must equal a cold parse of the same text, which the worker tests assert across CR, CRLF, and the Unicode separators.
 
@@ -46,7 +46,7 @@ A reply is first checked against the buffer epoch, and replies from a replaced b
 
 A full render is staged unless it is no newer than the current or staged render for the same paste, language, and theme, or is older than the active text while a render is already displayed. A patch is merged into the staged render in place when that render is the patch's base, and otherwise into a copy of the displayed render when that is the base. A patch with an unknown base, a stale revision, or a mismatched line count is dropped, and the next request returns a full render.
 
-A staged render is applied only while it still matches the active text by paste id, revision, and byte length, and is discarded otherwise. It is applied immediately when no render is displayed, and otherwise once the editor has been idle for `HIGHLIGHT_APPLY_IDLE`. This keeps colors stable while typing.
+A staged render is applied only while it still matches the active text by paste id, revision, and byte length, and is discarded otherwise. It is applied immediately when no render is displayed, and otherwise after `HIGHLIGHT_APPLY_IDLE` without app input. Input events anywhere in the app and a held pointer button restart this wait. This keeps colors stable while typing.
 
 Between applies, the editor keeps drawing the applied render for the same paste, language, and theme, even if the text has changed. It uses plain text when no matching applied render exists. Applying a render evicts cached text layouts only for the lines it changed, taken from the merged patch ranges or from the render's changed range when its base lines up with the displayed render, and evicts everything when the context or line count differs or the base is unknown. The renderer styles the visible Rope slice for each wrapped row and clips spans to valid UTF-8 boundaries.
 
@@ -54,7 +54,7 @@ Between applies, the editor keeps drawing the applied render for the same paste,
 
 Startup gives the worker an `egui::Context` clone. After a successful reply send, the worker requests a repaint. This delivers replies without polling. Headless workers can run without a context.
 
-`highlight_repaint_after` schedules the earlier of two wakeups. Debounce wakes at the end of the edit window, and its deadline clears when the request is sent, unblocked, or due. A held render wakes once the idle wait measured from the last input ends.
+`highlight_repaint_after` schedules the earlier of two wakeups. Debounce wakes at the end of the edit window, and its deadline clears when the request is sent, unblocked, or due. A held render wakes once the app has been idle long enough.
 
 ## Markdown grammar
 

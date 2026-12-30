@@ -8,17 +8,22 @@ Language detection supplies a stored label for highlighting and export. Search a
 - `localpaste_gui` and `localpaste_server` enable `magika` by default.
 - `localpaste_cli` sends content to the HTTP API, which runs the same detector in the GUI and headless server.
 
-Magika builds download ONNX Runtime binaries. [`MAGIKA_FORCE_CPU`](config_reference.env) controls provider selection. To run detection without Magika, disable the binary crate's default features.
+Magika builds download ONNX Runtime binaries. [`MAGIKA_FORCE_CPU`](config_reference.env) controls provider selection. To try detection without Magika, disable the binary crate’s default features. The example uses a [disposable database](dev/devlog.md#build-and-run) and an OS-assigned port.
 
 ```bash
+(
+set -e
+DB_PATH=$(mktemp -d)
+export DB_PATH BIND=127.0.0.1:0
 cargo run -p localpaste_gui --bin localpaste-gui --no-default-features
-# Or run the headless server with the same fallback:
-cargo run -p localpaste_server --bin localpaste --no-default-features
+# To run the headless server instead, replace the preceding command with
+# cargo run -p localpaste_server --bin localpaste --no-default-features
+)
 ```
 
 ## Detection flow
 
-[Auto detection](../crates/localpaste_core/src/detection/mod.rs) requires at least 64 trimmed Unicode characters and three non-blank lines. Content below either minimum stays unresolved. Selecting Auto clears the label and defers detection to the next content edit. A concrete result locks the language until the paste returns to Auto. An unresolved paste displays `auto`. Choose **Plain text** to lock it to plain rendering.
+[Auto detection](../crates/localpaste_core/src/detection/mod.rs) requires at least 64 trimmed Unicode characters and three non-blank lines. Content below either minimum stays unresolved. Selecting Auto clears the label and defers detection to the next content edit. A concrete result locks the language until the paste returns to Auto. An unresolved paste shows **Auto** in the language selector. Its list label is `auto` below the [plain-text threshold](#virtual-editor-async-highlight-flow) and `plain` at or above it. Choose **Plain text** to lock it to plain rendering.
 
 For API creates, a supplied `language` takes precedence and locks by default. Without a language, omitting `language_is_manual` runs detection immediately, and setting it to `false` defers detection to a content update. An update can return a locked paste to Auto with `language_is_manual: false` and no `language`. When that request also supplies content, detection runs on the new body.
 
@@ -64,7 +69,7 @@ Normalization maps legacy aliases and user-entered variants to stable labels (ex
 - `restructuredtext`, `restructured text` -> `rst`
 - `plaintext`, `plain text`, `plain`, `txt` -> `text`
 
-Unknown values pass through in lowercase. `jsonl` keeps its own format and language filter. See the full alias table in [`canonicalize`](../crates/localpaste_core/src/detection/canonical.rs).
+Normalization trims surrounding whitespace and lowercases ASCII letters in unknown labels. `jsonl` keeps its own format and language filter. See the full alias table in [`canonicalize`](../crates/localpaste_core/src/detection/canonical.rs).
 
 The GUI language picker stores the values in [`MANUAL_LANGUAGE_OPTIONS`](../crates/localpaste_core/src/detection/canonical.rs). The HTTP API stores a supplied language as sent. Language filters, syntax lookup, and export normalize the stored value on use.
 
@@ -105,24 +110,26 @@ Shell control lines count as commands in balanced blocks when their headers have
   - Lines outside the crash must also be output. Python definitions and imports or Rust items keep a program with a quoted failure in Code. Frame source and commands typed after `>>> ` belong to the output. A `#` comment, a question, first- or second-person commentary or an English sentence ending in `.`, `!` or `:` can make a bug report a Document. A status like `Starting server on port 8080` passes, but `Saved the checkpoint to disk.` reads as a note. Prompts, progress ellipses and labeled output such as `UserWarning: ...` or `wandb: ...` are exempt.
 
   Runtime structure overrides an incidental Code, Config, or Markdown label, including a locked one.
-- **Link.** A body that is a single URL. `https://example.com/docs` is a Link with the handle `example.com`.
+- **Link.** A sample with one nonblank line starting with `https://`, `http://` or `www.` qualifies unless the stored label is reStructuredText or LaTeX. `https://example.com/docs` is a Link with the handle `example.com`.
 - **Short.** Unlabeled text below the [detection minimum](#detection-flow), including an empty paste, `hello new paste`, a two-line `def main():` with an indented `pass`, or `debug: True` over `trace: False`. Once an edit reaches the minimum, the classifier applies the rules above.
 
-  A single URL is always a Link. A timestamp with a level, a Rust panic header or `Segmentation fault (core dumped)` can qualify as a Log at any length. A lone `[INFO] Server started` stays Short. A stored language can determine the kind even for a short body. For example, `fn main() {}` labeled Rust is Code, and a short note labeled plain text is a Document.
+  An unlabeled single URL is a Link. A timestamp with a level, a Rust panic header or `Segmentation fault (core dumped)` can qualify as a Log at any length. A lone `[INFO] Server started` stays Short. A stored language can determine the kind even for a short body. For example, `fn main() {}` labeled Rust is Code, and a short note labeled plain text is a Document.
 - **Other.** Remaining content, including hexadecimal blobs, delimited tables such as TSV and a single word such as `hi` stored as plain text.
 
 The sidebar uses these kinds for Documents, Code, Config, Logs, Links and Short. Short lists exactly the pastes of kind Short. A Log appears only under Logs.
 
-Language, title or whole-word tags can also put a paste in Code, Config, Logs or Links. A file suffix, command, URL, `Dockerfile` or `Makefile` in the title can move a Document out of Documents. For example, `deploy.log` qualifies for Logs while `holographic otter` does not. Short and Other need an explicit signal to appear in those four collections.
+A Document labeled Markdown, reStructuredText or LaTeX stays in Documents even if its title is `deploy.log`. For other Documents, a matching language, a whole word in a tag, or a specific title pattern can move the paste to Code, Config, Logs or Links. Title patterns include file suffixes, commands, URLs, `Dockerfile` and `Makefile`. For example, `deploy.log` qualifies for Logs while `holographic otter` does not.
+
+For Code, Config, Link, Short and Other, [collection filters](../crates/localpaste_gui/src/backend/collections.rs) also accept substrings in titles and tags. Short and Other need a metadata match to appear in Code, Config, Logs or Links.
 
 ### Handles
 
 The sidebar tooltip and metadata search use a handle of up to 48 characters. The first matching rule wins.
 
 1. A Rust, Python, JavaScript, TypeScript or Go definition uses its keyword and name. Qualifiers and receivers drop out, so `pub(crate) fn helper`, `async def fetch` and `func (s *Server) Handle` become `fn helper`, `def fetch` and `func Handle`. JavaScript and TypeScript keep `export`, as in `export function load`.
-2. A leading command uses the command and its first operand, such as `git rev-parse` or `cd ~/projects/app`.
+2. A leading command keeps its first argument, as in `git rev-parse` or `cd ~/projects/app`. If that argument starts with `-`, only the command remains, so `ls -la` gives `ls`.
 3. An exact match for a known config key uses the key and its value, such as `model gpt-4`. A sentence like `service is down: restart it` does not match.
-4. A single URL uses the host.
+4. A URL at the start of the first nonblank line supplies the host, even if more lines follow.
 5. For a Log, take the first two terms in reading order from the first line with a spaced uppercase or bracketed level. For example, `2026-10-09T14:02:11.384Z  INFO checkout::api: POST /v1/orders` gives `info checkout::api`. Lowercase `error:` or `warning:` diagnostics do not qualify.
 6. Otherwise, use the first two search terms.
 
@@ -136,7 +143,7 @@ LocalPaste keeps up to four terms from the sample, favoring repeated words and i
 
 - Letters and digits from any script can appear alongside `_`, `-`, `:` and `.`. Other punctuation, symbols and emoji separate terms. `naïve café ☕` yields `naïve` and `café`. A run without spaces such as `日本語` counts as one token.
 - Unicode lowercase mapping turns `ÉCOLE` into `école`. Trimming removes leading and trailing periods, colons and hyphens, so `--release` becomes `release`. Underscores and internal punctuation survive in terms such as `__init__`, `localpaste.rs` and `hash_map::entry`.
-- Trimmed terms must have 3 to 48 characters. Longer tokens are omitted from terms and handles. Stopwords include `http`, `https` and `www`.
+- Trimmed terms must have 3 to 48 characters. Longer tokens are omitted from search terms and handles built from those terms. A structured handle such as a function definition can retain a truncated prefix. Stopwords include `http`, `https` and `www`.
 - At least one letter must remain besides the ISO 8601 `T` between digits or the final UTC `Z` after a digit. Timestamps, `1.2.3` and `127.0.0.1` do not qualify. `E0308`, `v1.2`, `node-04`, `t3.micro` and `client.rs:212:38` do. Body search still finds strings excluded from metadata.
 
 ### Search matching and ranking
@@ -147,7 +154,7 @@ Metadata search matches titles, tags, stored language, handles, terms, and the k
 
 The language filter always compares [normalized labels](#normalization-contract), so `cs` also lists pastes stored as `csharp`. Case-insensitive free-text search checks language aliases too. Case-sensitive free-text search compares substrings of the stored label.
 
-Title and Body scopes match literal substrings in the relevant field. In case-insensitive mode, an ASCII lowercase query folds ASCII letters. Other queries use Unicode lowercasing. The All scope combines literal body hits with metadata scoring. It suppresses derived terms and kind labels when the body matches or case-sensitive mode is enabled. The paste picker builds excerpts for literal body hits in the All fields and Body scopes from the body in the same read snapshot used for ranking.
+Title and Body scopes match literal substrings in the relevant field. In case-insensitive mode, an ASCII lowercase query folds ASCII letters. Other queries use Unicode lowercasing. The All scope combines literal body hits with metadata scoring. It suppresses derived handles, terms and kind labels when the body matches or case-sensitive mode is enabled. The paste picker builds excerpts for literal body hits in the All fields and Body scopes from the body in the same read snapshot used for ranking.
 
 Search applies filters before ranking. The search keeps the best rows up to the limit and returns them by descending score and then most recent update. See the [CLI search examples](cli-gui-workflows.md#search-and-retrieve-pastes) and [read paths](architecture.md#read-and-write-paths).
 
@@ -185,7 +192,7 @@ Magika may report a structured format for a note, header, or prose. LocalPaste [
 - Makefile: uses the [compound Python and note rules](#detection-flow) to distinguish source and prose.
 - Python: dropped when prose or Markdown document evidence contradicts the label, including invalid `def` or `class` headings.
 - YAML: requires a document marker, nested indentation, flow collections, block scalars, anchors, structured sequence items, or multiple config-shaped flat mappings. Single-line and prose-like mappings also match notes, logs, and email or HTTP headers.
-- SCSS: relabeled CSS when the body has no SCSS-specific syntax.
+- An SCSS result becomes CSS when the body contains braces, a colon and either a semicolon or newline, and lacks SCSS-specific syntax such as nested selectors.
 - gitattributes: requires a path pattern with attribute tokens or recognized attribute assignments, so short clipboard prose does not qualify.
 - Batch: rejected for prose such as a sentence beginning with `set`, `export`, or `source` whose arguments lack setup-command structure (an assignment, option, or path operand as checked by `setup_command_is_valid`), or one with `in`, `at`, or `by` before a later path. A stored Batch label on such prose derives the Document kind.
 - JSON and JSON Lines: Magika can assign either label to a single value or a record stream. Multiple valid line records identify `jsonl`.

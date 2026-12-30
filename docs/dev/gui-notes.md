@@ -25,10 +25,10 @@ Outside text fields and popups, delete the selected paste with `Ctrl+Delete` on 
 In the focused editor, `Ctrl/Cmd+A/C/X/Z/Y` select all, copy, cut, undo, and redo. `Ctrl/Cmd+Shift+Z` also redoes. Undoing a deletion, cut, or selection replacement restores the text and its original selection direction. Undo keeps up to 500 steps and 8 MiB of inserted and removed text. The latest edit is always kept, even if it displaces all earlier steps.
 
 - `Ctrl/Cmd+V` pastes into the focused editor or text field. Without a focused text input, it creates a paste and puts the caret after the text. Whitespace-only text raises a toast and creates nothing.
-- `Ctrl/Cmd+Shift+V` pastes at the caret in the focused editor. Outside the editor, including the title and sidebar search, it appends on a new last line of the open paste or the paste whose load is pending. A refresh keeps that destination. If the paste is gone, the append is canceled. The top sidebar paste is the fallback when no paste is open or pending. An empty store creates one. The palette, picker, and help route the text to their own queries.
+- `Ctrl/Cmd+Shift+V` pastes at the caret in the focused editor. Outside the editor, including the title and sidebar search, it appends on a new last line of the paste being opened, or the current paste if no switch is pending. A refresh keeps that destination. If the paste is gone, the append is canceled. With no open or pending paste, it uses the first visible sidebar row. If no row is visible, it creates a paste. The palette, picker, and help route the text to their own queries.
 - When New or a clipboard action creates a paste, or Shift+Paste targets a body that is still loading, edits and Save wait for the previous draft to save and the target body to load. A later focus shortcut waits behind those edits. LocalPaste ignores pointer presses during this wait because rows and toolbar actions can move. Replay preserves a Save before edits from a later input batch and keeps separate Cut gestures distinct. Find refreshes before the caret moves to the end.
 - If an outgoing save fails or an API write holds the target’s edit lock during creation or a queued append, continued typing stays with the target. `Ctrl/Cmd+S` retries the switch, reads the latest saved body under the lock and saves the queued edits. Edits after the retry shortcut belong to the target, even if they arrive in the same frame. `Escape` dismisses an open menu, closes focused Find or cancels a focused metadata edit first. Otherwise it discards input still queued for the target editor.
-- To repair a failed save, click the outgoing draft, move its caret, undo or delete. Autosave keeps that draft open. While input is queued for the failed switch, LocalPaste blocks New, History, Diff, switching elsewhere and deleting either paste. Find and its navigation and case controls send typing to the query. A retry from Find still saves the queued text. Closing Find returns focus to the outgoing editor.
+- To repair a failed save, click the outgoing draft, move its caret, undo or delete. Autosave keeps that draft open. While input is queued for the failed switch, LocalPaste blocks New, History, Diff, switching elsewhere and deleting either paste. Clicking sidebar search or a metadata field gives that field focus and preserves the queued edits. Find and its navigation and case controls send typing to the query. A retry from Find still saves the queued text. Closing Find returns focus to the outgoing editor.
 - With focus back in the outgoing draft, `Ctrl/Cmd+S` saves the repair and resumes the switch. The target opens with the queued text ready for autosave or another explicit Save. You can also choose the same target in the picker to resume typing there.
 
 egui-winit sends a Paste event without a V press. LocalPaste reads the ordered `ModifiersChanged` events and records each paste chord before deferring any input. Releasing Ctrl/Cmd or Shift in the same batch preserves the routing above. Native deactivation clears the modifier state. egui-winit normalizes clipboard CRLF to LF. Text submitted through the API or CLI keeps its original line endings.
@@ -61,7 +61,7 @@ For navigation scenarios, the runners seed disposable data under `target/`, wait
 
 On Windows, `-GracefulShutdown` requests a normal window close. Use `--help` on Unix or `Get-Command ./tools/nav_probe_run_windows.ps1 -Syntax` on Windows for options. Use `--list` or `-List` to list selected scenarios. Windows runs write a `*.manifest.json` beside the log and `-Assert` verifies it. See the [checker options](../../tools/nav_probe_assert.py) to re-verify a saved bundle.
 
-Linux navigation scenarios require an X11 session and `xdotool`. Use the same probe environment variables to check Wayland manually, where compositor policy restricts synthetic input. The runner sets `LOCALPASTE_LINUX_DESKTOP_ENTRY=off` to keep desktop integration out of probe runs. It defaults to `LIBGL_ALWAYS_SOFTWARE=1` and `WGPU_BACKEND=gl` to avoid host GPU/EGL startup noise. Set either variable beforehand to override.
+The Linux runner requires Bash with `mapfile` and support for `realpath -m`, including for `--list`. Navigation scenarios require an X11 session and `xdotool`. Use the same probe environment variables to check Wayland manually, where compositor policy restricts synthetic input. The runner sets `LOCALPASTE_LINUX_DESKTOP_ENTRY=off` to keep desktop integration out of probe runs. It defaults to `LIBGL_ALWAYS_SOFTWARE=1` and `WGPU_BACKEND=gl` to avoid host GPU/EGL startup noise. Set either variable beforehand to override.
 
 ```bash
 tools/nav_probe_run_linux_x11.sh --build --assert --only ctrl_home_from_middle
@@ -159,11 +159,11 @@ Sidebar scope changes keep the prior rows and reading position until results arr
 
 ![Paste picker searching all fields for "deploy", with a body excerpt and Copy, Copy Fenced, and Delete on each result](../../assets/screenshots/paste-picker.png)
 
-Click a picker result or press `Enter` to open it. Changing the query or scope clears old results and shows `Searching...` while the new search runs. Reopening selects the retained query and reruns it. The first fresh hit is selected at the top.
+Click a picker result or press `Enter` to open it. A blank query shows up to 30 recent pastes immediately. Changing a nonblank query or its scope clears old results and shows `Searching...` while the new search runs. Reopening the picker selects and reruns a retained nonblank query. The first fresh hit is selected at the top.
 
-A committed write reruns the open picker query, even after a search failure. The picker keeps existing rows visible during the refresh and follows the highlighted paste if it moves. If that paste disappears just as you press `Enter`, the picker stays open. To retry a failed search manually, choose **Retry** or change the query or scope.
+A committed write reruns a nonblank query in the open picker, even after a search failure. The picker keeps existing rows visible during the refresh and follows the highlighted paste if it moves. If that paste disappears just as you press `Enter`, the picker stays open. To retry a failed search manually, choose **Retry** or change the query or scope.
 
-When the picker starts a switch, LocalPaste queues editor input and Save until the previous draft saves and the selected body loads. The delete chord edits the text. If either the save or the load fails, LocalPaste discards the queued input. A pointer press, `Escape`, or a shortcut that changes focus also cancels it.
+When the picker starts a switch, LocalPaste queues editor input and Save until the previous draft saves and the selected body loads. The delete chord edits the text. LocalPaste discards that input if the outgoing save fails, the target edit lock is unavailable or the selected body fails to load. A pointer press, `Escape`, or a shortcut that changes focus also cancels it.
 
 A picker result, new paste, or restored startup paste outside the sidebar results stays selected through background refreshes until selection, query, collection, or language filter changes.
 
@@ -228,7 +228,7 @@ With a paste selected, open **Diff** or **History** in the toolbar. In the comma
 **Current working copy** previews the editor, including unsaved edits. Stored versions show age, size and language, such as `3 min ago | 705 B | rust`. After a week the row shows the date. Hover for local save time or select a row for the full timestamp, size and preview.
 
 - **Restore this version** asks for confirmation, shows the retention limit, and applies pending title and tag edits. The selected paste stays read-only until the restore finishes. A failure leaves the draft open. See [restore and duplication](../storage.md#version-history-storage) for what each operation keeps.
-- **Duplicate as New Paste** opens a separate copy of the stored snapshot.
+- **Duplicate as New Paste** creates a separate copy of the stored snapshot. Close History to open the copy.
 - History pauses autosave through confirmation. Explicit Save and closing the app still save the draft. Closing History resumes autosave. Restore and duplicate act on the snapshot shown when the button is clicked, even if a navigation key arrives in the same frame.
 
 ### Diff
@@ -251,10 +251,10 @@ Diff prefers 1180 by 760 points and History 1080 by 760. Both stay 12 points ins
 
 Run these checks after changes to detection, highlighting, or filters.
 
-1. Start the GUI with Magika enabled using `cargo run -p localpaste_gui --bin localpaste-gui`.
-2. Create a paste for each example in Auto mode. Replace each `\n` with a line break and check the language chip.
+1. Start the GUI with the default Magika feature and a [disposable database](devlog.md#build-and-run).
+2. Create a paste for each example in Auto mode. Replace each `\n` with a line break, save and check the [sidebar language label](../language-detection.md#detection-flow).
 
-   | Expected chip | Paste content |
+   | Sidebar label | Paste content |
    | --- | --- |
    | `rust` | `fn main() {\n    let greeting = "hello from LocalPaste";\n    println!("{greeting}");\n}` |
    | `python` | `import os\nimport sys\nprint('working directory:', os.getcwd(), 'arguments:', sys.argv)` |
@@ -262,12 +262,12 @@ Run these checks after changes to detection, highlighting, or filters.
    | `json` | `{\n  "name": "localpaste",\n  "description": "Local-first paste manager"\n}` |
    | `auto` | `fn main() { println!("hi"); }` |
 
-   The short example stays below the [detection minimum](../language-detection.md#detection-flow) even when split into three lines. A long single line also stays `auto`. Replace the short example with the complete Rust snippet and expect `rust`.
+   The short example stays below the [detection minimum](../language-detection.md#detection-flow) even when split into three lines. A long single line also stays `auto`. Replace the short example with the complete Rust snippet, save and expect `rust`.
 
-3. Open Properties, set the language to **Plain text**, save, and confirm that the chip reads `plain`.
-4. Replace the body with the Rust example and check that the chip stays `plain`.
-5. Select **Auto**, save, and check that the chip reads `auto`.
-6. Edit the body and check that detection locks the language to `rust`.
+3. Open Properties, set the language to **Plain text**, save, and confirm that the sidebar label reads `plain`.
+4. Replace the body with the Rust example, save and check that the label stays `plain`.
+5. Select **Auto**, save, and check that the label reads `auto`.
+6. Edit the body, save and check that detection locks the language to `rust`.
 7. Check language aliases in the sidebar.
    - Set active language filter to `cs`. Verify both `csharp` and `cs` pastes remain visible.
    - Set active language filter to `shell`. Verify `bash`/`sh` labeled content matches.
@@ -316,16 +316,16 @@ Start the [GUI](devlog.md#build-and-run) with the [disposable fixture dataset](g
 
 ### Selection, line breaks, and wrapping
 
-- Double-click a word and triple-click a line. On a line longer than 10,000 characters, check that `End` reaches its real end and double-click works beyond column 10,000. Drag across lines and check the selected range, autoscroll direction, and behavior once the document edge is reached.
+- Double-click a word and triple-click a line. On a line longer than 10,000 characters, check that `Cmd+Right` on macOS or `End` on Windows and Linux reaches its real end and double-click works beyond column 10,000. Drag across lines and check the selected range, autoscroll direction, and behavior once the document edge is reached.
 - Load `a\rb\n# c\n` with actual line separators. Delete `b`, undo, redo, then type `x`. The body should be `ax\r\n# c\n`. Check that Left, Right, and shifted selection cross the CRLF pair with a visible caret.
-- Load the Rust text `// comment\u2028let b = 2;\u2029let c = 3;` with actual Unicode separators. Both `let` lines should retain Rust colors. `Ctrl/Cmd+Home`, `End`, `Shift+Home`, and Copy should copy only `// comment`. Replace several rows while keeping a middle row unchanged and making the last replaced row a comment. Check its color through Undo and Redo.
+- Load the Rust text `// comment\u2028let b = 2;\u2029let c = 3;` with actual Unicode separators. Set the language to Rust and focus the editor. Both `let` lines should retain Rust colors. On macOS, press `Cmd+Up`, `Cmd+Right`, `Cmd+Shift+Left` and `Cmd+C`. On Windows and Linux, use `Ctrl+Home`, `End`, `Shift+Home` and `Ctrl+C`. The clipboard should contain only `// comment`. Replace several rows while keeping a middle row unchanged and making the last replaced row a comment. Check its color through Undo and Redo.
 - Wrap at about four columns. In `abcd\nab\n`, press `Down` from the end of `abcd` and check that the caret is at the end of `ab`. In `wxyz\nabcdefgh\n`, press `Up` twice from the end of `abcdefgh` and check that the caret reaches the end of `wxyz`.
 - Narrow the viewport to one wrap column with `🦀` or `你好`. Check that the first row is visible and hit testing maps to the glyph.
 
 ### History, locks, and restart
 
 - With at least two stored snapshots, preview the newest stored snapshot. Click **Restore this version** as you press Down. The confirmation should show the snapshot you were viewing. Cancel without applying it.
-- Open History and Diff from their palette queries. Compare unsaved content in Diff and switch comparison targets. Navigate History with Older and Newer, duplicate a snapshot, and verify the new paste. Reopen both windows and check their [geometry and focus](#diff-and-history-workflows).
+- Open History and Diff from their palette queries. Compare unsaved content in Diff and switch comparison targets. Navigate History with Older and Newer, duplicate a snapshot, close History and verify the new paste. Reopen both windows and check their [geometry and focus](#diff-and-history-workflows).
 - With Documents active, open a Code paste from the picker, then open History or Diff. Resize or move the window to expose a sidebar row, click that row, and dismiss the version window. The Code paste should still be open.
-- Copy A and choose **Paste as new paste**. Replace A with C and save to archive A, then replace C with D and open History before autosave. Leave History open past the autosave delay. Confirm that **Current working copy** previews D and the API still reads C. Choose A, cancel **Restore this version** once, then confirm it. Check the restored text and language. Restart on the same `DB_PATH` and verify that D, C, and A appear in History with a retention limit of at least three.
+- With a [retention limit](../config_reference.env) of at least three, copy A and choose **Paste as new paste**. Replace A with C and save to archive A, then replace C with D and open History before autosave. Leave History open past the autosave delay. Confirm that **Current working copy** previews D and the API still reads C. Choose A, cancel **Restore this version** once, then confirm it. Check the restored text and language. Restart on the same `DB_PATH` and verify that D, C, and A appear in History.
 - Try **Backup database** with a dirty editor and confirm that the action asks you to save. Save, create the backup, and compare the reported path with the folder opened by **Open backup location**. Open the [restored copy](../deployment.md#backups) in a separate test database and check the paste and its history.
