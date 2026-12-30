@@ -35,6 +35,9 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 - [ ] Add an explicit runtime reconcile entrypoint/scheduler for metadata indexes so degraded states are repaired without restart.
 - [ ] Add low-cost semantic drift detection for `pastes_meta` rows (without full content deserialization in list/search hot paths), e.g. metadata hash/version marker validation at write/reconcile time.
 - [ ] Add schema-repair backup retention/rotation so repeated upgrades cannot accumulate unbounded snapshots in the DB directory.
+- [ ] Reuse validated migration staging copies and reclaim failed attempts when the original is still readable, without ever deleting the only recoverable copy. Schema repair currently requires both the staged database and a separate pre-repair snapshot.
+- [ ] Avoid decoding every saved body during normal startup by tracking folder assignments in a verified index. Keep an authoritative scan for repair and upgrades.
+- [ ] Verify the backup publication fallback and retention on a mounted exFAT volume on macOS. The automated test simulates an unsupported exclusive rename.
 - [ ] Replace real `sleep(1100ms)` version-history/retention test waits with an injectable clock or deterministic snapshot timestamp hook across core and server tests.
 
 ## Language detection

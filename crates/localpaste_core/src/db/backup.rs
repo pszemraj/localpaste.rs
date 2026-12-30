@@ -9,12 +9,12 @@ use super::time_util::unix_timestamp_seconds;
 use super::{lock::OwnerLockGuard, Connection, Database, ReadTransaction};
 use crate::error::AppError;
 use redb::ReadableTable;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use tempfile::TempPath;
+use tempfile::{PathPersistError, TempPath};
 
 /// A read transaction pinned at the point a backup was requested.
 pub struct BackupSnapshot(ReadTransaction);
@@ -257,7 +257,9 @@ impl BackupManager {
             } else {
                 format!("{stem}.{suffix}.redb")
             });
-            match staged.persist_noclobber(&backup_path) {
+            match publish_snapshot_file(staged, &backup_path, |source, destination| {
+                source.persist_noclobber(destination)
+            }) {
                 Ok(()) => return Ok(backup_path),
                 Err(err) if err.error.kind() == ErrorKind::AlreadyExists => {
                     staged = err.path;
@@ -276,7 +278,9 @@ impl BackupManager {
             let entry = entry?;
             let name = entry.file_name();
             if let Some(order) = name.to_str().and_then(backup_order) {
-                if entry.file_type()?.is_file() {
+                // An interrupted fallback publication may leave an empty reservation.
+                let metadata = entry.metadata()?;
+                if metadata.is_file() && metadata.len() != 0 {
                     backups.push((order, entry.path()));
                 }
             }
@@ -317,6 +321,72 @@ impl BackupManager {
         }
         Ok(())
     }
+}
+
+/// Publish a staged file without replacing an existing snapshot.
+fn publish_snapshot_file(
+    staged: TempPath,
+    destination: &Path,
+    publish_direct: impl FnOnce(TempPath, &Path) -> Result<(), PathPersistError>,
+) -> Result<(), PathPersistError> {
+    match publish_direct(staged, destination) {
+        Err(PathPersistError { error, path })
+            if error.kind() == ErrorKind::Unsupported
+                // Darwin can surface ENOTSUP directly for renamex_np(RENAME_EXCL).
+                || (cfg!(target_os = "macos") && error.raw_os_error() == Some(45)) =>
+        {
+            publish_reserved_snapshot(path, destination)
+        }
+        result => result,
+    }
+}
+
+/// Reserve a name on filesystems such as exFAT that lack exclusive rename and hard links.
+fn publish_reserved_snapshot(staged: TempPath, destination: &Path) -> Result<(), PathPersistError> {
+    // create_new arbitrates between publishers. Rename replaces only our empty
+    // reservation so readers never see a partially copied database.
+    let reservation = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+    {
+        Ok(file) => file,
+        Err(error) => {
+            return Err(PathPersistError {
+                error,
+                path: staged,
+            })
+        }
+    };
+    let owner = match same_file::Handle::from_file(reservation) {
+        Ok(owner) => owner,
+        Err(error) => {
+            return Err(PathPersistError {
+                error,
+                path: staged,
+            })
+        }
+    };
+    let owns_empty_destination = || {
+        owner
+            .as_file()
+            .metadata()
+            .is_ok_and(|metadata| metadata.len() == 0)
+            && same_file::Handle::from_path(destination).is_ok_and(|current| current == owner)
+    };
+    if !owns_empty_destination() {
+        return Err(PathPersistError {
+            error: ErrorKind::AlreadyExists.into(),
+            path: staged,
+        });
+    }
+    let result = staged.persist(destination);
+    if result.is_err() && owns_empty_destination() {
+        if let Err(error) = fs::remove_file(destination) {
+            tracing::warn!(path = %destination.display(), "Could not remove backup reservation: {error}");
+        }
+    }
+    result
 }
 
 fn next_backup_suffix(suffix: u64) -> Result<u64, AppError> {
@@ -430,6 +500,68 @@ mod tests {
             fs::read_to_string(existing).expect("existing backup"),
             "existing backup"
         );
+    }
+
+    #[test]
+    fn unsupported_exclusive_rename_uses_only_an_unoccupied_backup_path() {
+        let dir = TempDir::new().unwrap();
+        let manager = BackupManager::new(dir.path());
+        let name = "data.redb.backup.123.redb";
+        let destination = dir.path().join(name);
+        let stale_reservation = dir.path().join("data.redb.backup.124.redb");
+        fs::write(&destination, b"existing backup").unwrap();
+        fs::write(&stale_reservation, b"").unwrap();
+        let staged = dir.path().join("staged");
+        let db = crate::db::create_new_redb(&staged).unwrap();
+        let txn = db.begin_write().unwrap();
+        txn.open_table(PASTES)
+            .unwrap()
+            .insert("kept", &b"snapshot body"[..])
+            .unwrap();
+        txn.commit().unwrap();
+        drop(db);
+
+        let no_exclusive_rename = |path, _: &std::path::Path| {
+            Err(tempfile::PathPersistError {
+                error: if cfg!(target_os = "macos") {
+                    std::io::Error::from_raw_os_error(45)
+                } else {
+                    std::io::ErrorKind::Unsupported.into()
+                },
+                path,
+            })
+        };
+        let collision = super::publish_snapshot_file(
+            TempPath::from_path(&staged),
+            &destination,
+            no_exclusive_rename,
+        )
+        .unwrap_err();
+        assert_eq!(collision.error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&destination).unwrap(), b"existing backup");
+        let next = dir.path().join("data.redb.backup.123.1.redb");
+        super::publish_snapshot_file(collision.path, &next, no_exclusive_rename).unwrap();
+
+        let reopened = redb::Database::open(&next).unwrap();
+        let txn = reopened.begin_read().unwrap();
+        assert_eq!(
+            txn.open_table(PASTES)
+                .unwrap()
+                .get("kept")
+                .unwrap()
+                .unwrap()
+                .value(),
+            b"snapshot body"
+        );
+        assert_eq!(manager.managed_backups().unwrap().len(), 2);
+        manager.prune_backups(1, &next).unwrap();
+        assert!(!destination.exists());
+        assert!(stale_reservation.exists());
+
+        // An ordinary rename failure must return the unused name to the directory.
+        let missing = TempPath::from_path(dir.path().join("missing"));
+        assert!(super::publish_snapshot_file(missing, &destination, no_exclusive_rename).is_err());
+        assert!(!destination.exists());
     }
 
     #[test]
