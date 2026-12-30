@@ -3,6 +3,8 @@
 use super::run_discovery_frame_once as one_frame;
 use super::*;
 
+mod controls;
+
 /// Queue text for a newly created paste whose outgoing save has not finished.
 fn switch_waiting_for_save(harness: &mut TestHarness, ctx: &egui::Context, text: &str) {
     let app = &mut harness.app;
@@ -281,79 +283,6 @@ fn a_refused_new_shortcut_keeps_typing_with_the_queued_editor() {
             recv_cmd(&h.cmd_rx),
             CoreCmd::UpdatePasteVirtual { id, content } if id == "new" && content == "queued suffix"
         ));
-    }
-}
-
-#[test]
-fn a_refused_version_button_keeps_typing_with_the_queued_editor() {
-    for (label, same_batch) in [("History", false), ("Diff", true)] {
-        let (mut h, _events) = make_app_with_event_tx();
-        let ctx = egui::Context::default();
-        h.app.focus_editor_next = true;
-        one_frame(&mut h.app, &ctx, vec![]);
-        let original = h.app.active_snapshot();
-        switch_waiting_for_save(&mut h, &ctx, "queued");
-        fail_outgoing_save(&mut h.app);
-
-        let rendered = one_frame(&mut h.app, &ctx, vec![]);
-        let pos = rendered_label_center(&rendered, label);
-        one_frame(&mut h.app, &ctx, vec![egui::Event::PointerMoved(pos)]);
-        let mut click = primary_pointer_events(pos, true);
-        click.extend(primary_pointer_events(pos, false));
-        let suffix = egui::Event::Text(" suffix".into());
-        if same_batch {
-            click.push(suffix.clone());
-        }
-        one_frame(&mut h.app, &ctx, click);
-        assert!(!h.app.version_overlay_open());
-        assert_eq!(
-            h.app.status.as_ref().map(|status| status.text.as_str()),
-            Some("Save to resume queued input or press Escape to discard it."),
-            "{label} must reach its refusal"
-        );
-        if !same_batch {
-            one_frame(&mut h.app, &ctx, vec![suffix]);
-        }
-        assert_eq!(h.app.active_snapshot(), original, "{label}");
-
-        finish_switch_after_retry(&mut h, &ctx);
-        for _ in 0..3 {
-            one_frame(&mut h.app, &ctx, vec![]);
-        }
-        assert_eq!(h.app.active_snapshot(), "queued suffix", "{label}");
-        assert!(matches!(
-            recv_cmd(&h.cmd_rx),
-            CoreCmd::UpdatePasteVirtual { id, content } if id == "new" && content == "queued suffix"
-        ));
-    }
-}
-
-#[test]
-fn clicking_a_text_field_lets_it_take_typing_during_a_failed_switch() {
-    for input in [SEARCH_INPUT_ID, TITLE_INPUT_ID] {
-        let (mut h, _events) = make_app_with_event_tx();
-        let ctx = egui::Context::default();
-        h.app.focus_editor_next = true;
-        one_frame(&mut h.app, &ctx, vec![]);
-        let original = h.app.active_snapshot();
-        switch_waiting_for_save(&mut h, &ctx, "queued");
-        fail_outgoing_save(&mut h.app);
-        one_frame(&mut h.app, &ctx, vec![]);
-
-        let id = egui::Id::new(input);
-        let pos = ctx.read_response(id).unwrap().interact_rect.center();
-        click_primary(pos, None, |events| one_frame(&mut h.app, &ctx, events));
-        assert!(ctx.memory(|memory| memory.has_focus(id)));
-        one_frame(&mut h.app, &ctx, vec![command_key_event(egui::Key::A)]);
-        one_frame(&mut h.app, &ctx, vec![egui::Event::Text("repair".into())]);
-        let value = if input == SEARCH_INPUT_ID {
-            &h.app.search_query
-        } else {
-            &h.app.edit_name
-        };
-        assert_eq!(value, "repair", "{input}");
-        assert_eq!(h.app.active_snapshot(), original);
-        assert!(h.app.repair_has_queued_input());
     }
 }
 

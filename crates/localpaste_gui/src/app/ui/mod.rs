@@ -3,6 +3,49 @@
 use super::style::{modal_chrome_style, COLOR_BG_TERTIARY, COLOR_BORDER, COLOR_TEXT_PRIMARY};
 use eframe::egui;
 
+/// Only these combo boxes consume bare keys while a paste switch is paused.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InputCombo {
+    Language,
+    Scope,
+}
+
+impl InputCombo {
+    const LAST_OPENED: &'static str = "last_input_combo";
+
+    /// Keep the actual widget id, including its toolbar or drawer parent.
+    fn remember(self, ui: &egui::Ui, id: egui::Id) {
+        ui.data_mut(|data| data.insert_temp(egui::Id::new(Self::LAST_OPENED), (id, self)));
+    }
+
+    /// # Returns
+    /// The last combo to claim input, only while egui still shows its popup.
+    pub(super) fn active(ctx: &egui::Context) -> Option<Self> {
+        let (id, kind) = ctx.data(|data| data.get_temp(egui::Id::new(Self::LAST_OPENED)))?;
+        egui::ComboBox::is_open(ctx, id).then_some(kind)
+    }
+
+    /// # Arguments
+    /// - `event`: Native event awaiting dispatch.
+    /// - `waiting_for_retry`: After a retry, new typing belongs to the target paste.
+    ///
+    /// # Returns
+    /// Whether this menu handles the event in its own renderer.
+    pub(super) fn owns(self, event: &egui::Event, waiting_for_retry: bool) -> bool {
+        match event {
+            egui::Event::Text(_) | egui::Event::Ime(_) => {
+                waiting_for_retry && self == Self::Language
+            }
+            egui::Event::Key { key, modifiers, .. } if modifiers.is_none() => match key {
+                egui::Key::Enter => true,
+                egui::Key::ArrowUp | egui::Key::ArrowDown => self == Self::Scope,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 /// Check the current hit rectangle too. egui hit tests the previous frame,
 /// so a refresh can move a paste between a pointer press and release.
 fn clicked_here(response: egui::Response) -> bool {

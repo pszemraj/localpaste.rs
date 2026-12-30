@@ -24,6 +24,23 @@ impl LocalPasteApp {
         input: &mut egui::RawInput,
     ) {
         let mut events = std::mem::take(&mut self.deferred_discovery_events);
+        let mut after_control = Vec::new();
+        if self
+            .pending_editor_open
+            .as_ref()
+            .is_some_and(PendingEditorOpen::waiting_for_retry)
+        {
+            if let Some(end) =
+                pending_editor::repair_control_boundary(ctx, events.iter().chain(&input.events))
+            {
+                if end < events.len() {
+                    after_control = events.split_off(end);
+                    after_control.append(&mut input.events);
+                } else {
+                    after_control = input.events.split_off(end - events.len());
+                }
+            }
+        }
         // A deferred suffix and fresh native input came from different slices.
         self.retain_pending_editor_input(ctx, [&mut events, &mut input.events]);
         events.append(&mut input.events);
@@ -120,10 +137,11 @@ impl LocalPasteApp {
                 }
             }
         }
-        if split_at < events.len() {
+        if split_at < events.len() || !after_control.is_empty() {
             // Logical ownership follows event order even if RawInput.focused
             // already reports the native window's newer activation state.
             self.deferred_discovery_events = events.split_off(split_at);
+            self.deferred_discovery_events.append(&mut after_control);
             ctx.request_repaint();
         }
         input.events = events;

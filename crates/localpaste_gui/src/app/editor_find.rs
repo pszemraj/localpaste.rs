@@ -157,7 +157,7 @@ impl LocalPasteApp {
         let mut close_requested = ui.memory(|memory| memory.had_focus_last_frame(find_id))
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let status = self.editor_find_status_text();
-        let mut clear_focus_request = false;
+        let mut focus_requested = std::mem::take(&mut self.editor_find.focus_requested);
 
         ui.scope(|ui| {
             style::apply_compact_editor_row_spacing(ui, 26.0);
@@ -178,12 +178,8 @@ impl LocalPasteApp {
                         .desired_width((ui.available_width() * 0.38).clamp(180.0, 420.0))
                         .muted_hint("Search current paste"),
                 );
-                if self.editor_find.focus_requested {
-                    response.request_focus();
-                    clear_focus_request = true;
-                }
                 query_changed |= response.changed();
-                if response.has_focus() {
+                if focus_requested || response.has_focus() {
                     ui.input_mut(|input| {
                         close_requested |=
                             input.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
@@ -194,16 +190,11 @@ impl LocalPasteApp {
                     });
                 }
 
-                if ui.add(editor_find_button("Prev")).clicked() {
-                    previous_requested = true;
-                    response.request_focus();
-                }
-                if ui.add(editor_find_button("Next")).clicked() {
-                    next_requested = true;
-                    response.request_focus();
-                }
-                if ui.checkbox(&mut case_sensitive, "Case").changed() {
-                    case_changed = true;
+                previous_requested |= ui.add(editor_find_button("Prev")).clicked();
+                next_requested |= ui.add(editor_find_button("Next")).clicked();
+                case_changed = ui.checkbox(&mut case_sensitive, "Case").changed();
+                focus_requested |= previous_requested || next_requested || case_changed;
+                if focus_requested {
                     response.request_focus();
                 }
                 if ui.add(editor_find_button("Close")).clicked() {
@@ -212,8 +203,14 @@ impl LocalPasteApp {
             });
         });
 
-        if clear_focus_request {
-            self.editor_find.focus_requested = false;
+        // Find actions return focus to the query or, on close, to the
+        // outgoing editor. Neither should type into a paste awaiting retry.
+        if focus_requested || close_requested {
+            if let Some(opening) = &mut self.pending_editor_open {
+                if opening.waiting_for_retry() {
+                    opening.phase = EditorOpenPhase::Repairing;
+                }
+            }
         }
         if query_changed {
             self.set_editor_find_query(query);

@@ -152,25 +152,97 @@ impl PendingInput {
     }
 }
 
+/// These fields consume Escape to revert an edit or close Find.
+const CANCELABLE_FIELDS: [&str; 4] = [
+    TITLE_INPUT_ID,
+    PROPERTIES_NAME_INPUT_ID,
+    PROPERTIES_TAGS_INPUT_ID,
+    EDITOR_FIND_INPUT_ID,
+];
+
+/// Check before egui clears focus on Escape.
+fn field_owns_escape(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| {
+        CANCELABLE_FIELDS
+            .iter()
+            .any(|id| memory.has_focus(egui::Id::new(id)))
+    })
+}
+
+/// Finish earlier typing before a click or dismissal transfers focus. Render
+/// the control before classifying later input, even if its action is refused.
+///
+/// # Arguments
+/// - `ctx`: Focus and popup state from the previous frame.
+/// - `events`: Deferred and fresh native events in arrival order.
+///
+/// # Returns
+/// The number of events to process now, or `None` to keep the batch together.
+pub(super) fn repair_control_boundary<'a>(
+    ctx: &egui::Context,
+    events: impl Iterator<Item = &'a egui::Event>,
+) -> Option<usize> {
+    let popup_open = egui::Popup::is_any_open(ctx);
+    let mut has_input = false;
+    let mut pressed_control = false;
+    for (index, event) in events.enumerate() {
+        match event {
+            egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed,
+                ..
+            } => {
+                if has_input {
+                    return Some(index);
+                }
+                if !pressed {
+                    return Some(index + 1);
+                }
+                pressed_control = true;
+            }
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.is_none()
+                && match key {
+                    egui::Key::Escape => popup_open || field_owns_escape(ctx),
+                    egui::Key::Enter => popup_open,
+                    _ => false,
+                } =>
+            {
+                return Some(if has_input { index } else { index + 1 })
+            }
+            egui::Event::Text(_)
+            | egui::Event::Ime(_)
+            | egui::Event::Key { pressed: true, .. }
+            | egui::Event::Copy
+            | egui::Event::Cut
+            | egui::Event::Paste(_) => has_input = true,
+            _ => {}
+        }
+        if pressed_control && has_input {
+            // A field can claim focus on press, before the release arrives.
+            return Some(index);
+        }
+    }
+    None
+}
+
 /// A click can claim typing for the outgoing UI through the body or a text field.
 fn targets_draft_input(ctx: &egui::Context, pos: egui::Pos2) -> bool {
-    [
-        VIRTUAL_EDITOR_ID,
-        SEARCH_INPUT_ID,
-        TITLE_INPUT_ID,
-        PROPERTIES_NAME_INPUT_ID,
-        PROPERTIES_TAGS_INPUT_ID,
-        EDITOR_FIND_INPUT_ID,
-    ]
-    .into_iter()
-    .any(|input| {
-        ctx.read_response(egui::Id::new(input))
-            .is_some_and(|response| {
-                response.enabled()
-                    && response.interact_rect.contains(pos)
-                    && ctx.layer_id_at(pos) == Some(response.layer_id)
-            })
-    })
+    [VIRTUAL_EDITOR_ID, SEARCH_INPUT_ID]
+        .into_iter()
+        .chain(CANCELABLE_FIELDS)
+        .any(|input| {
+            ctx.read_response(egui::Id::new(input))
+                .is_some_and(|response| {
+                    response.enabled()
+                        && response.interact_rect.contains(pos)
+                        && ctx.layer_id_at(pos) == Some(response.layer_id)
+                })
+        })
 }
 
 impl LocalPasteApp {
@@ -243,11 +315,33 @@ impl LocalPasteApp {
         let Some(opening) = self.pending_editor_open.as_mut() else {
             return;
         };
+        let popup_open = egui::Popup::is_any_open(ctx);
+        let combo = ui::InputCombo::active(ctx);
+        // Save can already be in flight when a still-visible field or menu
+        // receives Escape. Dismissing it must never cancel the queued edits.
+        let cancel_queue = events.iter().any(discovery_escape)
+            && !popup_open
+            && !self.editor_find.focus_requested
+            && !field_owns_escape(ctx);
         if failed {
             if self.focus_editor_next || opening.phase == EditorOpenPhase::Repairing {
                 opening.phase = EditorOpenPhase::Repairing;
-                if events.iter().any(discovery_escape) {
+                if cancel_queue {
                     self.clear_pending_selection_request();
+                } else if self.editor_find.open
+                    && ctx.memory(|m| m.has_focus(egui::Id::new(EDITOR_FIND_INPUT_ID)))
+                {
+                    // A repair Save belongs to the outgoing draft. Find has
+                    // no draft to save, so a retry from its query still covers
+                    // the target, without ever replaying the query itself.
+                    if let Some(retry) = events.iter().find(|event| {
+                        shortcuts::runtime_shortcut_action(event)
+                            == Some(RuntimeShortcutAction::Save)
+                    }) {
+                        opening
+                            .input_batches
+                            .push_back(EditorInputBatch::Native(vec![retry.clone()]));
+                    }
                 }
                 return;
             }
@@ -267,7 +361,17 @@ impl LocalPasteApp {
         let mut incoming = std::mem::take(events).into_iter();
         let mut retained = Vec::new();
         while let Some(event) = incoming.next() {
+            // A combo owns type-ahead, navigation and dismissal only while
+            // open. Keep handling explicit shortcuts such as the retry Save.
+            if combo.is_some_and(|combo| combo.owns(&event, failed)) {
+                events.push(event);
+                continue;
+            }
             let input = PendingInput::from_event(ctx, &event);
+            if input == PendingInput::Cancel && !cancel_queue {
+                events.push(event);
+                continue;
+            }
             if failed {
                 // An asynchronous error can arrive in the middle of a word. Keep
                 // insertions together until an explicit gesture targets the draft.
@@ -305,7 +409,7 @@ impl LocalPasteApp {
                         opening.phase = EditorOpenPhase::Repairing;
                         events.push(event);
                         events.extend(incoming);
-                        if events.iter().any(discovery_escape) {
+                        if cancel_queue {
                             self.clear_pending_selection_request();
                             return;
                         }

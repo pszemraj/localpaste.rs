@@ -320,6 +320,7 @@ fn render_language_choice_combo(
     if cancel {
         Some(LanguagePopupEvent::Cancelled)
     } else if !was_open && egui::ComboBox::is_open(ui.ctx(), combo_id) {
+        super::InputCombo::Language.remember(ui, combo_id);
         Some(LanguagePopupEvent::Opened)
     } else {
         None
