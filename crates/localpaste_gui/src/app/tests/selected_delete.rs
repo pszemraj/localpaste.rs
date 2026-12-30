@@ -1,37 +1,6 @@
 //! Selected-paste delete flow tests.
 
 use super::*;
-
-#[test]
-fn repeated_clicks_on_selected_delete_only_request_confirmation() {
-    let (mut harness, _) = make_app_with_event_tx();
-    let app = &mut harness.app;
-    let ctx = egui::Context::default();
-    let output = run_frames(3, || run_discovery_frame_once(app, &ctx, vec![]));
-    let delete = label_rects(&output, "Delete", |_| true)
-        .first()
-        .unwrap()
-        .center();
-    for _ in 0..2 {
-        click_primary(delete, None, |events| {
-            run_discovery_frame_once(app, &ctx, events)
-        });
-        assert_eq!(
-            app.confirmation,
-            Some((app.active_buffer_epoch, DraftAction::Delete))
-        );
-        assert!(harness
-            .cmd_rx
-            .try_iter()
-            .all(|cmd| !matches!(cmd, CoreCmd::DeletePaste { .. })));
-    }
-    let output = run_discovery_frame_once(app, &ctx, vec![]);
-    let confirm = rendered_label_center(&output, "Delete paste");
-    click_primary(confirm, None, |events| {
-        run_discovery_frame_once(app, &ctx, events)
-    });
-    assert!(matches!(recv_cmd(&harness.cmd_rx), CoreCmd::DeletePaste { id } if id == "alpha"));
-}
 use crate::backend::CoreErrorSource;
 
 #[test]

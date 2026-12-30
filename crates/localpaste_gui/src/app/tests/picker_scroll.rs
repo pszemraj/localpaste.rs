@@ -2,6 +2,38 @@
 
 use super::*;
 
+#[test]
+fn repeated_clicks_on_selected_delete_only_request_confirmation() {
+    for button in 0..2 {
+        let (mut harness, _) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        let output = run_frames(3, || run_discovery_frame_once(app, &ctx, vec![]));
+        let delete_buttons = label_rects(&output, "Delete", |_| true);
+        assert_eq!(delete_buttons.len(), 2);
+        let delete = delete_buttons[button].center();
+        for _ in 0..2 {
+            click_primary(delete, None, |events| {
+                run_discovery_frame_once(app, &ctx, events)
+            });
+            assert_eq!(
+                app.confirmation,
+                Some((app.active_buffer_epoch, DraftAction::Delete))
+            );
+            assert!(harness
+                .cmd_rx
+                .try_iter()
+                .all(|cmd| !matches!(cmd, CoreCmd::DeletePaste { .. })));
+        }
+        let output = run_discovery_frame_once(app, &ctx, vec![]);
+        let confirm = rendered_label_center(&output, "Delete paste");
+        click_primary(confirm, None, |events| {
+            run_discovery_frame_once(app, &ctx, events)
+        });
+        assert!(matches!(recv_cmd(&harness.cmd_rx), CoreCmd::DeletePaste { id } if id == "alpha"));
+    }
+}
+
 /// Whether an exact text label is painted fully inside its clip rect.
 ///
 /// # Arguments
@@ -275,6 +307,23 @@ fn picker_delete_click_stays_with_the_pressed_row_during_refresh() {
             .all(|cmd| !matches!(cmd, CoreCmd::DeletePaste { .. })));
         let output = run_discovery_frame_once(app, &ctx, vec![]);
         if refresh.is_none() {
+            rendered_label_center(&output, "Delete paste");
+            run_discovery_frame_once(
+                app,
+                &ctx,
+                vec![key_event(egui::Key::Escape, egui::Modifiers::NONE)],
+            );
+            assert!(app.paste_picker_open, "Escape only closes the delete menu");
+            assert!(!egui::Popup::is_any_open(&ctx));
+            assert!(harness
+                .cmd_rx
+                .try_iter()
+                .all(|cmd| !matches!(cmd, CoreCmd::DeletePaste { .. })));
+            run_discovery_frame_once(app, &ctx, vec![]);
+            click_primary(pos, None, |events| {
+                run_discovery_frame_once(app, &ctx, events)
+            });
+            let output = run_discovery_frame_once(app, &ctx, vec![]);
             let confirm = rendered_label_center(&output, "Delete paste");
             click_primary(confirm, None, |events| {
                 run_discovery_frame_once(app, &ctx, events)
