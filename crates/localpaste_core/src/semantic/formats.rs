@@ -7,12 +7,21 @@ use super::{commands, sample_prefix};
 /// # Returns
 /// A language label for recognized formats, or `None` for an inconclusive sample.
 pub(crate) fn structured_format(content: &str) -> Option<&'static str> {
+    if crate::detection::looks_like_json_lines(content) {
+        return Some("jsonl");
+    }
     let sample = super::sample_prefix(content);
     if dotenv_keys(sample, false).is_some() {
         return Some("dotenv");
     }
     if unified_diff(sample) {
         return Some("diff");
+    }
+    if aws_profile_keys(sample).is_some() {
+        return Some("ini");
+    }
+    if restructured_text(sample) {
+        return Some("rst");
     }
     if bibtex(sample) {
         return Some("bibtex");
@@ -35,12 +44,16 @@ pub(crate) fn structured_format(content: &str) -> Option<&'static str> {
     None
 }
 
-/// Identify a model prompt template even when its control tokens resemble code.
+/// Identify a model prompt template whose control tokens delimit the body.
 ///
 /// # Returns
-/// True when matching prompt delimiters occur in order.
-pub(crate) fn contains_chat_template_delimiter(content: &str) -> bool {
-    let sample = super::sample_prefix(content);
+/// True when the trimmed body starts with a prompt opener and contains its closer.
+pub(crate) fn looks_like_chat_template(content: &str) -> bool {
+    let sample = sample_prefix(content);
+    let sample = sample
+        .strip_prefix("<s>")
+        .or_else(|| sample.strip_prefix("<|begin_of_text|>"))
+        .map_or(sample, str::trim_start);
     [
         ("<|im_start|>", "<|im_end|>"),
         ("<|start_header_id|>", "<|eot_id|>"),
@@ -49,8 +62,8 @@ pub(crate) fn contains_chat_template_delimiter(content: &str) -> bool {
     .into_iter()
     .any(|(open, close)| {
         sample
-            .split_once(open)
-            .is_some_and(|(_, rest)| rest.contains(close))
+            .strip_prefix(open)
+            .is_some_and(|rest| rest.contains(close))
     })
 }
 
@@ -70,42 +83,125 @@ pub(super) fn dotenv_keys(sample: &str, labeled: bool) -> Option<Vec<&str>> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
+        let Some((key, value)) = assignment(line) else {
             return labeled.then(Vec::new);
         };
-        if !key.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
-            || !key
-                .bytes()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
-            || !dotenv_value(value)
-        {
+        if !labeled && !line[key.len()..].starts_with('=') && !sensitive_key(key) {
+            return None;
+        }
+        if !dotenv_value(value, labeled) {
             return labeled.then(Vec::new);
         }
         // Ordinary assignment expressions can have the same shape. An
         // uppercase environment name or a credential name is stronger evidence.
-        environment_name |= !key.bytes().any(|ch| ch.is_ascii_lowercase())
-            || key.split('_').any(|word| {
-                ["key", "password", "secret", "token"]
-                    .iter()
-                    .any(|candidate| word.eq_ignore_ascii_case(candidate))
-            });
+        environment_name |= !key.bytes().any(|ch| ch.is_ascii_lowercase()) || sensitive_key(key);
         keys.push(key);
     }
     environment_name.then_some(keys)
 }
 
-/// Allow a single value and an optional comment. A hash inside quotes is
-/// data, while extra words after the value can be a shell invocation.
-fn dotenv_value(value: &str) -> bool {
+/// Split an identifier assignment without interpreting the right-hand side.
+fn assignment(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once('=')?;
+    let key = key.trim_end();
+    (key.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+        && key
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_'))
+    .then_some((key, value))
+}
+
+/// Names whose assignment values are likely to be credentials.
+fn sensitive_key(key: &str) -> bool {
+    key.split('_').any(|word| {
+        ["key", "password", "secret", "token"]
+            .iter()
+            .any(|candidate| word.eq_ignore_ascii_case(candidate))
+    }) || key.eq_ignore_ascii_case("credential")
+        || key.eq_ignore_ascii_case("credentials")
+}
+
+/// Names in an AWS shared credentials file, excluding profile headings and values.
+///
+/// # Returns
+/// Keys from an INI-shaped body containing a profile and an AWS credential field.
+pub(super) fn aws_profile_keys(sample: &str) -> Option<Vec<&str>> {
+    let mut profile = false;
+    let mut credentials = false;
+    let mut keys = Vec::new();
+    for line in sample.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        if line
+            .strip_prefix('[')
+            .and_then(|tail| tail.strip_suffix(']'))
+            .is_some_and(|name| !name.trim().is_empty())
+        {
+            profile = true;
+            continue;
+        }
+        if !profile {
+            return None;
+        }
+        let (key, _) = assignment(line)?;
+        credentials |= [
+            "aws_access_key_id",
+            "aws_secret_access_key",
+            "aws_session_token",
+        ]
+        .iter()
+        .any(|name| key.eq_ignore_ascii_case(name));
+        keys.push(key);
+    }
+    credentials.then_some(keys)
+}
+
+/// Guard credential-bearing text even when it fails whole-file format recognition.
+///
+/// # Returns
+/// Credential key names when the sample contains a sensitive assignment.
+pub(super) fn credential_assignment_keys(sample: &str) -> Option<Vec<&str>> {
+    let keys: Vec<_> = sample
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let line = line
+                .strip_prefix("export ")
+                .or_else(|| line.strip_prefix("set "))
+                .unwrap_or(line)
+                .trim_start()
+                .trim_start_matches('"');
+            assignment(line)
+                .map(|(key, _)| key)
+                .filter(|key| sensitive_key(key))
+        })
+        .collect();
+    (!keys.is_empty()).then_some(keys)
+}
+
+/// Allow unquoted spaces and a trailing comment. A command following a value
+/// makes an unlabeled line a shell invocation rather than an assignment file.
+fn dotenv_value(value: &str, labeled: bool) -> bool {
     let trimmed = value.trim_start();
     if trimmed.len() != value.len() && trimmed.starts_with('#') {
         return true;
     }
     let mut chars = trimmed.chars();
     let Some(quote @ ('"' | '\'')) = chars.next() else {
-        return trimmed
-            .split_once(char::is_whitespace)
-            .is_none_or(|(_, rest)| rest.trim_start().starts_with('#'));
+        if labeled {
+            return true;
+        }
+        let value = trimmed
+            .match_indices('#')
+            .find(|(index, _)| trimmed[..*index].ends_with(char::is_whitespace))
+            .map_or(trimmed, |(index, _)| &trimmed[..index]);
+        return !value.contains([';', '{', '}', '(', ')', '&', '|', '<', '>'])
+            && value
+                .split_once(char::is_whitespace)
+                .is_none_or(|(_, rest)| {
+                    commands::extract_command_handle(rest.trim_start()).is_none()
+                });
     };
     while let Some(ch) = chars.next() {
         if ch == '\\' && quote == '"' {
@@ -116,6 +212,25 @@ fn dotenv_value(value: &str) -> bool {
         }
     }
     false
+}
+
+/// Recognize directives and hyperlink targets distinctive to reStructuredText.
+fn restructured_text(sample: &str) -> bool {
+    sample.lines().any(|line| {
+        let Some(markup) = line.trim_start().strip_prefix(".. ") else {
+            return false;
+        };
+        if let Some((name, _)) = markup.split_once("::") {
+            return !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphabetic() || byte == b'-');
+        }
+        markup
+            .strip_prefix('_')
+            .and_then(|target| target.split_once(':'))
+            .is_some_and(|(name, _)| !name.trim().is_empty())
+    })
 }
 
 /// Recognize paired file headers followed by a unified hunk.
@@ -196,7 +311,15 @@ fn r_source(sample: &str) -> bool {
 /// # Returns
 /// True when grammatical lines and sentence endings support a prose classification.
 pub(crate) fn has_prose_body(content: &str) -> bool {
-    let sample = sample_prefix(content);
+    let mut sample = sample_prefix(content);
+    // A note can open with a compact list of parameter settings. Inspect the
+    // prose after those settings without ignoring arbitrary program assignments.
+    while let Some((line, rest)) = sample.split_once('\n') {
+        if !numeric_settings_line(line) {
+            break;
+        }
+        sample = rest.trim_start();
+    }
     if !looks_like_prose(sample) {
         return false;
     }
@@ -208,7 +331,7 @@ pub(crate) fn has_prose_body(content: &str) -> bool {
         .map(str::trim)
         .filter(|line| !line.is_empty())
     {
-        if line.contains(['{', '}', '=']) || line.starts_with(['$', '<', '>', '@']) {
+        if line.contains(['{', '}']) || line.starts_with(['$', '<', '>', '@']) {
             return false;
         }
         lines += 1;
@@ -218,6 +341,14 @@ pub(crate) fn has_prose_body(content: &str) -> bool {
         sentence |= line.ends_with(['.', '?', '!']);
     }
     sentence && grammatical > 0 && grammatical * 2 >= lines
+}
+
+/// Spot comma-separated settings such as a learning rate and batch size.
+fn numeric_settings_line(line: &str) -> bool {
+    line.contains(',')
+        && line.split(',').all(|field| {
+            assignment(field.trim()).is_some_and(|(_, value)| value.trim().parse::<f64>().is_ok())
+        })
 }
 
 /// Returns whether untyped text resembles prose rather than a compact data blob.

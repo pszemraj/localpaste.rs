@@ -11,7 +11,7 @@ pub(crate) mod commands;
 mod definitions;
 use definitions::{extract_definition_handle, extract_definition_handle_from_line};
 mod formats;
-pub(crate) use formats::{contains_chat_template_delimiter, has_prose_body, structured_format};
+pub(crate) use formats::{has_prose_body, looks_like_chat_template, structured_format};
 use formats::{looks_like_delimited_records, looks_like_prose};
 /// Runtime-output recognition shared by detection and semantic kinds.
 pub(crate) mod logs;
@@ -95,7 +95,12 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
     // Environment assignments frequently hold credentials. Keep names
     // discoverable without copying their values into tooltips or metadata.
     let dotenv = language.is_some_and(|label| label.trim().eq_ignore_ascii_case("dotenv"));
-    if let Some(keys) = formats::dotenv_keys(sample, dotenv) {
+    let fenced_dotenv = crate::detection::standalone_fenced_block(content)
+        .filter(|(label, _)| label.eq_ignore_ascii_case("dotenv"));
+    let dotenv_sample = fenced_dotenv.map_or(sample, |(_, body)| sample_prefix(body));
+    if let Some(keys) = formats::dotenv_keys(dotenv_sample, dotenv || fenced_dotenv.is_some())
+        .or_else(|| formats::aws_profile_keys(sample))
+    {
         let key_text = keys.join(" ");
         let terms = extract_terms(&key_text, None);
         return DerivedMeta {
@@ -107,7 +112,9 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
     let kind = if language.is_none_or(|label| label.trim().is_empty())
         && crate::detection::too_short_to_classify(content)
     {
-        if looks_like_single_url(sample) {
+        if crate::detection::looks_like_json_lines(content) {
+            PasteKind::Config
+        } else if looks_like_single_url(sample) {
             PasteKind::Link
         } else if logs::looks_like_runtime_log(sample) {
             PasteKind::Log
@@ -130,6 +137,20 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
         };
     }
 
+    if let Some(keys) = formats::credential_assignment_keys(sample) {
+        let terms = extract_terms(&keys.join(" "), None);
+        return DerivedMeta {
+            kind,
+            handle: commands::extract_command_handle(sample)
+                .filter(|handle| {
+                    handle.split_once(' ').is_some_and(|(command, key)| {
+                        matches!(command, "set" | "export") && keys.contains(&key)
+                    })
+                })
+                .or_else(|| synthesize_handle_from_terms(&terms)),
+            terms,
+        };
+    }
     let terms = extract_terms(sample, language);
     let handle = extract_definition_handle(sample, language)
         .or_else(|| commands::extract_command_handle(sample))
@@ -273,6 +294,11 @@ fn classify_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKi
         return PasteKind::Link;
     }
 
+    // Valid JSON Lines are configuration or data, even when the fields are metrics.
+    if crate::detection::looks_like_json_lines(content) {
+        return PasteKind::Config;
+    }
+
     // Statistical detection can lock an incidental code, config, or Markdown
     // label onto a real log. Structural runtime output still determines the
     // retrieval kind; attribute assignments and bare TOML table headers remain
@@ -287,7 +313,7 @@ fn classify_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKi
     if log_header.is_some_and(|header| header.strong_single_line) {
         return PasteKind::Log;
     }
-    if contains_chat_template_delimiter(sample) || has_prose_body(sample) {
+    if looks_like_chat_template(sample) || has_prose_body(sample) {
         return PasteKind::Document;
     }
 

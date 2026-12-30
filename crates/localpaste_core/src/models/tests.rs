@@ -300,12 +300,32 @@ mod model_tests {
                 PasteKind::Document,
             ),
             (
+                "lr=3e-4, bs=32\nThis was the setting for the initial comparison and should be included in the notes.\nWe need a new run before presenting these results.",
+                None,
+                PasteKind::Document,
+            ),
+            (
                 "<|im_start|>system\nRespond with a summary of the discussion.<|im_end|>\n<|im_start|>user\nWhat should we do next?<|im_end|>",
                 None,
                 PasteKind::Document,
             ),
             (
                 "step 100 | loss 2.345 | lr 3.0e-4\nstep 101 | loss 2.225 | lr 3.0e-4",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "{\"step\": 100, \"loss\": 2.345, \"lr\": 0.0003}\n{\"step\": 200, \"loss\": 1.901, \"lr\": 0.0002}\n",
+                Some("jsonl"),
+                PasteKind::Config,
+            ),
+            (
+                "step=100, train_loss=2.345, lr=3.0e-4\nstep=101, train_loss=2.225, lr=3.0e-4",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Epoch: [1][250/500]\tTime 0.321 (0.324)\tData 0.006 (0.005)\tLoss 1.2345 (1.5678)\tAcc@1 67.188 (61.924)\nEpoch: [1][251/500]\tTime 0.324 (0.324)\tData 0.005 (0.005)\tLoss 1.2000 (1.5670)\tAcc@1 69.188 (62.024)",
                 Some("log"),
                 PasteKind::Log,
             ),
@@ -317,6 +337,31 @@ mod model_tests {
             (
                 "python3 -m venv .venv\npython3 train.py --config optim.yaml\nnvidia-smi",
                 Some("shell"),
+                PasteKind::Code,
+            ),
+            (
+                "pip install --index-url https://download.example.invalid/wheels example_project",
+                Some("shell"),
+                PasteKind::Code,
+            ),
+            (
+                "ssh -o UserKnownHostsFile=/tmp/example_known_hosts dev@remote.example.invalid",
+                Some("shell"),
+                PasteKind::Code,
+            ),
+            (
+                "Setup Instructions\n==================\n\n.. note::\n\n   This setting is read when the server starts.",
+                Some("rst"),
+                PasteKind::Document,
+            ),
+            (
+                "from collections.abc import Iterable\nOPEN = \"<|im_start|>\"\nCLOSE = \"<|im_end|>\"\n\ndef encode_messages(items: Iterable[str]) -> str:\n    return ''.join(OPEN + item + CLOSE for item in items)",
+                Some("python"),
+                PasteKind::Code,
+            ),
+            (
+                "const open = \"[INST]\";\nconst close = \"[/INST]\";\nfunction format(prompt) {\n  return open + prompt + close;\n}\nconsole.log(format(\"dummy\"));",
+                Some("javascript"),
                 PasteKind::Code,
             ),
             (

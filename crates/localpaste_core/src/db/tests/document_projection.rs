@@ -74,6 +74,38 @@ fn semantic_kinds_rebuild_from_prior_versions_and_survive_restart() {
     }
 }
 
+#[test]
+fn credential_values_leave_derived_metadata_when_version_36_is_rebuilt() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = temp.path().join("db");
+    let db = open_test_database(path.to_str().unwrap());
+    let paste = Paste::new_with_language(
+        "API_KEY=synthetic credential phrase\nREGION=example".into(),
+        "environment".into(),
+        Some("makefile".into()),
+        true,
+    );
+    db.pastes.create(&paste).unwrap();
+    let mut stale = PasteMeta::from(&paste);
+    stale.derived.handle = Some("synthetic credential".into());
+    stale.derived.terms = vec!["synthetic".into(), "credential".into()];
+    install_stale_meta_projection(&db, [stale], 36);
+    drop(db);
+
+    for _ in 0..2 {
+        let db = open_test_database(path.to_str().unwrap());
+        let rows = db.pastes.list_meta(10, None).unwrap();
+        assert_eq!(rows[0].derived.kind, PasteKind::Config);
+        assert_eq!(rows[0].derived.handle.as_deref(), Some("api_key region"));
+        assert_eq!(rows[0].derived.terms, ["api_key", "region"]);
+        let stored = db.pastes.get(&paste.id).unwrap().unwrap();
+        assert_eq!(stored.content, paste.content);
+        assert_eq!(stored.language, paste.language);
+        assert!(stored.language_is_manual);
+        assert_eq!(startup_backup_files(&path).len(), 1);
+    }
+}
+
 fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
     let temp = tempfile::TempDir::new().unwrap();
     let path = temp.path().join("db");

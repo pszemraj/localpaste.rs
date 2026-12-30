@@ -21,10 +21,15 @@ pub(crate) fn detect(content: &str, overrides_checked: bool) -> Option<String> {
         return None;
     }
     if !overrides_checked {
+        if let Some(language) = crate::semantic::structured_format(trimmed) {
+            return Some(language.to_string());
+        }
         if crate::semantic::logs::looks_like_runtime_log(trimmed) {
             return Some("log".to_string());
         }
-        if crate::semantic::commands::looks_like_shell_command_sequence(trimmed) {
+        if crate::semantic::commands::looks_like_shell_command_sequence(trimmed)
+            || crate::semantic::commands::looks_like_standalone_shell_command(trimmed)
+        {
             return Some("shell".to_string());
         }
     }
@@ -470,8 +475,11 @@ fn keyword_occurs(sample: &str, keyword: &str) -> bool {
 ///
 /// # Returns
 /// Whether the sample consists of multiple independently valid JSON records.
-pub(super) fn looks_like_json_lines(content: &str) -> bool {
+pub(crate) fn looks_like_json_lines(content: &str) -> bool {
     let trimmed = content.trim();
+    if !trimmed.starts_with(['{', '[']) {
+        return false;
+    }
     let prefix = utf8_prefix_by_bytes(trimmed, TEXT_SAMPLE_MAX_BYTES);
     // Validate every record that begins inside the bounded prefix. When the
     // boundary cuts that final record, finish it only if the record itself also

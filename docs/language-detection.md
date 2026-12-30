@@ -31,7 +31,7 @@ To unpin a language, select **Auto**. If you save only that change, the label cl
 
 For API creates, a supplied `language` takes precedence and locks by default. Without a language, omitting `language_is_manual` runs detection immediately, and setting it to `false` defers detection to a content update. An update can return a locked paste to Auto with `language_is_manual: false` and no `language`. When that request also supplies content, detection runs on the new body.
 
-1. Structural rules recognize standalone Markdown fences, source shebangs, Python source, leading Rust items, colon-headed notes, Makefiles, shell command sequences, familiar formats and [runtime output](#filter-and-search-semantics). Grammatical prose and chat-template delimiters keep ordinary notes and prompt text from inheriting an incidental programming-language label.
+1. Structural rules recognize standalone Markdown fences, source shebangs, Python source, leading Rust items, colon-headed notes, Makefiles, shell commands, familiar formats and [runtime output](#filter-and-search-semantics). A standalone command such as `pip install numpy` can qualify when its options or operands identify it as an invocation. Grammatical prose and complete prompt templates in the body avoid incidental programming-language labels. Quoted chat tokens inside source code leave source detection in place.
 2. With the `magika` feature, the model classifies the body with CRLF normalized to LF for inference. Non-text results and generic labels (`txt`, `randomtxt`, `unknown`, `empty`, `undefined`) are discarded. Other labels are [normalized](#normalization-contract) and [refined](#label-refinement).
 3. Heuristics run when Magika is disabled or yields no usable result. Empty labels and `text` leave the language unresolved.
 
@@ -113,7 +113,7 @@ Shell control lines count as commands in balanced blocks when their headers have
     - Process termination includes fatal signals (`Segmentation fault (core dumped)`, `Segmentation fault: 11`, `zsh: segmentation fault  ./a.out`, `Killed`) and exit reports (`exit code 1`, `exit status 2`, `Process finished with exit code 1`).
   - Lines outside the crash must also be output. Python definitions and imports or Rust items keep a program with a quoted failure in Code. Frame source and commands typed after `>>> ` belong to the output. A `#` comment, a question, first- or second-person commentary or an English sentence ending in `.`, `!` or `:` can make a bug report a Document. A status like `Starting server on port 8080` passes, but `Saved the checkpoint to disk.` reads as a note. Prompts, progress ellipses and labeled output such as `UserWarning: ...` or `wandb: ...` are exempt.
 
-  Training output also qualifies when every record has a numeric training counter and metric. This includes pipe-delimited lines such as `step 100 | loss 2.345 | lr 3e-4` and Hugging Face Trainer dictionaries containing numbers. Runtime structure overrides an incidental Code, Config, or Markdown label, including a locked one.
+  Training output also qualifies when every record has a numeric training counter and metric. This includes pipe- or comma-delimited fields, Hugging Face Trainer dictionaries with Python syntax, and epoch meters such as `Epoch: [1][250/500] Loss 1.2345 (1.5678)`. Valid JSON Lines keep the `jsonl` format and Config kind even when they contain training metrics. Other recognized runtime structures can override incidental Code, Config, or Markdown labels, including locked labels.
 - **Link.** A sample with one nonblank line starting with `https://`, `http://` or `www.` qualifies unless the stored label is reStructuredText or LaTeX. `https://example.com/docs` is a Link with the handle `example.com`.
 - **Short.** Unlabeled text below the [detection minimum](#detection-flow), including an empty paste, `hello new paste`, a two-line `def main():` with an indented `pass`, or `debug: True` over `trace: False`. Once an edit reaches the minimum, the classifier applies the rules above.
 
@@ -141,7 +141,7 @@ Command operands and config values keep up to 24 characters. The parser strips s
 
 A command operand ends at whitespace. Config values can contain spaces, which collapse to one. For example, `name: My Project # prod` gives `name My Project`. The limit keeps whole words unless the first word alone is too long. Both limits count characters.
 
-Dotenv handles and terms use variable names only. For example, `SENSOR="Calibrated Value #1" # lab` contributes only `sensor`. When a paste labeled `dotenv` has an incomplete assignment or unsupported syntax, its handle and terms stay empty. Body search still covers the full text.
+Derived metadata for dotenv assignments and AWS credentials profiles uses key names only. Quoted and unquoted values may contain spaces. For example, `SENSOR=Calibrated Value` contributes only `sensor`. An explicit `dotenv` label or standalone `dotenv` fence suppresses value metadata even when an assignment is incomplete. A recognized credential assignment in an otherwise unrecognized format contributes only its key. Body search still covers the full text.
 
 ### Search terms
 
@@ -160,13 +160,13 @@ Metadata search matches titles, tags, stored language, handles, terms, and the k
 
 The language filter always compares [normalized labels](#normalization-contract), so `cs` also lists pastes stored as `csharp`. Case-insensitive free-text search checks language aliases too. Case-sensitive free-text search compares substrings of the stored label.
 
-Title and Body scopes match substrings in the relevant field. Body also matches consecutive complete query words across whitespace such as line wraps. In case-insensitive mode, literal matching folds ASCII letters for ASCII queries and uses Unicode lowercasing for other queries. Body can then match an accented Latin letter by its base letter, as in `café` and `cafe`. All fields ranks a literal title hit first, then a literal body hit, then a body match across whitespace or accent variants, then metadata matches. Within each group it uses metadata scoring, omitting derived handles, terms and kind labels when the body matches or case-sensitive mode is enabled. The paste picker builds body excerpts from the same read snapshot used for ranking. Editor Find uses literal matching.
+Title and Body scopes match substrings in the relevant field. Body also matches consecutive complete query words across whitespace such as line wraps. In case-insensitive mode, literal matching folds ASCII letters for ASCII queries and uses Unicode lowercasing for other queries. Body can then match an accented Latin letter by its base letter, as in `café` and `cafe`. All fields ranks a literal title hit first, then a full tag match, a literal body hit, a body match across whitespace or accent variants, and other metadata matches. A partial hit on a generated title, such as `torch` in `silver-torch`, ranks with the other metadata matches. Within each group it uses metadata scoring, omitting derived handles, terms and kind labels when the body matches or case-sensitive mode is enabled. The paste picker builds body excerpts from the same read snapshot used for ranking. Editor Find uses literal matching.
 
 Search applies filters before ranking. The search keeps the best rows up to the limit and returns them by descending score and then most recent update. See the [CLI search examples](cli-gui-workflows.md#search-and-retrieve-pastes) and [read paths](architecture.md#read-and-write-paths).
 
 ## Text export extensions
 
-[`preferred_extension`](../crates/localpaste_core/src/detection/extensions.rs) supplies the extension independently of grammar support. Zig, CSV, TSV, JSON Lines, Markdown, reStructuredText, and LaTeX export as `.zig`, `.csv`, `.tsv`, `.jsonl`, `.md`, `.rst`, and `.tex`. Unknown formats use `.txt`. Export writes the current editor content unchanged.
+[`preferred_extension`](../crates/localpaste_core/src/detection/extensions.rs) supplies the extension independently of grammar support. Zig, CSV, TSV, JSON Lines, Markdown, reStructuredText, and LaTeX export as `.zig`, `.csv`, `.tsv`, `.jsonl`, `.md`, `.rst`, and `.tex`. In plain or unknown formats, export preserves an existing title suffix and adds `.txt` only when the title has none. Export writes the current editor content unchanged.
 
 ## GUI highlight resolution
 
@@ -200,7 +200,8 @@ Magika may report a structured format for a note, header, or prose. LocalPaste [
 - YAML: requires a document marker, nested indentation, flow collections, block scalars, anchors, structured sequence items, or multiple config-shaped flat mappings. Single-line and prose-like mappings also match notes, logs, and email or HTTP headers.
 - An SCSS result becomes CSS when the body contains braces, a colon and either a semicolon or newline, and lacks SCSS-specific syntax such as nested selectors.
 - gitattributes: requires a path pattern with attribute tokens or recognized attribute assignments, so short clipboard prose does not qualify.
-- Batch: rejected for prose such as a sentence beginning with `set`, `export`, or `source` whose arguments lack setup-command structure (an assignment, option, or path operand as checked by `setup_command_is_valid`), or one with `in`, `at`, or `by` before a later path. A stored Batch label on such prose derives the Document kind.
+- reStructuredText: recognizes distinctive constructs such as `.. note::` directives and `.. _target:` hyperlink targets. A setext-style heading also occurs in Markdown, so it alone does not determine the format.
+- Batch: a recognized standalone shell command keeps its shell label. Batch is rejected for prose such as a sentence beginning with `set`, `export`, or `source` whose arguments lack setup-command structure (an assignment, option, or path operand as checked by `setup_command_is_valid`), or one with `in`, `at`, or `by` before a later path. A stored Batch label on such prose derives the Document kind.
 - JSON and JSON Lines: Magika can assign either label to a single value or a record stream. Multiple valid line records identify `jsonl`.
 
 ## Validation targets

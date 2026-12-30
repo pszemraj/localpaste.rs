@@ -328,6 +328,7 @@ fn dotenv_metadata_uses_only_keys_even_when_hashes_are_quoted() {
         r#"SENSOR='Calibrated Value #1' # trailing comment"#,
         r#"SENSOR="Calibrated \"Value\" #1" # trailing comment"#,
         "SENSOR=calibrated\t# trailing comment",
+        "SENSOR=calibrated reading # trailing comment",
         "SENSOR= # empty value",
     ] {
         let body = format!("{assignment}\nMETRIC=highlighting\nSTATUS=paused\nCOLOUR=placeholder");
@@ -357,6 +358,43 @@ fn dotenv_metadata_uses_only_keys_even_when_hashes_are_quoted() {
     assert_eq!(incomplete.kind, super::PasteKind::Config);
     assert!(incomplete.terms.is_empty());
     assert_eq!(incomplete.handle, None);
+}
+
+#[test]
+fn credential_metadata_excludes_values_from_profiles_and_partial_configs() {
+    for (body, language, kind, keys) in [
+        (
+            "API_KEY=synthetic credential phrase\nMODEL=example\nENDPOINT=https://example.invalid/",
+            Some("dotenv"),
+            super::PasteKind::Config,
+            &["api_key", "model", "endpoint"][..],
+        ),
+        (
+            "[default]\naws_access_key_id = fake-example-id\naws_secret_access_key = synthetic credential phrase\nregion = us-west-2",
+            Some("ini"),
+            super::PasteKind::Config,
+            &["aws_access_key_id", "aws_secret_access_key", "region"],
+        ),
+        (
+            "export API_KEY=\"synthetic credential phrase\"\ncargo build --locked --workspace",
+            Some("shell"),
+            super::PasteKind::Code,
+            &["api_key"],
+        ),
+    ] {
+        assert_eq!(crate::detection::auto_detect_language(body).as_deref(), language);
+        let derived = derive(body, language);
+        assert_eq!(derived.kind, kind);
+        assert_eq!(derived.terms, keys);
+        let handle = derived.handle.expect("credential key handle");
+        assert!(!handle.contains("synthetic"), "{handle}");
+        assert!(!handle.contains("fake-example-id"), "{handle}");
+    }
+
+    let unfinished = "AWS_SESSION_TOKEN=\"synthetic credential phrase\nincomplete quoted input";
+    let derived = derive(unfinished, None);
+    assert_eq!(derived.handle.as_deref(), Some("aws_session_token"));
+    assert_eq!(derived.terms, ["aws_session_token"]);
 }
 
 #[test]

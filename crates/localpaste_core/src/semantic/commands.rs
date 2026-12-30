@@ -739,6 +739,30 @@ fn command_has_comment_evidence(command: &str, explicit_arguments: bool) -> bool
     explicit_arguments || command != "ls"
 }
 
+/// Recognize a single non-builtin command with command-specific operands.
+///
+/// This lets Batch refinement preserve the shell label for common tool invocations
+/// without absorbing CMD builtins or treating a bare executable name as source.
+///
+/// # Returns
+/// True for one substantive command line with explicit syntax and valid operands.
+pub(crate) fn looks_like_standalone_shell_command(content: &str) -> bool {
+    let line = content.trim();
+    if line.contains(['\n', '\r']) {
+        return false;
+    }
+    let line = strip_shell_prompt(line.trim_matches('\x60'));
+    let mut parts = line.split_whitespace();
+    let Some(command) = parts.next() else {
+        return false;
+    };
+    let arguments: Vec<_> = parts.collect();
+    COMMANDS.contains(&command)
+        && !matches!(command, "echo" | "mkdir")
+        && command_has_explicit_arguments(command, line, &arguments)
+        && regular_command_is_valid(command, &arguments, true, false)
+}
+
 /// Recognize a compact sequence of shell setup and executable command lines.
 ///
 /// Shell control lines (`for host in a b; do`, `if [ -f x ]; then`, `done`)
@@ -747,7 +771,7 @@ fn command_has_comment_evidence(command: &str, explicit_arguments: bool) -> bool
 ///
 /// # Returns
 /// `true` when every non-comment line is a recognized command or control line
-/// and at least two such lines are present.
+/// and at least two such lines are present, or a single line has shell context.
 pub(crate) fn looks_like_shell_command_sequence(content: &str) -> bool {
     let sample = complete_line_prefix_by_bytes(content.trim_start(), TEXT_SAMPLE_MAX_BYTES);
     let has_leading_comment = sample.starts_with('#');

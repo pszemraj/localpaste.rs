@@ -7,7 +7,7 @@ pub use extensions::preferred_extension;
 mod heuristic;
 mod python;
 mod rust;
-pub(crate) use heuristic::looks_like_python_source;
+pub(crate) use heuristic::{looks_like_json_lines, looks_like_python_source};
 #[cfg(test)]
 mod batch_tests;
 #[cfg(test)]
@@ -78,16 +78,18 @@ pub fn detect_language(content: &str) -> Option<String> {
     if crate::semantic::makefile_body_language(content) == Some("makefile") {
         return Some("makefile".to_string());
     }
-    if crate::semantic::commands::looks_like_shell_command_sequence(content) {
+    if crate::semantic::commands::looks_like_shell_command_sequence(content)
+        || crate::semantic::commands::looks_like_standalone_shell_command(content)
+    {
         return Some("shell".to_string());
-    }
-    if crate::semantic::logs::looks_like_runtime_log(content) {
-        return Some("log".to_string());
     }
     if let Some(language) = crate::semantic::structured_format(content) {
         return Some(language.to_string());
     }
-    if crate::semantic::contains_chat_template_delimiter(content) {
+    if crate::semantic::logs::looks_like_runtime_log(content) {
+        return Some("log".to_string());
+    }
+    if crate::semantic::looks_like_chat_template(content) {
         return None;
     }
     if crate::semantic::has_prose_body(content) {
@@ -243,8 +245,13 @@ fn refine_magika_label(label: &str, content: &str) -> Option<String> {
         return None;
     }
 
-    if label == "batch" && crate::semantic::looks_like_batch_prose(content) {
-        return None;
+    if label == "batch" {
+        if crate::semantic::commands::looks_like_standalone_shell_command(content) {
+            return Some("shell".to_string());
+        }
+        if crate::semantic::looks_like_batch_prose(content) {
+            return None;
+        }
     }
 
     // Magika uses either JSON label for both single values and record streams.
