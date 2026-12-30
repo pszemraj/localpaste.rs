@@ -194,8 +194,10 @@ where
     T: FromStr + Copy + std::fmt::Display,
     <T as FromStr>::Err: std::fmt::Display,
 {
-    let Ok(value) = env::var(name) else {
-        return Ok(default);
+    let value = match env::var(name) {
+        Ok(value) => value,
+        Err(env::VarError::NotPresent) => return Ok(default),
+        Err(env::VarError::NotUnicode(_)) => return Err(format!("{name} must be valid Unicode")),
     };
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -226,36 +228,6 @@ where
     }
 }
 
-fn validate_min_one<T>(name: &str, value: T) -> Result<(), String>
-where
-    T: From<u8> + PartialOrd + std::fmt::Display,
-{
-    if value >= T::from(1) {
-        Ok(())
-    } else {
-        Err(format!(
-            "Invalid value for {}='{}': expected integer >= 1",
-            name, value
-        ))
-    }
-}
-
-fn parse_nonzero_number_strict<T>(name: &str, default: T) -> Result<T, String>
-where
-    T: FromStr + Copy + std::fmt::Display + From<u8> + PartialOrd,
-    <T as FromStr>::Err: std::fmt::Display,
-{
-    parse_env_number_checked(name, default, |value| validate_min_one(name, value))
-}
-
-fn parse_nonzero_number_permissive<T>(name: &str, default: T) -> T
-where
-    T: FromStr + Copy + std::fmt::Display + From<u8> + PartialOrd,
-    <T as FromStr>::Err: std::fmt::Display,
-{
-    parse_env_number_permissive(name, default, |value| validate_min_one(name, value))
-}
-
 fn validate_retention_limit(name: &str, value: usize) -> Result<(), String> {
     if (1..=MAX_PASTE_VERSION_RETENTION_LIMIT).contains(&value) {
         Ok(())
@@ -271,10 +243,6 @@ fn parse_retention_limit_strict(name: &str, default: usize) -> Result<usize, Str
     parse_env_number_checked(name, default, |value| validate_retention_limit(name, value))
 }
 
-fn parse_retention_limit_permissive(name: &str, default: usize) -> usize {
-    parse_env_number_permissive(name, default, |value| validate_retention_limit(name, value))
-}
-
 enum IntervalParseMode {
     Permissive,
     Strict,
@@ -283,9 +251,9 @@ enum IntervalParseMode {
 fn selected_paste_version_interval_env_key() -> Option<&'static str> {
     const PRIMARY_KEY: &str = "LOCALPASTE_VERSION_INTERVAL_SECS";
     const LEGACY_KEY: &str = "LOCALPASTE_PASTE_VERSION_INTERVAL_SECS";
-    if env::var(PRIMARY_KEY).is_ok() {
+    if env::var_os(PRIMARY_KEY).is_some() {
         Some(PRIMARY_KEY)
-    } else if env::var(LEGACY_KEY).is_ok() {
+    } else if env::var_os(LEGACY_KEY).is_some() {
         Some(LEGACY_KEY)
     } else {
         None
@@ -297,12 +265,13 @@ fn resolve_paste_version_interval_secs(mode: IntervalParseMode) -> Result<u64, S
         return Ok(DEFAULT_PASTE_VERSION_INTERVAL_SECS);
     };
     match mode {
-        IntervalParseMode::Permissive => Ok(parse_nonzero_number_permissive(
+        IntervalParseMode::Permissive => Ok(parse_env_number_permissive(
             key,
             DEFAULT_PASTE_VERSION_INTERVAL_SECS,
+            |_| Ok(()),
         )),
         IntervalParseMode::Strict => {
-            parse_nonzero_number_strict(key, DEFAULT_PASTE_VERSION_INTERVAL_SECS)
+            parse_env_number_checked(key, DEFAULT_PASTE_VERSION_INTERVAL_SECS, |_| Ok(()))
         }
     }
 }
@@ -311,11 +280,11 @@ fn resolve_paste_version_interval_secs(mode: IntervalParseMode) -> Result<u64, S
 /// permissive env/default semantics.
 ///
 /// # Returns
-/// Interval in seconds (minimum `1`), sourced from
+/// Interval in seconds, with `0` to preserve every distinct outgoing body, sourced from
 /// `LOCALPASTE_VERSION_INTERVAL_SECS` when set, with
 /// `LOCALPASTE_PASTE_VERSION_INTERVAL_SECS` as a legacy fallback.
 ///
-/// Malformed or zero values emit a warning and fall back to the default
+/// Malformed values emit a warning and fall back to the default
 /// interval instead of failing startup. Strict entrypoints should validate the
 /// same keys via [`paste_version_interval_secs_from_env`].
 pub fn paste_version_interval_secs_from_env_or_default() -> u64 {
@@ -328,32 +297,14 @@ pub fn paste_version_interval_secs_from_env_or_default() -> u64 {
 /// Resolve the minimum interval between persisted paste-version snapshots.
 ///
 /// # Returns
-/// Interval in seconds (minimum `1`), sourced from
+/// Interval in seconds, with `0` to preserve every distinct outgoing body, sourced from
 /// `LOCALPASTE_VERSION_INTERVAL_SECS` when set, with
 /// `LOCALPASTE_PASTE_VERSION_INTERVAL_SECS` as a legacy fallback.
 ///
 /// # Errors
-/// Returns an error when an explicitly provided interval is malformed or less than `1`.
+/// Returns an error when an explicitly provided interval is malformed.
 pub fn paste_version_interval_secs_from_env() -> Result<u64, String> {
     resolve_paste_version_interval_secs(IntervalParseMode::Strict)
-}
-
-/// Resolve the maximum number of persisted snapshots retained per paste using
-/// permissive env/default semantics.
-///
-/// # Returns
-/// Retention limit (between `1` and
-/// [`MAX_PASTE_VERSION_RETENTION_LIMIT`]), sourced from
-/// `LOCALPASTE_VERSION_RETENTION_LIMIT` when set.
-///
-/// Malformed or zero values emit a warning and fall back to the default limit
-/// instead of failing startup. Strict entrypoints should validate the same key
-/// via [`paste_version_retention_limit_from_env`].
-pub fn paste_version_retention_limit_from_env_or_default() -> usize {
-    parse_retention_limit_permissive(
-        "LOCALPASTE_VERSION_RETENTION_LIMIT",
-        DEFAULT_PASTE_VERSION_RETENTION_LIMIT,
-    )
 }
 
 /// Resolve the maximum number of persisted snapshots retained per paste.
@@ -472,8 +423,10 @@ impl Config {
     /// A populated [`Config`] with defaults applied when env vars are missing.
     ///
     /// # Errors
-    /// Returns an error if the database location is ambiguous or inaccessible.
+    /// Returns an error if database selection or the history retention limit is invalid.
     pub fn from_env() -> Result<Self, String> {
+        // An invalid cap must not silently discard history during later writes.
+        paste_version_retention_limit_from_env()?;
         Ok(Self {
             db_path: db_path_from_env_or_default()?,
             port: parse_env_number("PORT", DEFAULT_PORT),
@@ -527,13 +480,11 @@ mod tests {
         api_addr_file_path_for_db_path, db_path_from_env_or_default, db_path_from_env_strict,
         env_flag_enabled, parse_bool_env, parse_bool_env_strict, parse_env_flag,
         paste_version_interval_secs_from_env, paste_version_interval_secs_from_env_or_default,
-        paste_version_retention_limit_from_env, paste_version_retention_limit_from_env_or_default,
-        resolve_db_path_with_explicit_or_env, Config,
+        paste_version_retention_limit_from_env, resolve_db_path_with_explicit_or_env, Config,
     };
     use crate::constants::{
         API_ADDR_FILE_NAME, DEFAULT_AUTO_SAVE_INTERVAL_MS, DEFAULT_MAX_PASTE_SIZE,
-        DEFAULT_PASTE_VERSION_INTERVAL_SECS, DEFAULT_PASTE_VERSION_RETENTION_LIMIT, DEFAULT_PORT,
-        MAX_PASTE_VERSION_RETENTION_LIMIT,
+        DEFAULT_PASTE_VERSION_INTERVAL_SECS, DEFAULT_PORT, MAX_PASTE_VERSION_RETENTION_LIMIT,
     };
     use crate::env::{env_lock, EnvGuard};
     use std::path::PathBuf;
@@ -745,12 +696,8 @@ mod tests {
         drop(_legacy);
 
         let _primary = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "0");
-        let err = paste_version_interval_secs_from_env().expect_err("strict zero should fail");
-        assert!(err.contains("LOCALPASTE_VERSION_INTERVAL_SECS"));
-        assert_eq!(
-            paste_version_interval_secs_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_INTERVAL_SECS
-        );
+        assert_eq!(paste_version_interval_secs_from_env().unwrap(), 0);
+        assert_eq!(paste_version_interval_secs_from_env_or_default(), 0);
         drop(_primary);
 
         let _legacy = EnvGuard::set("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS", "not-a-number");
@@ -764,64 +711,38 @@ mod tests {
     }
 
     #[test]
-    fn paste_version_retention_parsing_respects_strict_and_permissive_modes() {
+    fn paste_version_retention_parsing_preserves_history_unless_explicitly_limited() {
         let _lock = env_lock().lock().expect("env lock");
-        let _limit = EnvGuard::remove("LOCALPASTE_VERSION_RETENTION_LIMIT");
-        assert_eq!(
-            paste_version_retention_limit_from_env().expect("strict default retention"),
-            DEFAULT_PASTE_VERSION_RETENTION_LIMIT
-        );
-        assert_eq!(
-            paste_version_retention_limit_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_RETENTION_LIMIT
-        );
+        crate::test_support::with_db_init_test_lock(|| {
+            let _limit = EnvGuard::remove("LOCALPASTE_VERSION_RETENTION_LIMIT");
+            assert_eq!(
+                paste_version_retention_limit_from_env().expect("default retention"),
+                MAX_PASTE_VERSION_RETENTION_LIMIT
+            );
 
-        let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "25");
-        assert_eq!(
-            paste_version_retention_limit_from_env().expect("strict configured retention"),
-            25
-        );
-        assert_eq!(paste_version_retention_limit_from_env_or_default(), 25);
-        drop(_limit);
+            let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "25");
+            assert_eq!(
+                paste_version_retention_limit_from_env().expect("configured retention"),
+                25
+            );
+            drop(_limit);
 
-        let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "1");
-        assert_eq!(
-            paste_version_retention_limit_from_env().expect("strict minimum retention"),
-            1
-        );
-        assert_eq!(paste_version_retention_limit_from_env_or_default(), 1);
-        drop(_limit);
+            let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "1");
+            assert_eq!(
+                paste_version_retention_limit_from_env().expect("minimum retention"),
+                1
+            );
+            drop(_limit);
 
-        let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "0");
-        let err = paste_version_retention_limit_from_env()
-            .expect_err("strict zero retention should fail");
-        assert!(err.contains("LOCALPASTE_VERSION_RETENTION_LIMIT"));
-        assert_eq!(
-            paste_version_retention_limit_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_RETENTION_LIMIT
-        );
-        drop(_limit);
-
-        let over_max = (MAX_PASTE_VERSION_RETENTION_LIMIT + 1).to_string();
-        let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", over_max.as_str());
-        let err = paste_version_retention_limit_from_env()
-            .expect_err("strict over-max retention should fail");
-        assert!(err.contains("LOCALPASTE_VERSION_RETENTION_LIMIT"));
-        assert!(err.contains(&MAX_PASTE_VERSION_RETENTION_LIMIT.to_string()));
-        assert_eq!(
-            paste_version_retention_limit_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_RETENTION_LIMIT
-        );
-        drop(_limit);
-
-        let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "not-a-number");
-        let err = paste_version_retention_limit_from_env()
-            .expect_err("strict invalid retention should fail");
-        assert!(err.contains("LOCALPASTE_VERSION_RETENTION_LIMIT"));
-        assert_eq!(
-            paste_version_retention_limit_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_RETENTION_LIMIT
-        );
+            let over_max = (MAX_PASTE_VERSION_RETENTION_LIMIT + 1).to_string();
+            for invalid in ["0", over_max.as_str(), "not-a-number"] {
+                let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", invalid);
+                for configuration in [Config::from_env(), Config::from_env_strict()] {
+                    let error = configuration.expect_err("invalid cap must not permit writes");
+                    assert!(error.contains("LOCALPASTE_VERSION_RETENTION_LIMIT"));
+                }
+            }
+        });
     }
 
     #[test]

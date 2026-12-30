@@ -135,7 +135,8 @@ pub(crate) fn should_record_version(
         .created_at
         .signed_duration_since(latest.created_at)
         .num_seconds();
-    u64::try_from(elapsed_secs).is_ok_and(|elapsed| elapsed >= min_interval_secs)
+    // A clock correction must not suspend history until the wall clock catches up.
+    elapsed_secs < 0 || elapsed_secs as u64 >= min_interval_secs
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -156,5 +157,22 @@ impl From<LegacyVersionMeta> for VersionMeta {
             language: None,
             language_is_manual: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clock_correction_keeps_archives_distinct_and_ids_ordered() {
+        let future = DateTime::from_timestamp(3_600, 0).unwrap();
+        let corrected = DateTime::from_timestamp(42, 0).unwrap();
+        let last = next_version_meta_for_content("one", None, false, future, None);
+        let next = next_version_meta_for_content("two", None, false, corrected, Some(&last));
+        assert!(should_record_version(Some(&last), &next, 300));
+        assert!(next.version_id_ms > last.version_id_ms);
+        let identical = next_version_meta_for_content("one", None, false, corrected, Some(&last));
+        assert!(!should_record_version(Some(&last), &identical, 300));
     }
 }

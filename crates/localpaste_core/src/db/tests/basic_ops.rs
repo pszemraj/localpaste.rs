@@ -61,7 +61,7 @@ fn from_shared_reuses_folder_transaction_lock_for_same_shared_db() {
 }
 
 #[test]
-fn database_new_uses_default_version_settings_on_invalid_env_in_permissive_callers() {
+fn database_new_does_not_allow_invalid_history_settings_to_discard_snapshots() {
     let _lock = env_lock().lock().expect("env lock");
 
     {
@@ -79,17 +79,15 @@ fn database_new_uses_default_version_settings_on_invalid_env_in_permissive_calle
     }
 
     {
-        let (db, _temp_dir) = with_db_init_test_lock(|| {
+        with_db_init_test_lock(|| {
             let _limit_guard = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "invalid");
             let temp_dir = tempfile::TempDir::new().expect("temp dir");
             let db_path = temp_dir.path().join("db");
-            let db = Database::new(db_path.to_str().expect("db path")).expect("db");
-            (db, temp_dir)
+            let error = Database::new(db_path.to_str().unwrap()).err().unwrap();
+            assert!(error
+                .to_string()
+                .contains("LOCALPASTE_VERSION_RETENTION_LIMIT"));
         });
-        assert_eq!(
-            db.pastes.version_retention_limit(),
-            crate::constants::DEFAULT_PASTE_VERSION_RETENTION_LIMIT
-        );
     }
 }
 

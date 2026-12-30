@@ -135,7 +135,7 @@ fn print_help() {
     );
     println!("  MAX_PASTE_SIZE    Maximum paste size in bytes (default: 10MB)");
     println!(
-        "  LOCALPASTE_VERSION_INTERVAL_SECS  Min seconds between saved historical snapshots (default: 300, must be >= 1)"
+        "  LOCALPASTE_VERSION_INTERVAL_SECS  Min seconds between saved historical snapshots (default: 0, record every revision)"
     );
     println!(
         "  LOCALPASTE_PASTE_VERSION_INTERVAL_SECS  Legacy fallback for LOCALPASTE_VERSION_INTERVAL_SECS"

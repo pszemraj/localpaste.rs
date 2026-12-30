@@ -7,8 +7,7 @@ mod version_reset;
 
 use crate::{
     config::{
-        paste_version_interval_secs_from_env_or_default,
-        paste_version_retention_limit_from_env_or_default,
+        paste_version_interval_secs_from_env_or_default, paste_version_retention_limit_from_env,
     },
     db::{
         folder::read_assignable_folder,
@@ -57,11 +56,11 @@ impl PasteDb {
     /// # Errors
     /// Returns an error when redb transaction/table initialization fails.
     pub fn new(db: Arc<Connection>) -> Result<Self, AppError> {
-        // Strict startup paths validate interval envs before reaching storage
-        // init. GUI/tool callers intentionally use permissive config loading, so
-        // PasteDb follows the same fallback-to-default behavior here.
+        // A malformed interval falls back to keeping every revision. Retention
+        // must be valid because an incorrect limit could permanently prune data.
         let version_interval_secs = paste_version_interval_secs_from_env_or_default();
-        let version_retention_limit = paste_version_retention_limit_from_env_or_default();
+        let version_retention_limit =
+            paste_version_retention_limit_from_env().map_err(AppError::StorageMessage)?;
         let write_txn = db.begin_write()?;
         write_txn.open_table(PASTES)?;
         write_txn.open_table(PASTES_META)?;

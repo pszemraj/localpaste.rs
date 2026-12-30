@@ -5,8 +5,42 @@ use crate::env::{env_lock, EnvGuard};
 use std::time::Duration;
 
 #[test]
-fn default_retention_limit_matches_documented_default() {
-    assert_eq!(crate::constants::DEFAULT_PASTE_VERSION_RETENTION_LIMIT, 200);
+fn default_history_keeps_rapidly_replaced_bodies_across_reopen() {
+    let _env = env_lock().lock().unwrap();
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let db = with_db_init_test_lock(|| {
+        let _interval = EnvGuard::remove("LOCALPASTE_VERSION_INTERVAL_SECS");
+        let _legacy = EnvGuard::remove("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS");
+        let _limit = EnvGuard::remove("LOCALPASTE_VERSION_RETENTION_LIMIT");
+        Database::new(path).unwrap()
+    });
+    assert_eq!(db.paste_version_retention_limit(), 1_000);
+    let initial = Paste::new("first paragraph".into(), "notes".into());
+    let full = "first paragraph\n\nsecond paragraph";
+    db.pastes.create(&initial).unwrap();
+    for body in [full, "oops"] {
+        update_existing_paste(
+            &db,
+            &initial.id,
+            update_request(Some(body), None, None, None),
+            "apply an immediate edit",
+        );
+    }
+    drop(db);
+    let reopened = with_db_init_test_lock(|| Database::new(path).unwrap());
+    let versions = reopened
+        .pastes
+        .list_versions(&initial.id, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(versions.len(), 2);
+    let restored = reopened
+        .pastes
+        .get_version(&initial.id, versions[0].version_id_ms)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.content, full);
 }
 
 #[test]

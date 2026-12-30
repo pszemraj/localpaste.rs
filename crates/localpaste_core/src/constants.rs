@@ -11,9 +11,9 @@ pub const MAX_DIFF_INPUT_BYTES: usize = 1024 * 1024;
 /// Default autosave interval in milliseconds.
 pub const DEFAULT_AUTO_SAVE_INTERVAL_MS: u64 = 2_000;
 /// Default minimum interval between persisted paste versions.
-pub const DEFAULT_PASTE_VERSION_INTERVAL_SECS: u64 = 300;
+pub const DEFAULT_PASTE_VERSION_INTERVAL_SECS: u64 = 0;
 /// Default maximum historical snapshots retained per paste.
-pub const DEFAULT_PASTE_VERSION_RETENTION_LIMIT: usize = 200;
+pub const DEFAULT_PASTE_VERSION_RETENTION_LIMIT: usize = MAX_PASTE_VERSION_RETENTION_LIMIT;
 /// Maximum accepted value for historical snapshots retained per paste under the serialized metadata model.
 pub const MAX_PASTE_VERSION_RETENTION_LIMIT: usize = 1_000;
 
