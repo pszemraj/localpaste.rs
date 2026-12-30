@@ -245,11 +245,11 @@ pub(super) fn export_keys(sample: &str) -> Option<Vec<&str>> {
     let mut keys = Vec::new();
     let mut exported = false;
     for line in sample.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') {
+        let mut rest = commands::strip_shell_prompt(line).trim_start();
+        if rest.is_empty() || rest.starts_with('#') {
             continue;
         }
-        let mut rest = line;
-        if let Some(tail) = line
+        if let Some(tail) = rest
             .strip_prefix("export")
             .and_then(|tail| tail.strip_prefix(char::is_whitespace))
         {

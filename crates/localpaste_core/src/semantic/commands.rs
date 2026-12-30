@@ -617,8 +617,11 @@ pub(super) fn setup_command_is_valid(
 /// - `line`: Command line after whitespace and backtick trimming.
 ///
 /// # Returns
-/// The line without a leading `$ `, `% `, or `> ` prompt.
-fn strip_shell_prompt(line: &str) -> &str {
+/// The command after a shell prompt, or an empty string for a prompt alone.
+pub(super) fn strip_shell_prompt(line: &str) -> &str {
+    if matches!(line, "$" | "%" | ">") {
+        return "";
+    }
     line.strip_prefix("$ ")
         .or_else(|| line.strip_prefix("% "))
         .or_else(|| line.strip_prefix("> "))

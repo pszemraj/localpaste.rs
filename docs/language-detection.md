@@ -124,7 +124,7 @@ To see why a paste matches a filter or metadata query, open Properties with `Ctr
 
 A Document labeled Markdown, reStructuredText, LaTeX, BibTeX or Diff stays in Documents even if its title is `deploy.log`. For other Documents, a matching language, a whole word in a tag, or a specific title pattern can move the paste to Code, Config, Logs or Links. Title patterns include file suffixes, commands, URLs, `Dockerfile` and `Makefile`. For example, `deploy.log` qualifies for Logs while `holographic otter` does not.
 
-For Code, Config, Link, Short and Other, [collection filters](../crates/localpaste_gui/src/backend/collections.rs) also accept matching stored language labels and substrings in titles and tags. For example, metrics JSON with a stored `log` label appears in Config by kind and Logs by label. Short and Other need a metadata match to appear in Code, Config, Logs or Links.
+The Code, Config, Logs and Links [collection filters](../crates/localpaste_gui/src/backend/collections.rs) also accept matching stored language labels and substrings in titles and tags for pastes outside Documents and Logs. For example, metrics JSON with a stored `log` label appears in Config by kind and Logs by label. Short and Other need a metadata match to appear in Code, Config, Logs or Links.
 
 ### Handles
 

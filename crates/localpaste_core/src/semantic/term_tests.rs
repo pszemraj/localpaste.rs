@@ -374,6 +374,17 @@ fn dotenv_metadata_uses_only_keys_even_when_hashes_are_quoted() {
         assert!(!metadata.handle.unwrap().contains("syntheticmarker"));
     }
 
+    for prompt in ["$ ", "% ", "> "] {
+        let body = format!(
+            "{prompt}export DATABASE_URL=postgresql://demo:synthetic9token@example.invalid/db\n{prompt}# connection setup\n{prompt}"
+        );
+        let metadata = derive(&body, Some("shell"));
+        assert_eq!(metadata.terms, ["database_url"]);
+        assert_eq!(metadata.handle.as_deref(), Some("export DATABASE_URL"));
+        let fenced = derive(&format!("```sh\n{body}\n```"), Some("markdown"));
+        assert_eq!(fenced.terms, ["database_url"]);
+        assert_eq!(fenced.handle.as_deref(), Some("database_url"));
+    }
     let exports = "export LOG_FORMAT=json RETRY_LIMIT=5";
     for info in ["sh", ""] {
         let wrapped = format!("```{info}\n{exports}\n```");

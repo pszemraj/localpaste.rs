@@ -72,6 +72,11 @@ fn sentences_led_by_tool_names_stay_documents() {
 
 #[test]
 fn git_subcommands_quoted_operands_and_transcripts_stay_commands() {
+    for gap in [" ", "\t"] {
+        let quote = format!(">{gap}brew coffee\n>{gap}curl hair");
+        assert!(!looks_like_shell_command_sequence(&quote));
+        assert_eq!(extract_command_handle(&format!(">{gap}cargo")), None);
+    }
     for (content, handle) in [
         ("git lfs pull", "git lfs"),
         ("git config user.name Peter", "git config"),
