@@ -403,5 +403,7 @@ fn for_header(header: &str) -> bool {
         && name
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-        && words.is_none_or(|words| !words.is_empty() && !has_prose_grammar(words))
+        // Loop values are operands, even when they are also ordinary words.
+        // The enclosing parser still requires a matching `do` and `done`.
+        && words.is_none_or(|words| !words.is_empty())
 }

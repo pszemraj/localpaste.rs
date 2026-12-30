@@ -204,6 +204,11 @@ fn scripts_with_status_messages_ranges_and_control_flow_stay_commands() {
             true,
         ),
         (
+            "for item in a b c; do\n  cat <<'END'\nThis is a line in a shell here document.\ndone\nEND\ndone",
+            None,
+            true,
+        ),
+        (
             "for file in *.csv; do\n  awk -F, '\n    {\n      if ($3 > largest) largest = $3\n    }\n    END { print largest }\n  ' \"$file\"\ndone",
             None,
             true,
