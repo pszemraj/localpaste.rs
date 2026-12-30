@@ -450,6 +450,24 @@ impl Database {
     /// Returns an error when directory setup, lock acquisition, redb open, or
     /// startup invariant repair cannot be completed.
     pub fn new(path: &str) -> Result<Self, AppError> {
+        Self::open_or_create(path, || Ok(())).map(|(db, _)| db)
+    }
+
+    /// Open or initialize a store after checking its selection under the owner lock.
+    ///
+    /// # Arguments
+    /// - `path`: Selected database directory.
+    /// - `validate`: Recheck any discovery conditions before modifying the file.
+    ///
+    /// # Returns
+    /// The database and whether its file already existed when locked.
+    ///
+    /// # Errors
+    /// Returns an error if selection, locking, opening or startup repair fails.
+    pub(crate) fn open_or_create(
+        path: &str,
+        validate: impl FnOnce() -> Result<(), AppError>,
+    ) -> Result<(Self, bool), AppError> {
         let db_dir = Path::new(path);
         if db_dir.exists() && !db_dir.is_dir() {
             return Err(AppError::StorageMessage(format!(
@@ -482,9 +500,11 @@ impl Database {
         })?;
 
         let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(path)?);
+        validate()?;
         let db_file = db_dir.join(REDB_FILE_NAME);
         let existed = db_file.is_file();
-        Self::finish_open(&db_file, guard, RedbDatabase::create(&db_file), existed)
+        let db = Self::finish_open(&db_file, guard, RedbDatabase::create(&db_file), existed)?;
+        Ok((db, existed))
     }
 
     /// Open an existing store under its owner lock without creating a missing database.

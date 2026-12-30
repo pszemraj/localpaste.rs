@@ -46,20 +46,40 @@ pub(super) const RECOVERY: &str = "data.redb.before-migration";
 pub(super) const MIGRATION_COPY: &str = ".data.redb.migrating";
 
 #[cfg(not(windows))]
-/// Check whether migration retired the source and still has a copy to publish.
+/// Hard link that keeps the original cache file identifiable across a retry.
+pub(super) const MIGRATION_SOURCE: &str = ".data.redb.migration-source";
+
+#[cfg(not(windows))]
+fn migration_file(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
+    use std::io::ErrorKind;
+    match path.symlink_metadata() {
+        Ok(file) if file.is_file() => Ok(Some(file)),
+        Ok(_) => Err(format!(
+            "Expected a regular migration file at '{}'",
+            path.display()
+        )),
+        Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(None)
+        }
+        Err(err) => Err(format!("Cannot inspect '{}': {err}", path.display())),
+    }
+}
+
+#[cfg(not(windows))]
+/// Check whether a copy remains to be published or cleaned up.
 ///
 /// # Arguments
-/// - `cache`: Former default database directory.
 /// - `target`: Destination database directory.
 ///
 /// # Returns
-/// Whether the retirement backup and prepared copy are both present.
-pub(super) fn has_prepared_move(cache: &Path, target: &Path) -> bool {
-    cache.join(RECOVERY).is_file()
-        && target
-            .join(MIGRATION_COPY)
-            .symlink_metadata()
-            .is_ok_and(|metadata| metadata.is_file())
+/// Whether the staging file is present.
+///
+/// # Errors
+/// Returns an error when the staging path cannot be inspected.
+pub(super) fn has_staged_copy(target: &Path) -> Result<bool, crate::AppError> {
+    migration_file(&target.join(MIGRATION_COPY))
+        .map(|file| file.is_some())
+        .map_err(crate::AppError::StorageMessage)
 }
 
 #[cfg(not(windows))]
@@ -126,43 +146,64 @@ pub(super) fn has_store(dir: &Path) -> Result<bool, String> {
 /// # Errors
 /// Fails on conflicting stores or inaccessible paths.
 pub(super) fn default_db_path() -> Result<String, String> {
+    // A read-only lookup can straddle source retirement or publication. Confirm
+    // a conflict against a fresh view before reporting it to the user.
+    select_default_store().or_else(|_| select_default_store())
+}
+
+fn select_default_store() -> Result<String, String> {
     let persistent = persistent_store();
     #[cfg(not(windows))]
     {
         let cached = cache_store();
-        if has_store(&cached)? {
-            if !has_store(&persistent)? && !has_prepared_move(&cached, &persistent) {
-                return path_string(cached);
+        let staged = persistent.join(MIGRATION_COPY);
+        let published = persistent.join(REDB_FILE_NAME);
+        let source = cached.join(MIGRATION_SOURCE);
+        let recovery = cached.join(RECOVERY);
+        let copy = migration_file(&staged)?;
+        let pin = migration_file(&source)?;
+        let retired = migration_file(&recovery)?.is_some();
+        if has_store(&persistent)? {
+            // A writer may have published and unlinked staging during discovery.
+            if migration_file(&staged)?.is_some_and(|copy| !same_migration_file(&copy, &published))
+            {
+                return Err(format!(
+                    "Found a LocalPaste database in '{}' and an unfinished migration at '{}'. Set DB_PATH to choose a store. Neither store was changed.",
+                    persistent.display(), staged.display()
+                ));
             }
             let canonical = |dir: &Path| {
                 dir.canonicalize()
                     .map_err(|e| format!("Cannot resolve '{}': {e}", dir.display()))
             };
-            // A writer can retire the cache after discovery's first check.
             if has_store(&cached)? && canonical(&cached)? != canonical(&persistent)? {
                 return Err(format!(
                     "Found LocalPaste databases in '{}' and '{}'. Set DB_PATH to the store you want to open. Neither store was changed.",
                     cached.display(), persistent.display()));
             }
-        }
-        if has_prepared_move(&cached, &persistent) {
-            let staged = persistent.join(MIGRATION_COPY);
-            let published = persistent.join(REDB_FILE_NAME);
-            if has_store(&persistent)?
-                && staged
-                    .symlink_metadata()
-                    .is_ok_and(|staged| !same_migration_file(&staged, &published))
-            {
+        } else if pin
+            .as_ref()
+            .is_some_and(|file| same_migration_file(file, &cached.join(REDB_FILE_NAME)))
+            && !retired
+        {
+            return path_string(cached);
+        } else if copy.is_some() {
+            // Check retirement after checking the live file. Both names may change
+            // during discovery, but the rename creates the recovery name atomically.
+            if has_store(&cached)? || migration_file(&recovery)?.is_none() {
                 return Err(format!(
-                    "Found a LocalPaste database in '{}' and an unfinished migration from '{}'. Set DB_PATH to choose a store. Neither store was changed.",
-                    persistent.display(), cached.display()
+                    "Found an unfinished migration at '{}' from '{}'. Copy the staged file to a separate directory as data.redb and set DB_PATH to the store you want to open. Neither store was changed.",
+                    staged.display(), cached.display()
                 ));
             }
-        } else if cached.join(RECOVERY).is_file() && !has_store(&persistent)? {
+        } else if pin.is_some() || retired {
+            let backup = if retired { recovery } else { source };
             return Err(format!(
                 "Database missing from '{}'. A recovery copy exists at '{}'. Copy it to a separate directory as data.redb and set DB_PATH to that directory.",
-                persistent.display(), cached.join(RECOVERY).display()
+                persistent.display(), backup.display()
             ));
+        } else if has_store(&cached)? {
+            return path_string(cached);
         }
     }
     path_string(persistent)

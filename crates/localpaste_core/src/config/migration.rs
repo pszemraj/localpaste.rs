@@ -1,7 +1,7 @@
 //! Move an unambiguous cache store on writer startup. Discovery never writes.
 
 #[cfg(not(windows))]
-use super::default_store::{cache_store, has_prepared_move, persistent_store};
+use super::default_store::{cache_store, has_staged_copy, persistent_store};
 use super::Config;
 use crate::db::{
     backup::BackupManager, lock, looks_like_legacy_sled_layout, tables::REDB_FILE_NAME,
@@ -29,17 +29,39 @@ impl Config {
     /// # Errors
     /// Returns an error if ownership, store selection or startup fails.
     pub fn open_database(&mut self) -> Result<Database, AppError> {
+        self.open_database_with_status().map(|(db, _)| db)
+    }
+
+    /// Open the selected database and report whether it existed before startup.
+    ///
+    /// # Returns
+    /// The locked database and a flag that includes stores opened through migration.
+    ///
+    /// # Errors
+    /// Returns an error if ownership, store selection or startup fails.
+    pub fn open_database_with_status(&mut self) -> Result<(Database, bool), AppError> {
         #[cfg(not(windows))]
         if self.uses_cache_default() {
-            return move_store::open_cache_store(self);
+            return move_store::open_cache_store(self).map(|db| (db, true));
         }
         #[cfg(not(windows))]
-        if self.uses_default(&persistent_store())
-            && has_prepared_move(&cache_store(), Path::new(&self.db_path))
-        {
-            return move_store::resume_prepared_move(&self.db_path);
+        if self.uses_default(&persistent_store()) && has_staged_copy(Path::new(&self.db_path))? {
+            return move_store::resume_prepared_move(&self.db_path).map(|db| (db, true));
         }
-        Database::new(&self.db_path)
+        Database::open_or_create(&self.db_path, || {
+            #[cfg(not(windows))]
+            if self.uses_default(&persistent_store()) {
+                // Recheck under the destination lock before creating a fresh database.
+                let selected =
+                    super::default_store::default_db_path().map_err(AppError::StorageMessage)?;
+                if selected != self.db_path || has_staged_copy(Path::new(&self.db_path))? {
+                    return Err(AppError::StorageMessage(
+                        "The selected default store changed. Retry startup.".into(),
+                    ));
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Back up the selected store in place without starting a migration.
@@ -66,7 +88,7 @@ impl Config {
                 ));
             }
             #[cfg(not(windows))]
-            if self.uses_default(&persistent_store()) && has_prepared_move(&cache_store(), dir) {
+            if self.uses_default(&persistent_store()) && has_staged_copy(dir)? {
                 return Err(AppError::StorageMessage(
                     "Start LocalPaste to finish the pending default database migration before backup.".into(),
                 ));
@@ -84,7 +106,8 @@ impl Config {
 #[cfg(not(windows))]
 mod move_store {
     use super::super::default_store::{
-        default_db_path, has_store, path_string, same_migration_file, MIGRATION_COPY, RECOVERY,
+        default_db_path, has_store, path_string, same_migration_file, MIGRATION_COPY,
+        MIGRATION_SOURCE, RECOVERY,
     };
     use super::*;
     use crate::db::tables::PASTES;
@@ -128,7 +151,7 @@ mod move_store {
         let target_path = path_string(target.clone()).map_err(storage)?;
         let fallback = |err: AppError| {
             // Never resume writing the original if a second store appeared.
-            if has_store(&target).map_err(storage)? {
+            if default_db_path().map_err(storage)? != config.db_path {
                 return Err(storage(format!("{err}. Set DB_PATH to choose a store.")));
             }
             tracing::warn!("{err}. Continuing with '{}'", original.display());
@@ -153,10 +176,34 @@ mod move_store {
                 return if lock_absent { fallback(err) } else { Err(err) };
             }
         };
-        if has_store(&target).map_err(storage)? {
+        if default_db_path().map_err(storage)? != config.db_path
+            || has_store(&target).map_err(storage)?
+        {
             return Err(storage(
                 "Destination already contains a database. Set DB_PATH to choose a store.",
             ));
+        }
+        if !old.join(MIGRATION_SOURCE).try_exists().map_err(storage)? {
+            // A same-directory link pins the inode even if a cache cleaner removes
+            // data.redb. Never create a new link to legitimize an unrecognized copy.
+            if has_staged_copy(&target)? {
+                return Err(storage("Cache source disappeared while staging"));
+            }
+            if let Err(err) = fs::hard_link(&original, old.join(MIGRATION_SOURCE)) {
+                // Some filesystems deny hard links even in writable directories.
+                // A read-only cache still cannot retire the original safely.
+                if err.kind() == ErrorKind::Unsupported
+                    || (err.kind() == ErrorKind::PermissionDenied
+                        && tempfile::tempfile_in(old).is_ok())
+                {
+                    return fallback(storage(err));
+                }
+                return Err(storage(format!(
+                    "Could not retire '{}': {err}",
+                    original.display()
+                )));
+            }
+            sync_directory(old)?;
         }
         if let Err(err) = stage_copy(&original, &target) {
             return fallback(err);
@@ -194,9 +241,9 @@ mod move_store {
                 "The selected default store changed. Retry startup.",
             ));
         }
-        if has_prepared_move(&cache, target) {
+        if has_staged_copy(target)? {
             // The first writer could have stopped immediately after the rename.
-            sync_directory(&cache)?;
+            finish_retirement(&cache)?;
             publish_copy(target)?;
             tracing::info!("Resumed default store move to '{target_path}'");
         }
@@ -217,13 +264,6 @@ mod move_store {
     /// Returns an error if the copy cannot be validated, synced or staged.
     pub(super) fn stage_copy(original: &Path, target: &Path) -> Result<(), AppError> {
         let prepared = target.join(MIGRATION_COPY);
-        // The live cache remains authoritative before retirement. A previous
-        // attempt may have staged it before a subsequent writer edited it.
-        match fs::remove_file(&prepared) {
-            Ok(()) => {}
-            Err(err) if err.kind() == ErrorKind::NotFound => {}
-            Err(err) => return Err(storage(err)),
-        }
         let staging = tempfile::Builder::new()
             .prefix(".localpaste-migration-")
             .tempdir_in(target)
@@ -237,7 +277,16 @@ mod move_store {
         fs::File::open(&staged)
             .and_then(|file| file.sync_all())
             .map_err(storage)?;
-        staged.persist_noclobber(prepared).map_err(storage)?;
+        if has_staged_copy(target)? {
+            // Keep the previous copy until its replacement has been validated.
+            let pin = original.with_file_name(MIGRATION_SOURCE);
+            if !same_migration_file(&pin.symlink_metadata().map_err(storage)?, original) {
+                return Err(storage("Cache database changed while staging"));
+            }
+            staged.persist(prepared).map_err(storage)?;
+        } else {
+            staged.persist_noclobber(prepared).map_err(storage)?;
+        }
         sync_directory(target)
     }
 
@@ -282,7 +331,18 @@ mod move_store {
     pub(super) fn retire_original(original: &Path, recovery: &Path) -> Result<(), AppError> {
         fs::rename(original, recovery)
             .map_err(|err| storage(format!("Could not retire '{}': {err}", original.display())))?;
-        sync_directory(original.parent().expect("cache path has a directory"))
+        finish_retirement(original.parent().expect("cache path has a directory"))
+    }
+
+    fn finish_retirement(cache: &Path) -> Result<(), AppError> {
+        let source = cache.join(MIGRATION_SOURCE);
+        if source
+            .symlink_metadata()
+            .is_ok_and(|pin| same_migration_file(&pin, &cache.join(RECOVERY)))
+        {
+            fs::remove_file(source).map_err(storage)?;
+        }
+        sync_directory(cache)
     }
 
     /// Publish without replacing a different database or deleting a copy on failure.
@@ -330,7 +390,7 @@ mod tests {
     use crate::{
         config::{
             api_addr_file_path_from_env_or_default,
-            default_store::{cache_store, persistent_store},
+            default_store::{cache_store, persistent_store, MIGRATION_SOURCE},
             is_default_db_path,
         },
         db::{paste::META_SCHEMA_VERSION_KEY, tables::PASTES_META_STATE},
@@ -559,6 +619,7 @@ mod tests {
                     .unwrap();
                 write.commit().unwrap();
                 drop(raw);
+                fs::hard_link(&original, old.join(MIGRATION_SOURCE)).unwrap();
                 move_store::stage_copy(&original, new).unwrap();
                 if retired {
                     let ready =
@@ -618,6 +679,96 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[test]
+    fn interrupted_move_keeps_the_source_link_recoverable_before_staging() {
+        with_cache_store(|old, new, id| {
+            let mut config = Config::from_env().unwrap();
+            let original = old.join(REDB_FILE_NAME);
+            let pin = old.join(MIGRATION_SOURCE);
+            fs::hard_link(&original, &pin).unwrap();
+            fs::remove_file(&original).unwrap();
+            assert!(api_addr_file_path_from_env_or_default()
+                .unwrap_err()
+                .contains(MIGRATION_SOURCE));
+            assert!(config.open_database().is_err());
+            assert!(!new.join(REDB_FILE_NAME).exists());
+            fs::hard_link(&pin, original).unwrap();
+            check_saved(&config.open_database().unwrap(), id);
+            assert!(!pin.exists());
+        });
+    }
+
+    #[test]
+    fn interrupted_move_never_replaces_the_only_surviving_copy() {
+        use super::super::default_store::{MIGRATION_COPY, RECOVERY};
+
+        with_cache_store(|old, new, id| {
+            let mut cache_config = Config::from_env().unwrap();
+            fs::create_dir_all(new).unwrap();
+            let original = old.join(REDB_FILE_NAME);
+            move_store::stage_copy(&original, new).unwrap();
+            move_store::retire_original(&original, &old.join(RECOVERY)).unwrap();
+            let mut prepared_config = Config::from_env().unwrap();
+            let staged = new.join(MIGRATION_COPY);
+            let bytes = fs::read(&staged).unwrap();
+            fs::rename(old, old.with_file_name("cleared-cache")).unwrap();
+
+            for recreated in [false, true] {
+                if recreated {
+                    // An older build starts on a clean cache after the interruption.
+                    drop(Database::new(old.to_str().unwrap()).unwrap());
+                }
+                let error = api_addr_file_path_from_env_or_default().unwrap_err();
+                assert!(
+                    error.contains(MIGRATION_COPY) && error.contains("DB_PATH"),
+                    "{error}"
+                );
+                assert!(Config::from_env_strict().is_err());
+                assert!(prepared_config.open_database().is_err());
+                assert!(cache_config.open_database().is_err());
+                assert!(!new.join(REDB_FILE_NAME).exists());
+                assert_eq!(fs::read(&staged).unwrap(), bytes);
+            }
+            let recovered = new.join("recovered");
+            fs::create_dir(&recovered).unwrap();
+            fs::copy(staged, recovered.join(REDB_FILE_NAME)).unwrap();
+            check_saved(&Database::new(recovered.to_str().unwrap()).unwrap(), id);
+        });
+    }
+
+    #[test]
+    fn interrupted_move_retries_edits_only_from_the_same_source_file() {
+        use super::super::default_store::MIGRATION_COPY;
+
+        with_cache_store(|old, new, id| {
+            let mut config = Config::from_env().unwrap();
+            fs::create_dir_all(new).unwrap();
+            let original = old.join(REDB_FILE_NAME);
+            fs::hard_link(&original, old.join(MIGRATION_SOURCE)).unwrap();
+            move_store::stage_copy(&original, new).unwrap();
+            let staged = new.join(MIGRATION_COPY);
+            let bytes = fs::read(&staged).unwrap();
+            let replaced = old.join("displaced-database");
+            fs::rename(&original, &replaced).unwrap();
+            drop(Database::new(old.to_str().unwrap()).unwrap());
+            assert!(config.open_database().is_err());
+            assert!(Config::from_env().is_err());
+            assert_eq!(fs::read(&staged).unwrap(), bytes);
+
+            fs::rename(&original, old.join("replacement")).unwrap();
+            fs::rename(replaced, &original).unwrap();
+            let extra = Paste::new("after interruption".into(), "newer".into());
+            let db = Database::new(old.to_str().unwrap()).unwrap();
+            db.pastes.create(&extra).unwrap();
+            drop(db);
+            let migrated = config.open_database().unwrap();
+            check_saved(&migrated, id);
+            assert!(migrated.pastes.get(&extra.id).unwrap().is_some());
+            assert_eq!(Path::new(&config.db_path), new);
+            assert!(!staged.exists());
+        });
     }
 
     #[test]
