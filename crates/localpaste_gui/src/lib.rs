@@ -134,11 +134,15 @@ fn desktop_entry_is_managed(contents: &str) -> bool {
 }
 
 #[cfg(any(target_os = "linux", test))]
+/// Cargo places the profile under `target/` or `target/<triple>/` with `--target`.
 fn has_target_build_segment(path: &Path) -> bool {
-    let components: Vec<_> = path.components().collect();
-    components.windows(2).any(|window| {
-        window[0].as_os_str() == "target"
-            && (window[1].as_os_str() == "debug" || window[1].as_os_str() == "release")
+    path.ancestors().any(|profile| {
+        (profile.ends_with("debug") || profile.ends_with("release"))
+            && profile
+                .ancestors()
+                .skip(1)
+                .take(2)
+                .any(|dir| dir.ends_with("target"))
     })
 }
 
@@ -534,18 +538,25 @@ mod tests {
 
     #[test]
     fn linux_desktop_entry_write_decision_matrix() {
-        let dev_exe = Path::new("/opt/localpaste/target/debug/localpaste-gui");
-        let is_stable = linux_exe_path_looks_stable_with_home(dev_exe, None);
         let installed_entry =
             Some("[Desktop Entry]\nExec=/usr/bin/localpaste-gui\nX-LocalPaste-Managed=true\n");
-        assert_eq!(
-            decide_linux_desktop_entry_write(is_stable, false, installed_entry, false),
-            LinuxDesktopEntryDecision::SkipTransientExecutable
-        );
-        assert_eq!(
-            decide_linux_desktop_entry_write(is_stable, true, installed_entry, false),
-            LinuxDesktopEntryDecision::WriteManagedEntry
-        );
+        for dev_exe in [
+            "/opt/localpaste/target/debug/localpaste-gui",
+            "/opt/localpaste/target/x86_64-unknown-linux-gnu/debug/localpaste-gui",
+            "/opt/localpaste/target/aarch64-unknown-linux-gnu/release/localpaste-gui",
+        ] {
+            let is_stable = linux_exe_path_looks_stable_with_home(Path::new(dev_exe), None);
+            assert_eq!(
+                decide_linux_desktop_entry_write(is_stable, false, installed_entry, false),
+                LinuxDesktopEntryDecision::SkipTransientExecutable,
+                "{dev_exe}"
+            );
+            assert_eq!(
+                decide_linux_desktop_entry_write(is_stable, true, installed_entry, false),
+                LinuxDesktopEntryDecision::WriteManagedEntry,
+                "{dev_exe}"
+            );
+        }
 
         assert_eq!(
             decide_linux_desktop_entry_write(true, false, None, true),
