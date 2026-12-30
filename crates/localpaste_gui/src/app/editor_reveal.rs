@@ -61,6 +61,19 @@ impl CursorReveal {
 }
 
 impl LocalPasteApp {
+    /// Restore only the editor that held focus before switching windows. A click
+    /// or another focused field on return takes precedence over remembered focus.
+    pub(super) fn resume_deactivated_editor(&mut self, ctx: &egui::Context) {
+        if last_window_focus(ctx) == Some(true)
+            && self.resume_editor_epoch.take() == Some(self.active_buffer_epoch)
+            && !self.editor_shortcuts_blocked()
+            && !ctx.egui_wants_keyboard_input()
+            && !ctx.input(|i| i.pointer.any_pressed())
+        {
+            self.focus_editor_next = true;
+        }
+    }
+
     /// Drop editor ownership on native deactivation without disturbing the selection.
     pub(super) fn blur_deactivated_editor(&mut self, ctx: &egui::Context) {
         let deactivated = ctx.input(|input| {
@@ -81,6 +94,9 @@ impl LocalPasteApp {
             ctx.memory_mut(|memory| memory.interrupt_ime());
             if self.cancel_virtual_ime_preedit_if_active(std::time::Instant::now()) {
                 self.mark_dirty();
+            }
+            if self.virtual_editor_state.has_focus {
+                self.resume_editor_epoch = Some(self.active_buffer_epoch);
             }
             self.virtual_editor_state.has_focus = false;
             self.focus_editor_next = false;

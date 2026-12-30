@@ -434,6 +434,44 @@ fn stale_selection_failures_preserve_revisited_paste_and_its_draft() {
 }
 
 #[test]
+fn undo_follows_saved_body_across_filters_but_never_an_external_replacement() {
+    for changed in [false, true] {
+        let mut h = make_app();
+        let app = &mut h.app;
+        let ctx = egui::Context::default();
+        app.apply_virtual_commands(
+            &ctx,
+            &[
+                VirtualInputCommand::SelectAll,
+                VirtualInputCommand::InsertText("oops".into()),
+            ],
+        );
+        app.mark_dirty();
+        app.save_now();
+        let mut saved = app.selected_paste.clone().unwrap();
+        saved.content = app.active_snapshot();
+        app.apply_event(CoreEvent::PasteSaved {
+            paste: saved.clone(),
+        });
+        app.set_active_collection(SidebarCollection::Documents);
+        assert!(app.selected_id.is_none());
+        if changed {
+            saved.content = "external change".into();
+        }
+        app.select_loaded_paste(saved);
+        app.apply_virtual_commands(&ctx, &[VirtualInputCommand::Undo]);
+        assert_eq!(
+            app.active_snapshot(),
+            if changed {
+                "external change"
+            } else {
+                "content"
+            }
+        );
+    }
+}
+
+#[test]
 fn empty_collection_clears_saved_selection_and_releases_edit_lock() {
     let mut harness = make_app();
     assert!(harness.app.acquire_paste_lock("alpha"));
@@ -446,7 +484,7 @@ fn empty_collection_clears_saved_selection_and_releases_edit_lock() {
 }
 
 #[test]
-fn hidden_content_draft_remains_locked_until_the_latest_save_ack() {
+fn hidden_content_draft_remains_locked_after_the_latest_save_ack() {
     let mut harness = make_app();
     assert!(harness.app.acquire_paste_lock("alpha"));
     let mut alpha =
@@ -482,13 +520,13 @@ fn hidden_content_draft_remains_locked_until_the_latest_save_ack() {
     harness
         .app
         .apply_event(CoreEvent::PasteSaved { paste: alpha });
-    assert!(harness.app.selected_id.is_none());
+    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     assert_eq!(harness.app.save_status, SaveStatus::Saved);
-    assert!(!harness.app.locks.is_locked("alpha").unwrap());
+    assert!(harness.app.locks.is_locked("alpha").unwrap());
 }
 
 #[test]
-fn hidden_metadata_draft_remains_locked_until_the_latest_save_ack() {
+fn hidden_metadata_draft_remains_locked_after_the_latest_save_ack() {
     let mut harness = make_app();
     assert!(harness.app.acquire_paste_lock("alpha"));
     let mut alpha =
@@ -519,9 +557,9 @@ fn hidden_metadata_draft_remains_locked_until_the_latest_save_ack() {
     harness
         .app
         .apply_event(CoreEvent::PasteMetaSaved { paste: alpha });
-    assert!(harness.app.selected_id.is_none());
+    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     assert!(!harness.app.metadata_dirty);
-    assert!(!harness.app.locks.is_locked("alpha").unwrap());
+    assert!(harness.app.locks.is_locked("alpha").unwrap());
 }
 
 #[test]

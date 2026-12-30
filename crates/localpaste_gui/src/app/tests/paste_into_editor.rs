@@ -68,7 +68,7 @@ fn command_shift_v_uses_caret_only_in_focused_editor_and_appends_elsewhere() {
                     &ctx,
                     vec![egui::Event::WindowFocused(true)],
                 );
-                assert!(!harness.app.virtual_editor_state.has_focus);
+                assert!(harness.app.virtual_editor_state.has_focus);
             }
             "search" => {
                 harness.app.search_focus_requested = true;
@@ -84,7 +84,7 @@ fn command_shift_v_uses_caret_only_in_focused_editor_and_appends_elsewhere() {
         press_paste_into_editor(&mut harness, &ctx, ",");
 
         let expected = match focus {
-            "editor" => "hello, world",
+            "editor" | "deactivated" => "hello, world",
             _ => "hello world\n,",
         };
         assert_eq!(harness.app.active_snapshot(), expected, "{focus}");

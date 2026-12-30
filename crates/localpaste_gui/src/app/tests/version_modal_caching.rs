@@ -389,7 +389,11 @@ fn diff_rows_tint_changed_lines_across_the_pane() {
         request_id,
         diff: localpaste_core::diff::DiffResponse {
             equal: false,
-            unified: vec![" same".into(), "-content".into(), "+beta-content".into()],
+            unified: vec![
+                " same\n".into(),
+                "-content\n".into(),
+                "+beta-content\n".into(),
+            ],
         },
     });
     // Frames a second apart let the window's fade-in finish, so fills are exact.
@@ -579,6 +583,25 @@ fn history_actions_use_the_visible_snapshot_when_an_arrow_arrives_on_release() {
         run_discovery_frame_once(app, &ctx, release);
         if label == "Restore this version" {
             assert_eq!(app.version_ui.history_restore_confirm_target, Some(1));
+            let out = run_frames(3, || run_discovery_frame_once(app, &ctx, vec![]));
+            let _ = rendered_label_center(&out, "Version 1");
+            run_discovery_frame_once(
+                app,
+                &ctx,
+                vec![key_event(egui::Key::ArrowDown, egui::Modifiers::NONE)],
+            );
+            assert_eq!(app.version_ui.history_selected_index, 1);
+            let restore = rendered_label_center(&out, "Restore");
+            click_primary(restore, None, |events| {
+                run_discovery_frame_once(app, &ctx, events)
+            });
+            assert!(harness.cmd_rx.try_iter().any(|cmd| matches!(
+                cmd,
+                CoreCmd::RestoreVersion {
+                    version_id_ms: 1,
+                    ..
+                }
+            )));
         } else {
             assert!(harness.cmd_rx.try_iter().any(|cmd| matches!(
                 cmd,

@@ -76,6 +76,43 @@ fn command_palette_has_toolbar_actions_and_never_dispatches_paste_search() {
 }
 
 #[test]
+fn palette_save_follows_the_highlighted_command_when_duplicate_appears() {
+    let (mut h, _tx) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    let app = &mut h.app;
+    app.select_paste("picked".into());
+    let _ = recv_cmd(&h.cmd_rx);
+    run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::K)]);
+    let index = app
+        .command_palette_actions()
+        .iter()
+        .position(|item| item.label == "Save now")
+        .unwrap();
+    for _ in 0..index {
+        run_discovery_frame_once(
+            app,
+            &ctx,
+            vec![key_event(egui::Key::ArrowDown, egui::Modifiers::NONE)],
+        );
+    }
+    assert_eq!(app.command_palette_selected, index);
+    let mut paste = Paste::new("draft".into(), "Picked".into());
+    paste.id = "picked".into();
+    app.apply_event(CoreEvent::PasteLoaded {
+        paste,
+        selection_epoch: app.active_buffer_epoch,
+    });
+    app.mark_dirty();
+    run_discovery_frame_once(
+        app,
+        &ctx,
+        vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)],
+    );
+    assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual{id,..} if id == "picked"));
+    assert!(app.confirmation.is_none());
+}
+
+#[test]
 fn backup_palette_available_without_a_selection_and_waits_for_saves() {
     let mut harness = make_app();
     let app = &mut harness.app;

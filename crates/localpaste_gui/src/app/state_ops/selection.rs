@@ -144,7 +144,7 @@ impl LocalPasteApp {
             opening.target = EditorOpenTarget::Created(paste_id.clone());
         } else {
             // A History duplicate can finish after another open was accepted.
-            if self.pending_editor_open.is_some() {
+            if self.pending_editor_open.is_some() || self.restore_transition_active() {
                 return;
             }
             self.pending_editor_open = Some(PendingEditorOpen::new(
@@ -158,10 +158,7 @@ impl LocalPasteApp {
             if !paste_listed {
                 self.pin_queued_selection(paste_id);
             }
-            self.notify(
-                "Created new paste; it opens once you close History or Diff.",
-                None,
-            );
+            self.notify("Created a copy. Close History or Diff to open it.", None);
             return;
         }
         // The API can edit the new row between its commit and this reply.
@@ -277,6 +274,18 @@ impl LocalPasteApp {
         self.sync_editor_metadata(&paste);
         self.bump_active_buffer_epoch();
         self.reset_virtual_editor(paste.content.as_str());
+        if let Some(index) = self
+            .closed_histories
+            .iter()
+            .position(|(key, _, _)| key == &id)
+        {
+            // A CLI/API write can replace this body while its edit lock is released.
+            if let Some((_, body, history)) = self.closed_histories.remove(index) {
+                if paste.content == body {
+                    self.virtual_editor_history = history;
+                }
+            }
+        }
         self.clear_highlight_state();
         self.selected_paste = Some(paste);
         if !self.finish_editor_open() {
@@ -284,6 +293,8 @@ impl LocalPasteApp {
         }
         self.save_status = SaveStatus::Saved;
         self.last_edit_at = None;
+        self.metadata_edit_at = None;
+        self.save_failed = false;
         self.save_in_flight = false;
         self.save_request_revision = None;
         self.metadata_save_in_flight = false;
@@ -292,7 +303,25 @@ impl LocalPasteApp {
     }
 
     fn reset_selection_editor_state(&mut self) {
-        self.selected_paste = None;
+        if let Some(paste) = self.selected_paste.take() {
+            let history = std::mem::take(&mut self.virtual_editor_history);
+            if history.retained_bytes() > 0
+                && self.virtual_editor_buffer.rope() == paste.content.as_str()
+            {
+                self.closed_histories
+                    .push_back((paste.id, paste.content, history));
+                while self.closed_histories.len() > 8
+                    || self
+                        .closed_histories
+                        .iter()
+                        .map(|(_, body, history)| body.len() + history.retained_bytes())
+                        .sum::<usize>()
+                        > 32 * 1024 * 1024
+                {
+                    self.closed_histories.pop_front();
+                }
+            }
+        }
         self.edit_name.clear();
         self.edit_language = None;
         self.edit_language_is_manual = false;
@@ -305,6 +334,8 @@ impl LocalPasteApp {
         self.clear_highlight_state();
         self.save_status = SaveStatus::Saved;
         self.last_edit_at = None;
+        self.metadata_edit_at = None;
+        self.save_failed = false;
         self.save_in_flight = false;
         self.save_request_revision = None;
         self.clear_version_view_state();

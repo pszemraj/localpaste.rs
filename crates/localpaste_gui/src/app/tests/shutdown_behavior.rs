@@ -213,6 +213,66 @@ fn on_exit_saves_input_accepted_while_its_paste_loads() {
     }
 }
 
+fn await_saved_close(app: &mut LocalPasteApp, ctx: &egui::Context) {
+    let deadline = Instant::now() + SHUTDOWN_SAVE_FLUSH_TIMEOUT;
+    while Instant::now() < deadline {
+        let output = run_discovery_frame_once(app, ctx, vec![]);
+        if output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Close)
+        {
+            assert_eq!(app.draft_status(), SaveStatus::Saved);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("close never resumed after saving");
+}
+
+#[test]
+fn native_close_keeps_failed_body_or_metadata_available_for_repair() {
+    for metadata in [false, true] {
+        let (mut harness, replies) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        if metadata {
+            app.edit_tags = "waiting".into();
+            app.refresh_metadata_dirty();
+        } else {
+            set_active_content(app, "oversize");
+            app.mark_dirty();
+        }
+        assert_eq!(app.draft_status(), SaveStatus::Dirty);
+        let output = run_full_update_with_input(app, &ctx, native_close_input(vec![]));
+        assert!(output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose));
+        assert_eq!(app.draft_status(), SaveStatus::Saving);
+        replies
+            .send(CoreEvent::Error {
+                source: if metadata {
+                    crate::backend::CoreErrorSource::SaveMetadata
+                } else {
+                    crate::backend::CoreErrorSource::SaveContent
+                },
+                message: "write failed".into(),
+            })
+            .unwrap();
+        let output = run_discovery_frame_once(app, &ctx, vec![]);
+        assert!(!output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Close));
+        assert!(app.deferred_close_started_at.is_none());
+        assert_eq!(app.draft_status(), SaveStatus::Dirty);
+        assert!(app.save_failed);
+        if metadata {
+            assert_eq!(app.edit_tags, "waiting");
+        } else {
+            assert_eq!(app.active_snapshot(), "oversize");
+        }
+    }
+}
+
 #[test]
 fn native_close_drains_ordered_discovery_input_before_persisting() {
     for (title_focus, query_text) in [(false, ""), (true, ""), (false, "query"), (true, "query")] {
@@ -253,18 +313,7 @@ fn native_close_drains_ordered_discovery_input_before_persisting() {
         );
         assert!(!harness.app.deferred_discovery_events.is_empty());
 
-        let mut closed = false;
-        for _ in 0..5 {
-            let output = run_discovery_frame_once(&mut harness.app, &ctx, vec![]);
-            if output.viewport_output[&egui::ViewportId::ROOT]
-                .commands
-                .contains(&egui::ViewportCommand::Close)
-            {
-                closed = true;
-                break;
-            }
-        }
-        assert!(closed, "the original close request must resume");
+        await_saved_close(&mut harness.app, &ctx);
         assert!(harness.app.deferred_discovery_events.is_empty());
         assert_eq!(harness.app.shortcut_help_query, query_text);
         let saved = save_on_exit_and_reopen(harness, &db_path);
@@ -503,18 +552,13 @@ fn native_close_drains_loading_editor_input_before_saving() {
             // unexpected later exit. The user can issue a fresh close normally.
             let output =
                 run_full_update_with_input(&mut harness.app, &ctx, native_close_input(vec![]));
-            assert!(!output.viewport_output[&egui::ViewportId::ROOT]
-                .commands
-                .contains(&egui::ViewportCommand::CancelClose));
-        } else if cut {
-            assert!(close_commands.contains(&egui::ViewportCommand::Close));
-        } else {
-            assert!(!close_commands.contains(&egui::ViewportCommand::Close));
-            let output = run_discovery_frame_once(&mut harness.app, &ctx, vec![]);
             assert!(output.viewport_output[&egui::ViewportId::ROOT]
                 .commands
-                .contains(&egui::ViewportCommand::Close));
+                .contains(&egui::ViewportCommand::CancelClose));
+        } else {
+            assert!(!close_commands.contains(&egui::ViewportCommand::Close));
         }
+        await_saved_close(&mut harness.app, &ctx);
         let saved = save_on_exit_and_reopen(harness, &db_path);
         assert_eq!(saved.content, if cut { "" } else { "existing\ntail!" });
     }

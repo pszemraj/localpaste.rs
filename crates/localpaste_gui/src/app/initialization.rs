@@ -2,10 +2,11 @@
 
 use super::*;
 
-/// Displays a database startup error for desktop launches without a visible console.
-fn show_database_startup_error(error: &localpaste_core::AppError) {
+/// Displays a startup error for desktop launches without a visible console.
+fn show_startup_error(error: &localpaste_core::AppError) {
+    tracing::error!(%error, "LocalPaste startup failed");
     rfd::MessageDialog::new()
-        .set_title("LocalPaste could not open the database")
+        .set_title("LocalPaste could not start")
         .set_level(rfd::MessageLevel::Error)
         .set_description(error.to_string())
         .show();
@@ -24,12 +25,12 @@ impl LocalPasteApp {
     /// Returns an error if the database path is invalid or the underlying store
     /// cannot be opened.
     pub(crate) fn new() -> Result<Self, localpaste_core::AppError> {
-        let mut config = Config::from_env()
-            .map_err(localpaste_core::AppError::StorageMessage)
-            .inspect_err(show_database_startup_error)?;
-        let db = config
-            .open_database()
-            .inspect_err(show_database_startup_error)?;
+        Self::start().inspect_err(show_startup_error)
+    }
+
+    fn start() -> Result<Self, localpaste_core::AppError> {
+        let mut config = Config::from_env().map_err(localpaste_core::AppError::StorageMessage)?;
+        let db = config.open_runtime_database()?;
         let version_history_limit = db.paste_version_retention_limit();
         info!("native GUI opened database at {}", config.db_path);
 
@@ -129,6 +130,7 @@ impl LocalPasteApp {
             command_palette_open: false,
             command_palette_query: String::new(),
             command_palette_selected: 0,
+            command_palette_highlight: None,
             paste_picker_open: false,
             paste_picker_query: String::new(),
             paste_picker_selected_id: None,
@@ -159,6 +161,7 @@ impl LocalPasteApp {
             virtual_editor_buffer: RopeBuffer::new(""),
             virtual_editor_state: VirtualEditorState::default(),
             virtual_editor_history: VirtualEditorHistory::default(),
+            closed_histories: VecDeque::new(),
             virtual_layout: WrapLayoutCache::default(),
             virtual_galley_cache: VirtualGalleyCache::default(),
             virtual_line_scratch: String::new(),
@@ -196,6 +199,11 @@ impl LocalPasteApp {
             backup_pending: false,
             save_status: SaveStatus::Saved,
             last_edit_at: None,
+            metadata_edit_at: None,
+            metadata_save_generation: 0,
+            save_failed: false,
+            confirmation: None,
+            resume_editor_epoch: None,
             save_in_flight: false,
             save_request_revision: None,
             autosave_delay: Duration::from_millis(config.auto_save_interval),

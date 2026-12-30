@@ -7,7 +7,7 @@ use crate::backend::CoreCmd;
 use eframe::egui;
 
 /// Executable actions exposed by the command palette.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CommandPaletteAction {
     NewPaste,
     PasteAsNew,
@@ -71,6 +71,10 @@ impl LocalPasteApp {
                         .desired_width(f32::INFINITY)
                         .muted_hint("Search commands..."),
                 );
+                let previous = self
+                    .command_palette_highlight
+                    .take()
+                    .filter(|(query, _)| *query == self.command_palette_query);
                 if response.changed() {
                     self.command_palette_selected = 0;
                 }
@@ -84,6 +88,14 @@ impl LocalPasteApp {
                 if actions.is_empty() {
                     ui.label("No matching commands");
                     return;
+                }
+                // A body load can insert Duplicate above the highlighted command.
+                // Keep keyboard activation tied to the command the user saw.
+                let retained = previous
+                    .as_ref()
+                    .and_then(|(_, action)| actions.iter().position(|item| &item.action == action));
+                if let Some(index) = retained {
+                    self.command_palette_selected = index;
                 }
                 let down = ui.input_mut(|input| {
                     input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
@@ -99,22 +111,30 @@ impl LocalPasteApp {
                 }
                 self.command_palette_selected =
                     self.command_palette_selected.min(actions.len() - 1);
+                let highlighted = actions[self.command_palette_selected].action.clone();
                 if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                    && (previous.is_none() || retained.is_some() || down || up)
                 {
-                    pending = Some(actions[self.command_palette_selected].action.clone());
+                    pending = Some(highlighted.clone());
                 }
+                self.command_palette_highlight =
+                    Some((self.command_palette_query.clone(), highlighted));
                 egui::ScrollArea::vertical()
                     .max_height(400.0)
                     .show(ui, |ui| {
                         for (index, item) in actions.iter().enumerate() {
                             let selected = index == self.command_palette_selected;
-                            let row = super::list_row(ui, selected, &item.label, &item.hint);
+                            let row = ui
+                                .push_id(&item.label, |ui| {
+                                    super::list_row(ui, selected, &item.label, &item.hint)
+                                })
+                                .inner;
                             if selected
                                 && (down || up || response.changed() || response.gained_focus())
                             {
                                 row.scroll_to_me(None);
                             }
-                            if row.clicked() {
+                            if super::clicked_here(row) {
                                 pending = Some(item.action.clone());
                             }
                         }
@@ -214,7 +234,7 @@ impl LocalPasteApp {
                 self.command_palette_open = false;
             }
             CommandPaletteAction::DeleteSelected => {
-                self.delete_selected();
+                self.confirmation = Some((self.active_buffer_epoch, DraftAction::Delete));
                 self.command_palette_open = false;
             }
             CommandPaletteAction::SaveNow => {

@@ -226,11 +226,8 @@ fn restore_to_version_reprojects_sidebar_filters_without_search_query() {
         vec!["beta"],
         "restore should immediately reproject active language-filter results"
     );
-    assert_eq!(harness.app.selected_id.as_deref(), Some("beta"));
-    match recv_cmd(&harness.cmd_rx) {
-        CoreCmd::GetPaste { id, .. } => assert_eq!(id, "beta"),
-        other => panic!("expected GetPaste command, got {:?}", other),
-    }
+    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
+    assert!(harness.cmd_rx.is_empty());
 }
 
 #[test]
@@ -254,7 +251,9 @@ fn history_restore_confirm_keeps_original_target_after_selection_changes() {
     );
 
     harness.app.version_ui.history_selected_index = 2;
+    harness.app.pending_selection_id = Some("duplicate".into());
     harness.app.restore_selected_history_version();
+    assert!(harness.app.pending_selection_id.is_none());
 
     match recv_cmd(&harness.cmd_rx) {
         CoreCmd::RestoreVersion {

@@ -9,7 +9,6 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 - [ ] Extract the virtual input-routing/control-flow block from `LocalPasteApp::ui` into a dedicated per-frame input pipeline API.
 - [ ] Break `render_virtual_editor_panel` into smaller helpers once the virtual input pipeline is separate.
 - [ ] Combine `active_text_len_bytes`, `active_text_chars`, `active_revision` and `active_snapshot` only if a shared buffer interface makes the editor easier to read or measurably faster.
-- [ ] Add a synthetic same-frame focus-loss + `Ctrl+Delete` regression once the per-frame input pipeline is extracted, so the paste-delete shortcut and editor word-delete ownership stay covered under simultaneous pointer/key input.
 - [ ] Preserve CRLF in [clipboard pastes](gui-notes.md#keyboard-and-navigation-contract). egui-winit normalizes line endings before the app receives the text. Investigate reading the original clipboard text on paste chords as part of [native paste support (#35)](https://github.com/pszemraj/localpaste.rs/issues/35).
 - [ ] Add a muted second sidebar metadata line when a derived handle exists.
 - [ ] Evaluate code-editor-style smart Home behavior for the virtual editor (first non-whitespace <-> column 0) without regressing platform-native line/document key bindings.

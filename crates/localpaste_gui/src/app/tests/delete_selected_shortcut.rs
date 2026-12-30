@@ -39,8 +39,60 @@ fn unfocused_delete_selected_accepts_cmd_backspace_only_on_macos() {
                 let ctx = egui::Context::default();
                 run_discovery_frame_once(&mut harness.app, &ctx, vec![]);
                 press(&mut harness.app, &ctx, key, command(platform, false));
-                assert_eq!(sent_delete(&harness), expected, "{platform:?} {key:?}");
+                assert!(!sent_delete(&harness));
+                assert_eq!(
+                    harness.app.confirmation.is_some(),
+                    expected,
+                    "{platform:?} {key:?}"
+                );
+                let mut repeated = key_event(key, command(platform, false));
+                if let egui::Event::Key { repeat, .. } = &mut repeated {
+                    *repeat = true;
+                }
+                let mut released = key_event(key, command(platform, false));
+                if let egui::Event::Key { pressed, .. } = &mut released {
+                    *pressed = false;
+                }
+                run_discovery_frame_once(&mut harness.app, &ctx, vec![repeated, released]);
+                assert!(!sent_delete(&harness));
+                press(
+                    &mut harness.app,
+                    &ctx,
+                    egui::Key::Escape,
+                    egui::Modifiers::NONE,
+                );
+                assert!(harness.app.confirmation.is_none());
+                if expected {
+                    press(&mut harness.app, &ctx, key, command(platform, false));
+                    let output = run_discovery_frame_once(&mut harness.app, &ctx, vec![]);
+                    let pos = rendered_label_center(&output, "Delete paste");
+                    click_primary(pos, None, |events| {
+                        run_discovery_frame_once(&mut harness.app, &ctx, events)
+                    });
+                    assert!(sent_delete(&harness));
+                }
             }
+        });
+    }
+}
+
+#[test]
+fn editor_click_away_and_delete_in_one_frame_cannot_target_the_paste() {
+    for platform in PLATFORMS {
+        with_platform(platform, || {
+            let (mut harness, _events) = make_app_with_event_tx();
+            let ctx = egui::Context::default();
+            harness.app.focus_editor_next = true;
+            run_discovery_frame_once(&mut harness.app, &ctx, vec![]);
+            assert!(ctx.memory(|m| m.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID))));
+            let pos = egui::pos2(90., 480.);
+            let mut events = primary_pointer_events(pos, true);
+            events.push(key_event(egui::Key::Delete, command(platform, false)));
+            events.extend(primary_pointer_events(pos, false));
+            run_discovery_frame_once(&mut harness.app, &ctx, events);
+            assert!(!ctx.memory(|m| m.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID))));
+            assert!(harness.app.confirmation.is_none());
+            assert!(!sent_delete(&harness));
         });
     }
 }
@@ -94,6 +146,7 @@ fn focused_text_inputs_keep_command_backspace_and_delete_as_text_editing() {
                     press(&mut harness.app, &ctx, key, command(platform, false));
 
                     assert!(!sent_delete(&harness), "{platform:?} {key:?} {owner}");
+                    assert!(harness.app.confirmation.is_none());
                     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
                     if owner == VIRTUAL_EDITOR_ID {
                         // Cmd+Backspace deletes to line start on macOS; Ctrl+Backspace

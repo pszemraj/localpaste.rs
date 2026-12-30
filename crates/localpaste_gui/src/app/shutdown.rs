@@ -31,7 +31,10 @@ impl LocalPasteApp {
     /// Live replay preserves widget ownership and delivers clipboard output before
     /// saving a cut. A stalled load cancels closing without discarding its input.
     pub(super) fn defer_native_close(&mut self, ctx: &egui::Context) {
-        if !self.backup_pending && !self.close_awaits_editor() {
+        if !self.backup_pending
+            && !self.close_awaits_editor()
+            && self.draft_status() == SaveStatus::Saved
+        {
             return;
         }
         // Consume this request once. A UI action can also start work later
@@ -78,17 +81,25 @@ impl LocalPasteApp {
         if self.backup_pending || self.repair_has_queued_input() {
             self.deferred_close_started_at = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        } else if !self.close_awaits_editor() {
+        } else if !self.close_awaits_editor() && self.draft_status() == SaveStatus::Saved {
             self.deferred_close_started_at = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else {
             if started.elapsed() >= SHUTDOWN_SAVE_FLUSH_TIMEOUT {
                 self.deferred_close_started_at = None;
-                self.notify(if self.restore_transition_active() {
+                self.notify(if self.draft_status() != SaveStatus::Saved {
+                    "Close canceled. Check unsaved edits before closing."
+                } else if self.restore_transition_active() {
                     "Close canceled: waiting for restore to finish."
                 } else {
                     "Close canceled: waiting for pending editor input. Try again after the paste loads."
                 }, None);
+            } else if !self.close_awaits_editor() {
+                // A queued write can still fail. Keep the live editor until both
+                // replies cover the latest draft, including input in this frame.
+                if !self.dispatch_deferred_saves() {
+                    self.deferred_close_started_at = None;
+                }
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.request_repaint_after(Duration::from_millis(25));

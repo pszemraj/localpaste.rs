@@ -375,8 +375,8 @@ fn queued_dismissal_preserves_paste_before_native_deactivation_and_finishes_blur
         &ctx,
         vec![egui::Event::WindowFocused(true)],
     );
-    assert!(!harness.app.virtual_editor_state.has_focus);
-    assert!(!ctx.memory(|memory| memory.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID))));
+    assert!(harness.app.virtual_editor_state.has_focus);
+    assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID))));
 }
 
 #[test]

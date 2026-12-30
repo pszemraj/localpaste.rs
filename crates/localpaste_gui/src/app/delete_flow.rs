@@ -56,6 +56,7 @@ impl LocalPasteApp {
                 }
             }
         }
+        self.closed_histories.retain(|(key, _, _)| key != id);
         was_selected
     }
 

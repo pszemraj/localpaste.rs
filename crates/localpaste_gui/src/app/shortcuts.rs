@@ -63,6 +63,7 @@ impl RuntimeShortcut {
             key,
             pressed: true,
             modifiers,
+            repeat,
             ..
         } = event
         else {
@@ -76,7 +77,8 @@ impl RuntimeShortcut {
                 key: expected,
                 mac_key,
             } => {
-                (*key == expected || (mac && *key == mac_key))
+                !repeat
+                    && (*key == expected || (mac && *key == mac_key))
                     && is_plain_command_shortcut(*modifiers)
             }
             ShortcutChord::CommandShift(expected) => {
@@ -116,7 +118,7 @@ pub(crate) const RUNTIME_SHORTCUTS: &[RuntimeShortcut] = &[
         },
         help: ShortcutHelpEntry {
             keys: "Ctrl+Delete (Win/Linux) or Cmd+Backspace/Delete (macOS)",
-            description: "Delete selected paste when text inputs are unfocused",
+            description: "Confirm deletion of the selected paste outside text inputs",
         },
     },
     RuntimeShortcut {

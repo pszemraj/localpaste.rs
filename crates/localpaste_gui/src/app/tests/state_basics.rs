@@ -343,10 +343,11 @@ fn runtime_shortcuts_drive_full_update_state_and_commands() {
         &egui::Context::default(),
         shortcut_raw_input(egui::Key::Delete, primary_command_modifiers()),
     );
-    match recv_cmd(&delete.cmd_rx) {
-        CoreCmd::DeletePaste { id } => assert_eq!(id, "alpha"),
-        other => panic!("expected delete shortcut command, got {:?}", other),
-    }
+    assert_eq!(
+        delete.app.confirmation,
+        Some((delete.app.active_buffer_epoch, DraftAction::Delete))
+    );
+    assert!(delete.cmd_rx.try_recv().is_err());
 }
 
 #[test]

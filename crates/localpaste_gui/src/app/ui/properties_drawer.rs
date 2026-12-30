@@ -352,6 +352,7 @@ pub(super) enum MetadataTextField {
 /// A metadata text field's draft when the field gained focus, kept so Escape can restore it.
 #[derive(Clone, Default)]
 struct FieldDraft {
+    save_generation: u64,
     /// Paste the draft belongs to; a draft captured before another paste loaded is not restored.
     paste_id: Option<String>,
     /// The field's text when it gained focus.
@@ -388,10 +389,9 @@ impl LocalPasteApp {
 
     /// Renders a single-line text field bound to a metadata draft string.
     ///
-    /// Typing dirties metadata. Escape cancels the edit made since the field
-    /// gained focus: the draft returns to its text from that moment, or to the
-    /// loaded paste's value when another paste has loaded since, and
-    /// `metadata_dirty` is recomputed against the loaded paste, so edits made
+    /// Escape restores the value at focus unless a save or another paste
+    /// superseded it. A pending save supplies the new baseline even before
+    /// its acknowledgment arrives. Recompute dirty state so edits made
     /// elsewhere stay staged. egui releases focus on Escape before widgets
     /// render, so the field detects the key by having held focus last frame and
     /// consumes it.
@@ -418,8 +418,17 @@ impl LocalPasteApp {
         if cancelled {
             let restored = ui
                 .data_mut(|data| data.remove_temp::<FieldDraft>(draft_id))
-                .filter(|draft| draft.paste_id == self.selected_id)
+                .filter(|draft| {
+                    draft.paste_id == self.selected_id
+                        && draft.save_generation == self.metadata_save_generation
+                })
                 .map(|draft| draft.value)
+                .or_else(|| {
+                    self.metadata_save_request.as_ref().map(|sent| match field {
+                        MetadataTextField::Name => sent.name.clone(),
+                        MetadataTextField::Tags => sent.tags_csv.clone(),
+                    })
+                })
                 .or_else(|| self.saved_metadata_text(field));
             if let Some(value) = restored {
                 *self.metadata_text_mut(field) = value;
@@ -455,12 +464,14 @@ impl LocalPasteApp {
         ));
         if let Some(value) = before_input.filter(|_| response.gained_focus()) {
             let draft = FieldDraft {
+                save_generation: self.metadata_save_generation,
                 paste_id: self.selected_id.clone(),
                 value,
             };
             ui.data_mut(|data| data.insert_temp(draft_id, draft));
         }
         if response.changed() {
+            self.metadata_edit_at = Some(Instant::now());
             self.metadata_dirty = true;
         }
         (response, cancelled)
@@ -528,6 +539,7 @@ impl LocalPasteApp {
             None => {}
         }
         if language_choice != previous_language_choice {
+            self.metadata_edit_at = Some(Instant::now());
             apply_language_choice(
                 &mut self.edit_language_is_manual,
                 &mut self.edit_language,

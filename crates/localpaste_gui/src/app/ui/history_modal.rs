@@ -253,6 +253,9 @@ impl LocalPasteApp {
             .open(&mut keep_open)
             .fit_to_viewport(ctx, egui::vec2(1080.0, 760.0))
             .show_modal(ctx, |ui| {
+                if self.version_ui.history_restore_confirm_open {
+                    ui.disable();
+                }
                 let restore_transition_active = self.restore_transition_active();
                 let can_go_newer = self.version_ui.history_selected_index > 0;
                 let can_go_older =
@@ -312,10 +315,14 @@ impl LocalPasteApp {
                                     self.version_ui.history_selected_index == row_index;
                                 let label = format_history_row_label(history_label_now, meta);
                                 let response =
-                                    super::list_row(ui, selected_row, &label, "").on_hover_text(
+                                    ui.push_id(meta.version_id_ms, |ui| {
+                                        super::list_row(ui, selected_row, &label, "")
+                                    })
+                                    .inner
+                                    .on_hover_text(
                                         format_history_timestamp(meta.created_at, &Local),
                                     );
-                                if response.clicked() {
+                                if super::clicked_here(response) {
                                     pending_selected_index = Some(row_index);
                                 }
                             }
@@ -421,11 +428,16 @@ impl LocalPasteApp {
             if close_confirm_on_escape {
                 self.version_ui.clear_history_restore_confirm();
             }
-            let mut confirm_open = self.version_ui.history_restore_confirm_open;
-            egui::Window::new("Confirm restore").id(egui::Id::new("Confirm restore"))
-                    .resizable(false)
-                    .open(&mut confirm_open)
-                    .show_modal(ctx, |ui| {
+            let Some(target) = self.version_ui.history_restore_confirm_target else {
+                return;
+            };
+            egui::Modal::new(egui::Id::new("Confirm restore"))
+                    .show(ctx, |ui| {
+                        ui.heading("Confirm restore");
+                        ui.label(format!("Version {target}"));
+                        if let Some(meta) = self.version_ui.history_versions.iter().find(|v| v.version_id_ms == target) {
+                            ui.label(format_history_timestamp(meta.created_at, &Local));
+                        }
                         ui.set_max_width(360.0);
                         ui.label("Restore the selected text and language? Your current title and tags will stay.");
                         ui.label(format!(
@@ -451,9 +463,6 @@ impl LocalPasteApp {
                             }
                         });
                     });
-            if !(confirm_open && self.version_ui.history_restore_confirm_open) {
-                self.version_ui.clear_history_restore_confirm();
-            }
         }
 
         if !self.version_ui.history_modal_open {

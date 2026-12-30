@@ -14,15 +14,35 @@ pub(super) fn normalize_language_filter_value(value: Option<&str>) -> Option<Str
 ///
 /// # Returns
 /// Extension without leading dot, defaulting to `"txt"`.
-pub(super) fn language_extension(language: Option<&str>) -> &'static str {
+pub(in crate::app) fn language_extension(language: Option<&str>) -> &'static str {
     localpaste_core::detection::preferred_extension(language)
+}
+
+/// Append the preferred extension only if the title does not already have it.
+///
+/// # Arguments
+/// - `name`: Current paste title.
+/// - `extension`: Preferred suffix without the dot.
+///
+/// # Returns
+/// A sanitized filename with the requested extension.
+pub(in crate::app) fn export_filename(name: &str, extension: &str) -> String {
+    let safe = sanitize_filename(name);
+    if safe
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(extension))
+    {
+        safe
+    } else {
+        format!("{safe}.{extension}")
+    }
 }
 
 /// Sanitizes a filename candidate for cross-platform export compatibility.
 ///
 /// # Returns
 /// Safe filename with reserved characters replaced by `_`.
-pub(super) fn sanitize_filename(value: &str) -> String {
+fn sanitize_filename(value: &str) -> String {
     let mut out: String = value
         .chars()
         .map(|ch| match ch {
@@ -57,5 +77,8 @@ mod tests {
     fn sanitize_filename_replaces_reserved_chars_and_falls_back() {
         assert_eq!(sanitize_filename("bad<>:\"/\\|?*name"), "bad_________name");
         assert_eq!(sanitize_filename("   "), "localpaste-export");
+        assert_eq!(export_filename("train.py", "py"), "train.py");
+        assert_eq!(export_filename("train.PY", "py"), "train.PY");
+        assert_eq!(export_filename("train.v2", "py"), "train.v2.py");
     }
 }

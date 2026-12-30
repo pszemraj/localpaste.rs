@@ -464,6 +464,8 @@ impl LocalPasteApp {
             self.notify("Restore failed: backend unavailable.", None);
             return;
         }
+        // Restore supersedes a deferred switch to a History duplicate.
+        self.clear_pending_selection_request();
         self.version_ui.begin_history_restore_for(id);
         self.version_ui.clear_history_restore_confirm();
         self.set_status("Restoring selected version...");
@@ -627,7 +629,6 @@ impl LocalPasteApp {
                     // with the canonical backend row that restore produced.
                     self.select_loaded_paste(paste.clone());
                     self.close_history_modal();
-                    self.ensure_selection_after_list_update();
                     self.set_status("Restored the selected version.");
                 }
             }

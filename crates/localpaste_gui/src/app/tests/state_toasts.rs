@@ -193,6 +193,7 @@ fn paste_deleted_toast_carries_undo_action_for_restore_window() {
     });
 
     let toast = harness.app.toasts.back().expect("undo toast");
+    assert!(toast.text.contains("Alpha"));
     assert_eq!(
         toast.action,
         Some(ToastAction::UndoDelete {
@@ -220,7 +221,10 @@ fn paste_deleted_without_undo_token_has_no_undo_action() {
 
     let toast = harness.app.toasts.back().expect("delete toast");
     assert!(toast.action.is_none());
-    assert_eq!(toast.text.as_str(), "Paste deleted. Undo unavailable.");
+    assert_eq!(
+        toast.text.as_str(),
+        "Paste deleted. Undo unavailable. “Alpha”"
+    );
 }
 
 #[test]

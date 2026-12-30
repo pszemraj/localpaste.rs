@@ -59,7 +59,25 @@ fn escape_in_the_title_restores_its_name_and_saves_nothing() {
         "Escape saves nothing"
     );
 
+    // Save establishes a fresh cancel point even before its reply comes back.
+    click_field(&mut harness.app, &ctx, TITLE_INPUT_ID, Some("Z"));
+    let saved = harness.app.edit_name.clone();
+    run_discovery_frame_once(
+        &mut harness.app,
+        &ctx,
+        vec![command_key_event(egui::Key::S)],
+    );
+    assert_eq!(saved_names(&harness.cmd_rx), [Some(saved.clone())]);
+    let _ = press_key(&mut harness.app, &ctx, egui::Key::Escape);
+    assert_eq!(harness.app.edit_name, saved);
+    let mut paste = harness.app.selected_paste.clone().unwrap();
+    paste.name = saved;
+    harness.app.apply_event(CoreEvent::PasteMetaSaved { paste });
+    assert!(!harness.app.metadata_dirty);
+
     // Enter still commits a rename.
+    let mut harness = make_app();
+    let ctx = egui::Context::default();
     click_field(&mut harness.app, &ctx, TITLE_INPUT_ID, None);
     let _ = type_keys(&mut harness.app, &ctx, "Z", KEYSTROKE_GAP);
     let _ = press_key(&mut harness.app, &ctx, egui::Key::Enter);
@@ -306,13 +324,19 @@ fn delete_selected_chord_waits_while_a_popup_is_open() {
                     ..input_at(LANGUAGE_COMBO_FRAME_WIDTH)
                 };
                 let _ = run_full_update_with_input(&mut harness.app, &ctx, chord.clone());
+                let mut release = key_event(key, mac_command);
+                if let egui::Event::Key { pressed, .. } = &mut release {
+                    *pressed = false;
+                }
+                run_discovery_frame_once(&mut harness.app, &ctx, vec![release]);
                 assert!(!delete_sent(&harness.cmd_rx), "Cmd+{key:?} under {popup:?}");
 
-                // Once the popup closes, the chord deletes the selected paste again.
+                assert!(harness.app.confirmation.is_none());
+                // Once the popup closes, the chord can request confirmation again.
                 let _ = press_key(&mut harness.app, &ctx, egui::Key::Escape);
                 let _ = run_full_update_with_input(&mut harness.app, &ctx, chord);
                 assert!(
-                    delete_sent(&harness.cmd_rx),
+                    harness.app.confirmation.is_some() && !delete_sent(&harness.cmd_rx),
                     "Cmd+{key:?} after {popup:?} closes"
                 );
             }

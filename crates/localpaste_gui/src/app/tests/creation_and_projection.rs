@@ -368,7 +368,15 @@ fn new_and_explicit_clipboard_create_keep_the_following_edits_in_order() {
         };
         let initial = if explicit { "foo bar" } else { "" };
         assert_eq!(content, initial);
-        run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("?".into())]);
+        run_discovery_frame_once(
+            app,
+            &ctx,
+            vec![
+                command_key_event(egui::Key::I),
+                egui::Event::Text("?".into()),
+            ],
+        );
+        assert!(app.properties_drawer_open);
         assert_eq!(app.active_snapshot(), "content");
         finish_creation(
             app,

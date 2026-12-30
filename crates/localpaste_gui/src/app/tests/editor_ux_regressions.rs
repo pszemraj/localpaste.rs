@@ -738,7 +738,7 @@ fn native_deactivation_preserves_selection_and_releases_editor_ownership() {
         .commands
         .iter()
         .any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "ont")));
-    assert!(!harness.app.virtual_editor_state.has_focus);
+    assert!(harness.app.virtual_editor_state.has_focus);
     run_full_update(
         &mut harness.app,
         &ctx,
@@ -747,8 +747,11 @@ fn native_deactivation_preserves_selection_and_releases_editor_ownership() {
             egui::Event::Paste("new paste".into()),
         ],
     );
-    assert_eq!(harness.app.virtual_editor_buffer.to_string(), "content");
-    assert!(harness
+    assert_eq!(
+        harness.app.virtual_editor_buffer.to_string(),
+        "cnew pasteent"
+    );
+    assert!(!harness
         .cmd_rx
         .try_iter()
         .any(|cmd| matches!(cmd, CoreCmd::CreatePaste { .. })));

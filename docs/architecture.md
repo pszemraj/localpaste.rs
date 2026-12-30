@@ -82,7 +82,7 @@ For a [manual backup](deployment.md#backups), the backend captures a read transa
 
 [Committed API writes](../crates/localpaste_gui/src/app/api_refresh.rs) invalidate query caches, wake the UI and refresh the sidebar and open picker. Successful GUI writes that change pastes also rerun a nonblank query in the open picker. The GUI requests a sidebar refresh 30 seconds after the last request, or immediately on regaining focus if at least two seconds have passed since that request. Only one list request can be pending at a time. Local writes invalidate older list and search results. Searches also discard results for outdated queries or filters.
 
-[Autosave](../crates/localpaste_gui/src/app/state_ops.rs) sends changed content. [Manual Save](../crates/localpaste_gui/src/app/deferred_saves.rs) sends changed content and metadata in separate commands. The [backend worker](../crates/localpaste_gui/src/backend/worker.rs) checks the editor rope's byte length against [`MAX_PASTE_SIZE`](config_reference.env) before allocating a string for storage. [Shutdown](../crates/localpaste_gui/src/app/shutdown.rs) drains pending saves for up to two seconds and waits up to five seconds for the worker to acknowledge shutdown. The final save is best effort.
+[Autosave](../crates/localpaste_gui/src/app/state_ops.rs) sends changed content and metadata after the editing delay. [Manual Save](../crates/localpaste_gui/src/app/deferred_saves.rs) sends changed content and metadata in separate commands. The [backend worker](../crates/localpaste_gui/src/backend/worker.rs) checks the editor rope's byte length against [`MAX_PASTE_SIZE`](config_reference.env) before allocating a string for storage. A native close request keeps the window alive for up to two seconds while the worker acknowledges both kinds of edits. A failure or timeout cancels the close and leaves the draft available. If the framework has already begun [shutdown](../crates/localpaste_gui/src/app/shutdown.rs), the last flush is best effort. The GUI waits up to five seconds for the worker to acknowledge shutdown.
 
 ```mermaid
 sequenceDiagram
@@ -95,8 +95,8 @@ sequenceDiagram
         W->>DB: commit each save
         W-->>UI: save result
     end
-    opt edits still dirty
-        UI->>W: enqueue final snapshots
+    break native close with unsaved edits
+        UI->>UI: cancel close and retain draft
     end
     UI->>W: request shutdown
     W->>DB: finish queued writes

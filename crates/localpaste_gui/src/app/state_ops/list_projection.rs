@@ -87,10 +87,7 @@ impl LocalPasteApp {
     pub(super) fn keep_sidebar_draft_after_refresh(&self) -> bool {
         self.selected_id.is_some()
             && self.pending_selection_id.is_none()
-            && (self.save_status != SaveStatus::Saved
-                || self.metadata_dirty
-                || self.save_in_flight
-                || self.metadata_save_in_flight)
+            && self.selected_paste.is_some()
             && self.sidebar_rows_filter.as_ref().is_some_and(|filter| {
                 filter.query == self.search_query.trim()
                     && filter.scope == self.search_scope

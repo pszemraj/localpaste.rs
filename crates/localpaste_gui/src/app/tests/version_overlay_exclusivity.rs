@@ -5,7 +5,7 @@ use crossbeam_channel::TryRecvError;
 
 const REENTRY_STATUS: &str = "Close History or Diff before opening another one.";
 const MUTATION_STATUS: &str = "Close History or Diff to create, edit, or delete pastes.";
-const CREATE_DEFERRED_STATUS: &str = "Created new paste; it opens once you close History or Diff.";
+const CREATE_DEFERRED_STATUS: &str = "Created a copy. Close History or Diff to open it.";
 const RESTORE_STATUS: &str = "Restore in progress. The editor is temporarily read-only.";
 
 #[test]

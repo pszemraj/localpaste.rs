@@ -28,7 +28,11 @@ fn paste_meta_saved_refilters_when_selected_paste_leaves_active_scope() {
 
     assert_eq!(harness.app.pastes.len(), 1);
     assert_eq!(harness.app.pastes[0].id, "beta");
-    assert_eq!(harness.app.selected_id.as_deref(), Some("beta"));
+    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
+    harness.app.apply_event(CoreEvent::PasteList {
+        items: harness.app.all_pastes.clone(),
+    });
+    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
 }
 
 #[test]
@@ -243,7 +247,12 @@ fn metadata_save_error_preserves_dirty_state_and_clears_in_flight() {
     let mut harness = make_app();
     harness.app.metadata_dirty = true;
     harness.app.edit_name = "Will Retry".to_string();
-    harness.app.save_metadata_now();
+    assert_eq!(harness.app.draft_status(), SaveStatus::Dirty);
+    harness.app.metadata_edit_at = Some(Instant::now() - harness.app.autosave_delay);
+    harness
+        .app
+        .maybe_autosave_metadata(&egui::Context::default());
+    assert_eq!(harness.app.draft_status(), SaveStatus::Saving);
     let _ = recv_cmd(&harness.cmd_rx);
 
     harness.app.apply_event(CoreEvent::Error {
@@ -474,6 +483,9 @@ fn real_backend_virtual_save_error_updates_ui_state() {
     assert!(matches!(harness.app.save_status, SaveStatus::Dirty));
     assert!(!harness.app.save_in_flight);
     assert!(harness.app.save_request_revision.is_none());
+    harness.app.maybe_autosave();
+    assert!(!harness.app.save_in_flight);
+    assert!(harness.app.save_failed);
     assert_eq!(
         harness
             .app
@@ -966,7 +978,7 @@ fn save_dispatch_send_failure_restores_dirty_state_for_manual_and_autosave_paths
 
         assert!(matches!(app.save_status, SaveStatus::Dirty));
         assert!(!app.save_in_flight);
-        assert!(app.last_edit_at.is_some());
+        assert!(app.last_edit_at.is_none());
         assert_eq!(
             app.status.as_ref().map(|status| status.text.as_str()),
             Some(case.expected_status)

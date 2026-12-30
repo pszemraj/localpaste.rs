@@ -3,9 +3,10 @@
 //! Routine confirmations and progress updates appear in the status bar.
 //! Alerts and actions such as Undo also raise a toast.
 
+use super::state_ops::filters::{export_filename, language_extension};
 use super::{
-    LocalPasteApp, StatusMessage, ToastAction, ToastMessage, DELETE_UNDO_LIMIT, STATUS_TTL,
-    TOAST_LIMIT, TOAST_TTL, UNDO_DELETE_TOAST_TTL,
+    ExportCompletion, LocalPasteApp, StatusMessage, ToastAction, ToastMessage, DELETE_UNDO_LIMIT,
+    STATUS_TTL, TOAST_LIMIT, TOAST_TTL, UNDO_DELETE_TOAST_TTL,
 };
 use crate::backend::CoreCmd;
 use std::time::Instant;
@@ -117,6 +118,43 @@ impl LocalPasteApp {
             self.pending_undo_restore_tokens.insert(undo_token);
             self.set_status("Restoring deleted paste...");
         }
+    }
+
+    /// Starts asynchronous export of the selected paste to a user-chosen file path.
+    pub(super) fn export_selected_paste(&mut self) {
+        let Some(paste_id) = self.selected_paste.as_ref().map(|paste| paste.id.clone()) else {
+            self.notify("Nothing selected to export.", None);
+            return;
+        };
+        if self.export_result_rx.is_some() {
+            self.notify("Export already in progress.", None);
+            return;
+        }
+        let extension = language_extension(self.edit_language.as_deref());
+        let default_name = export_filename(&self.edit_name, extension);
+        let dialog = rfd::FileDialog::new()
+            .set_file_name(default_name.as_str())
+            .add_filter("Text", &[extension]);
+        let Some(path) = dialog.save_file() else {
+            return;
+        };
+
+        let content = self.draft_for_storage().to_string();
+        let path_for_write = path.clone();
+        let completion = ExportCompletion {
+            paste_id,
+            path: path.to_string_lossy().to_string(),
+            result: Ok(()),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.export_result_rx = Some(rx);
+        std::thread::spawn(move || {
+            let mut completion = completion;
+            completion.result =
+                std::fs::write(&path_for_write, content).map_err(|err| err.to_string());
+            let _ = tx.send(completion);
+        });
+        self.set_status("Export started...");
     }
 
     /// Polls asynchronous export completion and reports success/failure to status.

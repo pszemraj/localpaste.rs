@@ -216,11 +216,12 @@ fn paste_saved_reprojects_non_search_results_for_active_language_filter() {
 
     assert_eq!(harness.app.pastes.len(), 1);
     assert_eq!(harness.app.pastes[0].id, "beta");
-    assert_eq!(harness.app.selected_id.as_deref(), Some("beta"));
-    match recv_cmd(&harness.cmd_rx) {
-        CoreCmd::GetPaste { id, .. } => assert_eq!(id, "beta"),
-        other => panic!("unexpected command: {:?}", other),
-    }
+    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
+    assert!(harness.cmd_rx.is_empty());
+    harness.app.all_pastes.clear();
+    assert!(harness.app.has_language_filter_options());
+    harness.app.set_active_language_filter(None);
+    assert!(!harness.app.has_language_filter_options());
 }
 
 #[test]

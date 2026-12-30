@@ -18,11 +18,11 @@ See the [performance runbook](gui-perf-protocol.md#runbook) for trace setup. Set
 | `Ctrl/Cmd+I` | Toggle Properties. |
 | `F1` | Toggle searchable shortcut help. |
 
-Outside text fields and popups, delete the selected paste with `Ctrl+Delete` on Windows and Linux or `Cmd+Backspace` or `Cmd+Delete` on macOS. In the editor, `Ctrl+Delete` and `Ctrl+Backspace` delete the next and previous word on Windows and Linux. On macOS, `Cmd+Backspace` deletes to the start of the line.
+Outside text fields and popups, request deletion of the selected paste with `Ctrl+Delete` on Windows and Linux or `Cmd+Backspace` or `Cmd+Delete` on macOS. Confirm **Delete paste** in the status bar or press `Escape` to cancel. Holding the chord never confirms it. In the editor, `Ctrl+Delete` and `Ctrl+Backspace` delete the next and previous word on Windows and Linux. On macOS, `Cmd+Backspace` deletes to the start of the line.
 
 [Windows treats](https://github.com/emilk/egui/blob/0.36.2/crates/egui-winit/src/lib.rs) `Shift+Delete`, including `Ctrl+Shift+Delete`, as Cut, which requires a selection. On Linux, `Ctrl+Shift+Delete` still deletes the next word.
 
-In the focused editor, `Ctrl/Cmd+A/C/X/Z/Y` select all, copy, cut, undo, and redo. `Ctrl/Cmd+Shift+Z` also redoes. Undoing a deletion, cut, or selection replacement restores the text and its original selection direction. Undo keeps up to 500 steps and 8 MiB of inserted and removed text. The latest edit is always kept, even if it displaces all earlier steps.
+In the focused editor, `Ctrl/Cmd+A/C/X/Z/Y` select all, copy, cut, undo, and redo. `Ctrl/Cmd+Shift+Z` also redoes. Undoing a deletion, cut, or selection replacement restores the text and its original selection direction. Undo keeps up to 500 steps and 8 MiB of inserted and removed text. The latest edit is always kept, even if it displaces all earlier steps. Typing starts a new step at line breaks and after 256 bytes. Switching pastes retains up to eight recent histories within a 32 MiB budget including saved bodies. Reopening a changed body drops its old Undo history.
 
 - `Ctrl/Cmd+V` pastes into the focused editor or text field. Without a focused text input, it creates a paste and puts the caret after the text. Whitespace-only text raises a toast and creates nothing.
 - `Ctrl/Cmd+Shift+V` pastes at the caret in the focused editor. Outside the editor, including the title and sidebar search, it appends on a new last line of the paste being opened, or the current paste if no switch is pending. A refresh keeps that destination. If the paste is gone, the append is canceled. With no open or pending paste, it uses the first visible sidebar row. If no row is visible, it creates a paste. The palette, picker, and help route the text to their own queries.
@@ -33,7 +33,7 @@ In the focused editor, `Ctrl/Cmd+A/C/X/Z/Y` select all, copy, cut, undo, and red
 
 egui-winit sends a Paste event without a V press. LocalPaste reads the ordered `ModifiersChanged` events and records each paste chord before deferring any input. Releasing Ctrl/Cmd or Shift in the same batch preserves the routing above. Native deactivation clears the modifier state. egui-winit normalizes clipboard CRLF to LF. Text submitted through the API or CLI keeps its original line endings.
 
-Outside clicks, other inputs, discovery surfaces, and native deactivation release editor focus. Editor toolbar actions can preserve it. Deactivation applies earlier text and paste events first, keeps the selection, and ends any drag. The last native focus event in the frame decides ownership. While unfocused, `Ctrl/Cmd+C` still copies the editor selection if no other text input has focus. Click the editor to resume typing.
+Outside clicks, other inputs, discovery surfaces, and native deactivation release editor focus. Editor toolbar actions can preserve it. Deactivation applies earlier text and paste events first, keeps the selection, and ends any drag. The last native focus event in the frame decides ownership. While unfocused, `Ctrl/Cmd+C` still copies the editor selection if no other text input has focus. Returning to the window restores editor focus when the same draft is still open and no other control has taken focus.
 
 Uncommitted IME composition replaces the selection on screen. Saves preserve the original text until composition commits. Deactivation or focus moving to a discovery surface cancels composition and restores the original text and selection. Committing records one undoable replacement.
 
@@ -129,9 +129,9 @@ Selection and filter changes reveal the selected row and its date header, if app
 
 Within each date group, gaps above the median receive extra vertical space up to 12 points, scaled by `(gap - median) / (gap + median)`. The calculation uses [the displayed rows](../../crates/localpaste_gui/src/app/ui/sidebar/list.rs) and ignores their absolute age. Space stays empty and unclickable. Search results and rows next to date headers have no extra gaps.
 
-The scope menu and language filter split the row below search. The language filter appears once any paste has a language, offers **All languages**, and combines with [the smart filter](../language-detection.md#filter-and-search-semantics). Smart chips use three rows for time windows, content kinds, and Unfiled or Short. The rows wrap in a narrower sidebar and fit its default width at display scales from 100% to 200%. The minimum window fits six paste rows.
+The scope menu and language filter split the row below search. The language filter appears when any paste has a language or a filter is still active, offers **All languages**, and combines with [the smart filter](../language-detection.md#filter-and-search-semantics). Smart chips use three rows for time windows, content kinds, and Unfiled or Short. The rows wrap in a narrower sidebar and fit its default width at display scales from 100% to 200%. The minimum window fits six paste rows.
 
-A refresh or empty result preserves unsaved work and the edit lock until saving completes. Queued input stays with its target even if a refresh omits its row. Undo restores the deleted paste without interrupting a selection waiting for saves or a body load. Otherwise it saves the current draft, including tags, before opening the restored paste. Selecting the active paste cancels a pending switch unless it would discard [queued input during repair](#keyboard-and-navigation-contract). A repeated load reply cannot overwrite an initialized draft.
+Under unchanged search and filter settings the open draft and its edit lock survive a refresh, even when a save removes its row from the results. Queued input stays with its target even if a refresh omits its row. Undo restores the deleted paste without interrupting a selection waiting for saves or a body load. Otherwise it saves the current draft, including tags, before opening the restored paste. Selecting the active paste cancels a pending switch unless it would discard [queued input during repair](#keyboard-and-navigation-contract). A repeated load reply cannot overwrite an initialized draft.
 
 See [API refresh and polling](../architecture.md#gui-save-pipeline) for when sidebar rows and open-picker results update.
 
@@ -139,7 +139,7 @@ See [API refresh and polling](../architecture.md#gui-save-pipeline) for when sid
 
 Title, language, Apply, and up to three tag chips share the toolbar with Copy, Find, Diff, History, More, and Delete. More contains Copy Link, Duplicate, Export, and Properties. Clicking a tag searches the sidebar. Extra tags use a `+N` chip that shows all tags on hover and opens Properties. In a narrow editor the action group moves to a second row, then each group wraps as needed. Properties is non-modal and leaves the editor available.
 
-Title changes commit on `Enter` or blur. `Escape` in the title, Properties Name, or Tags restores the value from when the field gained focus. Edits elsewhere stay dirty. Metadata saves include [the language](../language-detection.md#normalization-contract) only when it was edited, preserving a language detected while editing titles or tags.
+Title changes commit on `Enter` or blur. The save indicator includes title, language and tags, which also autosave after the editing delay. `Escape` in the title, Properties Name, or Tags cancels changes since focus or the most recent save in that field. Edits elsewhere stay dirty. Metadata saves include [the language](../language-detection.md#normalization-contract) only when it was edited, preserving a language detected while editing titles or tags.
 
 In the toolbar and Properties language menus, type a label prefix to reveal and select a match. Matching ignores case and whitespace and accepts symbols such as `c#` or `c+`. Repeat a character to cycle through matches. For example, `p` cycles through Perl, Plain text and PowerShell, and `a` selects Auto.
 
@@ -193,7 +193,7 @@ Closing the window waits for retained input or an active restore before [saving 
 
 Discovery blocks background New, Paste into Editor, Save, Delete, sidebar focus, and Properties shortcuts. It also cancels delayed **Paste as new paste** replies. Commands chosen in the palette remain available. See [Diff and History restrictions](#diff-and-history-workflows).
 
-Palette, picker, and Diff queries fill their row. [Palette rows](ui-palette.md) show the action and a shortcut or description. Search matches either. Keyboard and query changes keep the selected command visible.
+Palette, picker, and Diff queries fill their row. [Palette rows](ui-palette.md) show the action and a shortcut or description. Search matches either. Keyboard and query changes keep the selected command visible. If a command appears above the selection while a paste loads, `Enter` still runs the highlighted command.
 
 Dispatch, palette hints, and help share a shortcut registry. Help includes app actions and selected navigation, editing, and Find bindings. It omits plain arrows, standard select/copy/cut/undo/redo keys, and palette search terms. Help spells chords per platform, grouping aliases in the row for the primary binding. Search matches descriptions and chords, omits empty sections, and scrolls to the first result on edits. Each open starts at App actions. Clear keeps query focus. Opening Help over History or Diff temporarily hides that window and preserves its state.
 
@@ -201,7 +201,7 @@ The [backup commands](../deployment.md#backups) work with or without a selected 
 
 ### Status and notifications
 
-Routine confirmations and progress appear in the status bar. Warnings, failures, and refused actions also raise a toast and use the status bar's attention color. Deletion offers [Undo](../storage.md#delete-undo-staging) when staging succeeds. Otherwise it reports `Paste deleted. Undo unavailable.`
+A failed save leaves the draft open and pauses retries until another edit or an explicit save. To abandon it, click **Discard edits…** and confirm **Discard unsaved edits**. Routine confirmations and progress appear in the status bar. Warnings, failures, and refused actions also raise a toast and use the status bar's attention color. Deletion names the paste when available and offers [Undo](../storage.md#delete-undo-staging) when staging succeeds. Otherwise it reports `Paste deleted. Undo unavailable.`
 
 Toasts stack above the status bar, newest nearest it. They stay above Diff and History even when one is raised, and below popups, menus, and tooltips. In [`state_feedback.rs`](../../crates/localpaste_gui/src/app/state_feedback.rs), `set_status` updates only the status bar. `notify` also adds a toast and accepts an optional action.
 
@@ -231,8 +231,8 @@ With a paste selected, open **Diff** or **History** in the toolbar. In the comma
 
 **Current working copy** previews the editor, including unsaved edits. Stored versions show age, size and language, such as `3 min ago | 705 B | rust`. After a week the row shows the date. Hover for local save time or select a row for the full timestamp, size and preview.
 
-- **Restore this version** asks for confirmation, shows the retention limit, and applies pending title and tag edits. The selected paste stays read-only until the restore finishes. A failure leaves the draft open. See [restore and duplication](../storage.md#version-history-storage) for what each operation keeps.
-- **Duplicate as New Paste** creates a separate copy of the stored snapshot. Close History to open the copy.
+- **Restore this version** opens a modal confirmation with the version identifier, local save time and retention limit, and applies pending title and tag edits. The selected paste stays read-only until the restore finishes. A failure leaves the draft open. See [restore and duplication](../storage.md#version-history-storage) for what each operation keeps.
+- **Duplicate as New Paste** creates a separate copy of the stored snapshot. Close History to open the copy. Choosing Restore before closing History leaves the restored paste open instead.
 - History pauses autosave through confirmation. Explicit Save and closing the app still save the draft. Closing History resumes autosave. Restore and duplicate act on the snapshot shown when the button is clicked, even if a navigation key arrives in the same frame.
 
 ### Diff

@@ -100,6 +100,14 @@ impl Default for VirtualEditorHistory {
 }
 
 impl VirtualEditorHistory {
+    /// Size of the stored edit payloads on both sides of the history cursor.
+    ///
+    /// # Returns
+    /// The total number of bytes of inserted and deleted text.
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.undo_bytes + self.redo.iter().map(op_bytes).sum::<usize>()
+    }
+
     /// Record a text mutation in undo history.
     pub(crate) fn record_edit(&mut self, edit: RecordedEdit) {
         if edit.deleted.is_empty() && edit.inserted.is_empty() {
@@ -165,7 +173,11 @@ impl VirtualEditorHistory {
             EditIntent::Insert => {
                 // Typing extends text typed over a selection, so one undo
                 // restores that selection; a new replacement starts a step.
-                if !next.deleted.is_empty() {
+                if !next.deleted.is_empty()
+                    || previous.inserted.len() >= 256
+                    || previous.inserted.ends_with(['\r', '\n'])
+                    || next.inserted.contains(['\r', '\n'])
+                {
                     return false;
                 }
                 next.start == previous.after_cursor
@@ -368,6 +380,19 @@ mod tests {
             at: now + Duration::from_millis(10),
         });
         assert_eq!(history.undo_len(), 1);
+        for (i, text) in ["\n", "x"].into_iter().enumerate() {
+            history.record_edit(RecordedEdit {
+                start: 2 + i,
+                deleted: String::new(),
+                inserted: text.into(),
+                intent: EditIntent::Insert,
+                before_cursor: 2 + i,
+                before_anchor: None,
+                after_cursor: 3 + i,
+                at: now + Duration::from_millis(20 + i as u64),
+            });
+        }
+        assert_eq!(history.undo_len(), 3);
     }
 
     #[test]

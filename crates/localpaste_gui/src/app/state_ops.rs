@@ -11,8 +11,8 @@ mod selection_load;
 use super::delete_flow::PickerDeleteOutcome;
 use super::util::parse_tags_csv;
 use super::{
-    EditorOpenPhase, EditorOpenTarget, ExportCompletion, LocalPasteApp, MetadataDraftSnapshot,
-    PendingEditorOpen, SaveStatus, SidebarCollection, ToastAction, BACKEND_EVENT_POLL_INTERVAL,
+    EditorOpenPhase, EditorOpenTarget, LocalPasteApp, MetadataDraftSnapshot, PendingEditorOpen,
+    SaveStatus, SidebarCollection, ToastAction, BACKEND_EVENT_POLL_INTERVAL,
     BACKEND_EVENT_POLL_WINDOW, PALETTE_SEARCH_LIMIT, SEARCH_DEBOUNCE,
 };
 use crate::backend::{CoreCmd, CoreErrorSource, CoreEvent, PasteSummary};
@@ -22,9 +22,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 use tracing::warn;
 
-use self::filters::{
-    language_extension, matches_active_filters, normalize_language_filter_value, sanitize_filename,
-};
+use self::filters::{matches_active_filters, normalize_language_filter_value};
 
 /// Observes native widget copies after egui's selectable-label end-pass writer.
 #[derive(Default)]
@@ -98,6 +96,7 @@ impl LocalPasteApp {
         if ctx.input(|input| input.viewport().visible()) == Some(false) {
             self.maybe_dispatch_search(SearchSurface::Picker);
             self.maybe_dispatch_search(SearchSurface::Sidebar);
+            self.maybe_autosave_metadata(ctx);
             self.maybe_autosave();
         }
         if let Some(delay) = self.backend_event_poll_repaint_after(Instant::now()) {
@@ -261,7 +260,8 @@ impl LocalPasteApp {
         self.save_in_flight = false;
         self.save_status = SaveStatus::Dirty;
         self.save_request_revision = None;
-        self.last_edit_at = Some(Instant::now());
+        self.last_edit_at = None;
+        self.save_failed = true;
         self.notify(format!("{mode} failed: backend unavailable."), None);
         false
     }
@@ -408,9 +408,6 @@ impl LocalPasteApp {
                 }
                 self.maybe_continue_pending_delete();
                 self.try_apply_pending_selection();
-                if self.search_query.trim().is_empty() {
-                    self.ensure_selection_after_list_update();
-                }
             }
             CoreEvent::PasteMetaSaved { paste } => {
                 let requested_metadata = self.metadata_save_request.take();
@@ -434,7 +431,6 @@ impl LocalPasteApp {
                     self.search_last_sent.clear();
                     self.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
                 }
-                self.ensure_selection_after_list_update();
                 self.maybe_continue_pending_delete();
                 self.try_apply_pending_selection();
             }
@@ -517,6 +513,16 @@ impl LocalPasteApp {
                 }
             }
             CoreEvent::PasteDeleted { id, undo_token } => {
+                let name = self
+                    .all_pastes
+                    .iter()
+                    .find(|row| row.id == id)
+                    .map(|row| row.name.as_str())
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or(&id)
+                    .chars()
+                    .take(64)
+                    .collect::<String>();
                 let was_selected = self.apply_paste_deleted(&id);
                 let message = match (was_selected, undo_token.is_some()) {
                     (true, true) => "Paste deleted.",
@@ -525,7 +531,7 @@ impl LocalPasteApp {
                     (false, false) => "Paste deleted; list refreshed. Undo unavailable.",
                 };
                 self.notify(
-                    message,
+                    format!("{message} “{name}”"),
                     undo_token.map(|undo_token| ToastAction::UndoDelete { undo_token }),
                 );
                 self.request_refresh();
@@ -630,6 +636,8 @@ impl LocalPasteApp {
                         }
                         self.cancel_pending_delete();
                         self.metadata_dirty = true;
+                        self.save_failed = true;
+                        self.metadata_edit_at = None;
                         self.metadata_save_in_flight = false;
                         self.metadata_save_request = None;
                         if message.to_ascii_lowercase().contains("metadata") {
@@ -651,6 +659,8 @@ impl LocalPasteApp {
                             self.save_status = SaveStatus::Dirty;
                         }
                         self.save_in_flight = false;
+                        self.save_failed = true;
+                        self.last_edit_at = None;
                         self.save_request_revision = None;
                         self.handle_failed_switch_save(message);
                     }
@@ -695,6 +705,21 @@ impl LocalPasteApp {
         if self.selected_id.is_some() {
             self.save_status = SaveStatus::Dirty;
             self.last_edit_at = Some(Instant::now());
+        }
+    }
+
+    /// A pending typeahead selection can still be cancelled with Escape.
+    pub(super) fn maybe_autosave_metadata(&mut self, ctx: &egui::Context) {
+        if self
+            .metadata_edit_at
+            .is_some_and(|edited| edited.elapsed() >= self.autosave_delay)
+            && !self.metadata_save_in_flight
+            && !self.version_ui.history_modal_open
+            && !self.nav_probe_seed_active()
+            && self.save_block_reason().is_none()
+            && super::ui::InputCombo::active(ctx) != Some(super::ui::InputCombo::Language)
+        {
+            self.save_metadata_now();
         }
     }
 
@@ -746,6 +771,9 @@ impl LocalPasteApp {
             self.set_save_blocked_status();
             return;
         }
+        if !self.metadata_save_in_flight {
+            self.metadata_edit_at = None;
+        }
         if !self.metadata_dirty || self.metadata_save_in_flight {
             return;
         }
@@ -779,48 +807,13 @@ impl LocalPasteApp {
             folder_id: None,
             tags,
         }) {
+            self.save_failed = true;
             self.notify("Metadata save failed: backend unavailable.", None);
             return;
         }
         self.metadata_save_in_flight = true;
         self.metadata_save_request = Some(request);
-    }
-
-    /// Starts asynchronous export of the selected paste to a user-chosen file path.
-    pub(super) fn export_selected_paste(&mut self) {
-        let Some(paste_id) = self.selected_paste.as_ref().map(|paste| paste.id.clone()) else {
-            self.notify("Nothing selected to export.", None);
-            return;
-        };
-        if self.export_result_rx.is_some() {
-            self.notify("Export already in progress.", None);
-            return;
-        }
-        let extension = language_extension(self.edit_language.as_deref());
-        let default_name = format!("{}.{}", sanitize_filename(&self.edit_name), extension);
-        let dialog = rfd::FileDialog::new()
-            .set_file_name(default_name.as_str())
-            .add_filter("Text", &[extension]);
-        let Some(path) = dialog.save_file() else {
-            return;
-        };
-
-        let content = self.draft_for_storage().to_string();
-        let path_for_write = path.clone();
-        let completion = ExportCompletion {
-            paste_id,
-            path: path.to_string_lossy().to_string(),
-            result: Ok(()),
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.export_result_rx = Some(rx);
-        std::thread::spawn(move || {
-            let mut completion = completion;
-            completion.result =
-                std::fs::write(&path_for_write, content).map_err(|err| err.to_string());
-            let _ = tx.send(completion);
-        });
-        self.set_status("Export started...");
+        self.metadata_save_generation = self.metadata_save_generation.wrapping_add(1);
     }
 
     /// Only parse tags the user edited. API tags can contain commas or differ by case.

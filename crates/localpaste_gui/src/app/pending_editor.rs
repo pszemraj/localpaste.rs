@@ -122,6 +122,8 @@ impl PendingInput {
                 Self::Insert
             }
             Some(RuntimeShortcutAction::Save) => Self::Save,
+            // Properties does not take keyboard focus or cancel a pending load.
+            Some(RuntimeShortcutAction::ToggleProperties) => Self::Other,
             Some(RuntimeShortcutAction::NewPaste) => Self::NewPaste,
             // Cmd+Backspace deletes to the line start in an editor.
             Some(RuntimeShortcutAction::DeleteSelected) => Self::Edit,

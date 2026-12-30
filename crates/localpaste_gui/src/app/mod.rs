@@ -108,6 +108,7 @@ pub(crate) struct LocalPasteApp {
     command_palette_open: bool,
     command_palette_query: String,
     command_palette_selected: usize,
+    command_palette_highlight: Option<(String, ui::command_palette::CommandPaletteAction)>,
     paste_picker_open: bool,
     paste_picker_query: String,
     paste_picker_selected_id: Option<String>,
@@ -149,6 +150,8 @@ pub(crate) struct LocalPasteApp {
     virtual_editor_buffer: RopeBuffer,
     virtual_editor_state: VirtualEditorState,
     virtual_editor_history: VirtualEditorHistory,
+    /// Recently closed editors, checked against the newly loaded body before reuse.
+    closed_histories: VecDeque<(String, String, VirtualEditorHistory)>,
     virtual_layout: WrapLayoutCache,
     virtual_galley_cache: VirtualGalleyCache,
     virtual_line_scratch: String,
@@ -194,6 +197,12 @@ pub(crate) struct LocalPasteApp {
     backup_pending: bool,
     save_status: SaveStatus,
     last_edit_at: Option<Instant>,
+    metadata_edit_at: Option<Instant>,
+    metadata_save_generation: u64,
+    save_failed: bool,
+    /// Buffer epoch bound to a destructive action awaiting a pointer confirmation.
+    confirmation: Option<(u64, DraftAction)>,
+    resume_editor_epoch: Option<u64>,
     save_in_flight: bool,
     save_request_revision: Option<u64>,
     autosave_delay: Duration,
@@ -229,6 +238,12 @@ pub(crate) struct LocalPasteApp {
     highlight_trace_enabled: bool,
     nav_probe: Option<nav_probe::NavProbe>,
     nav_probe_applied_commands: Vec<String>,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum DraftAction {
+    Delete,
+    Discard,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -484,6 +499,7 @@ impl eframe::App for LocalPasteApp {
         let max_size = egui::vec2(MAX_WINDOW_SIZE[0], MAX_WINDOW_SIZE[1]);
         enforce_window_bounds(ctx, _frame, &mut self.window_checked, min_size, max_size);
 
+        self.resume_deactivated_editor(ctx);
         self.replay_pending_editor_input(ctx);
 
         self.flush_clipboard_output(ctx);
@@ -594,6 +610,7 @@ impl eframe::App for LocalPasteApp {
                         self.command_palette_open = true;
                         self.command_palette_query.clear();
                         self.command_palette_selected = 0;
+                        self.command_palette_highlight = None;
                         self.close_paste_picker();
                         self.shortcut_help_open = false;
                         self.focus_discovery_input(ctx);
@@ -745,6 +762,8 @@ impl eframe::App for LocalPasteApp {
         }
         if delete_selected_shortcut_pressed
             && !popup_open_pre
+            && !virtual_editor_focus_active_pre
+            && !wants_keyboard_input_before
             && self.should_route_delete_selected_shortcut(Self::keyboard_focus_state(
                 virtual_editor_focus_post,
                 wants_keyboard_input_after,
@@ -753,7 +772,7 @@ impl eframe::App for LocalPasteApp {
             if mutation_shortcut_blocked.is_some() {
                 self.set_mutation_shortcut_blocked_status();
             } else {
-                self.delete_selected();
+                self.confirmation = Some((self.active_buffer_epoch, DraftAction::Delete));
             }
         }
         let keyboard_focus_state = Self::keyboard_focus_state(
@@ -793,6 +812,7 @@ impl eframe::App for LocalPasteApp {
         self.render_toasts(ui);
         self.maybe_dispatch_search(SearchSurface::Picker);
         self.maybe_dispatch_search(SearchSurface::Sidebar);
+        self.maybe_autosave_metadata(ctx);
         self.maybe_autosave();
         // Saturates if the stamp is ahead of the clock instead of panicking.
         let since_refresh = Instant::now().saturating_duration_since(self.last_refresh_at);
@@ -811,7 +831,10 @@ impl eframe::App for LocalPasteApp {
         if refresh_due_in.is_zero() {
             refresh_due_in = EXTERNAL_REFRESH_INTERVAL;
         }
-        let mut repaint_after = if self.save_status == SaveStatus::Dirty {
+        let mut repaint_after = if (self.save_status == SaveStatus::Dirty
+            && self.last_edit_at.is_some())
+            || self.metadata_edit_at.is_some()
+        {
             self.autosave_delay.min(refresh_due_in)
         } else {
             refresh_due_in
