@@ -106,14 +106,31 @@ fn command_shift_v_uses_caret_only_in_focused_editor_and_appends_elsewhere() {
 
 #[test]
 fn command_shift_v_without_open_paste_appends_to_top_paste_after_load() {
-    for existing in ["line one", "line one\n", ""] {
+    for (existing, expected, busy) in [
+        ("line one", "line one\nclip", false),
+        ("line one\n", "line one\nclip", false),
+        ("", "clip", false),
+        ("line one", "line one\nclip", true),
+    ] {
         let (mut harness, _events) = make_app_with_event_tx();
         let ctx = egui::Context::default();
         harness.app.selected_id = None;
         harness.app.selected_paste = None;
         harness.app.reset_virtual_editor("");
 
+        let locks = harness.app.locks.clone();
+        let mutation = busy.then(|| locks.begin_mutation(["alpha"], None).unwrap());
         press_paste_into_editor(&mut harness, &ctx, "clip");
+        if busy {
+            assert!(harness.app.repair_has_queued_input());
+            assert!(harness.app.selected_id.is_none());
+            drop(mutation);
+            run_discovery_frame_once(
+                &mut harness.app,
+                &ctx,
+                vec![command_key_event(egui::Key::S)],
+            );
+        }
 
         let cmds = drain_cmds(&harness);
         assert!(cmds
@@ -125,15 +142,17 @@ fn command_shift_v_without_open_paste_appends_to_top_paste_after_load() {
         load_alpha(&mut harness.app, existing);
         run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
 
-        let expected = match existing {
-            "" => "clip".to_string(),
-            "line one" => "line one\nclip".to_string(),
-            _ => format!("{existing}clip"),
-        };
         assert_eq!(harness.app.active_snapshot(), expected);
-        assert!(harness.app.pending_editor_open.is_none());
         assert!(harness.app.virtual_editor_state.has_focus);
         assert_eq!(harness.app.save_status, SaveStatus::Dirty);
+        if busy {
+            // Retry Save follows the append in its own input slice.
+            run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
+            assert!(
+                matches!(recv_cmd(&harness.cmd_rx), CoreCmd::UpdatePasteVirtual { id, content } if id == "alpha" && content == expected)
+            );
+        }
+        assert!(harness.app.pending_editor_open.is_none());
     }
 }
 

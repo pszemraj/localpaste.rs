@@ -278,12 +278,6 @@ impl LocalPasteApp {
             self.create_new_paste_with_content(texts.concat());
             return;
         };
-        if self.selected_id.as_deref() != Some(id.as_str())
-            && self.pending_selection_id.as_deref() != Some(id.as_str())
-            && !self.select_paste(id.clone())
-        {
-            return;
-        }
         let events = texts.into_iter().map(egui::Event::Paste).collect();
         if let Some(opening) = self
             .pending_editor_open
@@ -301,6 +295,15 @@ impl LocalPasteApp {
             EditorOpenTarget::Append(id.clone()),
             events,
         ));
+        // A fallback row can be busy too. Register the payload before taking
+        // its lock so the same explicit retry owns it as for a sidebar switch.
+        if self.selected_id.as_deref() != Some(id.as_str())
+            && self.pending_selection_id.as_deref() != Some(id.as_str())
+            && !self.select_paste(id.clone())
+        {
+            self.pending_editor_open = None;
+            return;
+        }
         if self
             .selected_paste
             .as_ref()
