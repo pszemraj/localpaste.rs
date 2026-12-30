@@ -124,6 +124,20 @@ impl LocalPasteApp {
     /// # Arguments
     /// - `ctx`: Current popup state, including pending language type-ahead.
     pub(in crate::app) fn maybe_autosave_draft(&mut self, ctx: &egui::Context) {
+        // An occluded window runs logic without a UI pass. Each such wake
+        // consumes the previous timer, including wakes before the deadline.
+        for edit in [
+            self.last_edit_at
+                .filter(|_| self.save_status == SaveStatus::Dirty),
+            self.metadata_edit_at,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(remaining) = self.autosave_delay.checked_sub(edit.elapsed()) {
+                ctx.request_repaint_after(remaining);
+            }
+        }
         if InputCombo::active(ctx) == Some(InputCombo::Language) && self.language_and_body_changed()
         {
             return;

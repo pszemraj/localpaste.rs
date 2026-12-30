@@ -97,6 +97,9 @@ impl LocalPasteApp {
         if ctx.input(|input| input.viewport().visible()) == Some(false) {
             self.maybe_dispatch_search(SearchSurface::Picker);
             self.maybe_dispatch_search(SearchSurface::Sidebar);
+            if let Some(delay) = self.search_repaint_after(Instant::now()) {
+                ctx.request_repaint_after(delay);
+            }
             self.maybe_autosave_draft(ctx);
         }
         if let Some(delay) = self.backend_event_poll_repaint_after(Instant::now()) {

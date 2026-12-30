@@ -834,14 +834,7 @@ impl eframe::App for LocalPasteApp {
         if refresh_due_in.is_zero() {
             refresh_due_in = EXTERNAL_REFRESH_INTERVAL;
         }
-        let mut repaint_after = if (self.save_status == SaveStatus::Dirty
-            && self.last_edit_at.is_some())
-            || self.metadata_edit_at.is_some()
-        {
-            self.autosave_delay.min(refresh_due_in)
-        } else {
-            refresh_due_in
-        };
+        let mut repaint_after = refresh_due_in;
         if let Some(until) = self.search_repaint_after(Instant::now()) {
             repaint_after = repaint_after.min(until);
         }

@@ -241,7 +241,22 @@ fn hidden_logic_reveals_startup_once_without_replaying_editor_input() {
     );
     let before = harness.app.active_snapshot();
     assert!(before.contains("once"));
+    harness.app.autosave_delay = Duration::from_secs(2);
+    harness.app.last_edit_at = Some(Instant::now() - Duration::from_secs(1));
+    harness.app.backend_event_poll_until = None;
+    let (tx, rx) = unbounded();
+    ctx.set_request_repaint_callback(move |info| tx.send(info.delay).unwrap());
     // Hidden logic sees the last displayed frame's events and must not edit again.
-    let _ = ctx.run_logic(&hidden, |ctx| harness.app.logic(ctx, &mut frame));
+    for _ in 0..3 {
+        let _ = ctx.run_logic(&hidden, |ctx| harness.app.logic(ctx, &mut frame));
+    }
+    assert!(rx
+        .try_iter()
+        .any(|delay| !delay.is_zero() && delay <= Duration::from_secs(1)));
     assert_eq!(harness.app.active_snapshot(), before);
+    harness.app.last_edit_at = Some(Instant::now() - harness.app.autosave_delay);
+    let _ = ctx.run_logic(&hidden, |ctx| harness.app.logic(ctx, &mut frame));
+    assert!(harness.cmd_rx.try_iter().any(|cmd| matches!(
+        cmd, CoreCmd::UpdatePasteVirtual { content, .. } if content.to_string() == before
+    )));
 }
