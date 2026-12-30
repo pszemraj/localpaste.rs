@@ -290,7 +290,11 @@ impl LocalPasteApp {
             return;
         };
         let mut failed = opening.waiting_for_retry();
+        // An older clipboard request cannot supply input to this editor. Resolve
+        // each native slice before its paste events move into the replay queue.
+        self.cancel_paste_as_new_intent();
         for events in batches {
+            self.resolve_native_paste_intent(events);
             if failed {
                 if let Some(save) = events.iter().position(|event| {
                     shortcuts::runtime_shortcut_action(event) == Some(RuntimeShortcutAction::Save)

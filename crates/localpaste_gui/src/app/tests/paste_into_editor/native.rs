@@ -189,6 +189,82 @@ fn native_paste_marker_keeps_chord_across_each_discovery_dismissal() {
 }
 
 #[test]
+fn native_shift_paste_supersedes_an_older_paste_as_new_request() {
+    for owner in ["editor", "search", "opening"] {
+        for (cancel, late_reply) in [(false, false), (true, false), (true, true)] {
+            let (mut h, _events) = make_app_with_event_tx();
+            let app = &mut h.app;
+            let ctx = egui::Context::default();
+            app.focus_editor_next = owner == "editor";
+            app.search_focus_requested = owner == "search";
+            native_batch(app, &ctx, vec![]);
+            app.request_paste_as_new(&ctx);
+            if cancel {
+                native_batch(
+                    app,
+                    &ctx,
+                    vec![key_event(egui::Key::F1, egui::Modifiers::NONE)],
+                );
+                native_batch(
+                    app,
+                    &ctx,
+                    vec![key_event(egui::Key::Escape, egui::Modifiers::NONE)],
+                );
+                assert!(matches!(
+                    app.paste_as_new_intent,
+                    PasteAsNewIntent::Canceled(_)
+                ));
+            }
+            if owner == "opening" {
+                native_batch(app, &ctx, vec![command_key_event(egui::Key::N)]);
+            }
+            let mut events = Vec::new();
+            if late_reply {
+                events.push(egui::Event::Paste("stale".into()));
+            }
+            events.extend([
+                egui::Event::ModifiersChanged(command_shift()),
+                egui::Event::Paste("fresh".into()),
+                egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            ]);
+            native_batch(app, &ctx, events);
+            let expected = match owner {
+                "editor" => "freshcontent",
+                "search" => "content\nfresh",
+                _ => {
+                    let CoreCmd::CreatePaste {
+                        request_id,
+                        content,
+                    } = recv_cmd(&h.cmd_rx)
+                    else {
+                        panic!("missing create");
+                    };
+                    finish_creation(
+                        app,
+                        &h.cmd_rx,
+                        Paste::new(content, "New".into()),
+                        Some(request_id),
+                    );
+                    native_batch(app, &ctx, vec![]);
+                    "fresh"
+                }
+            };
+            assert_eq!(
+                app.active_snapshot(),
+                expected,
+                "owner={owner}, cancel={cancel}, late_reply={late_reply}"
+            );
+            assert_eq!(app.search_query, "");
+            assert_eq!(app.paste_as_new_intent, PasteAsNewIntent::Idle);
+            assert!(!h
+                .cmd_rx
+                .try_iter()
+                .any(|cmd| matches!(cmd, CoreCmd::CreatePaste { .. })));
+        }
+    }
+}
+
+#[test]
 fn mixed_native_paste_chords_in_one_batch_keep_separate_owners() {
     for shifted_first in [false, true] {
         let mut harness = make_app();

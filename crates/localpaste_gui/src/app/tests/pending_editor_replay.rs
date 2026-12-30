@@ -312,6 +312,69 @@ fn append_during_repair_preserves_earlier_edits_for_the_same_target() {
 }
 
 #[test]
+fn append_after_failed_creation_waits_for_its_unassigned_target() {
+    for selected in [true, false] {
+        let (mut h, _events) = make_app_with_event_tx();
+        let ctx = egui::Context::default();
+        let app = &mut h.app;
+        if !selected {
+            app.clear_selection();
+            app.all_pastes.clear();
+            app.recompute_visible_pastes();
+        }
+        let before = app.active_snapshot();
+        app.create_new_paste_with_content("original".into());
+        let CoreCmd::CreatePaste {
+            request_id,
+            content,
+        } = recv_cmd(&h.cmd_rx)
+        else {
+            panic!("missing create");
+        };
+        one_frame(app, &ctx, vec![egui::Event::Text(" suffix".into())]);
+        app.apply_event(CoreEvent::PasteCreateFailed {
+            request_id,
+            content,
+            message: "write failed".into(),
+        });
+        one_frame(app, &ctx, vec![command_key_event(egui::Key::F)]);
+        assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new(SEARCH_INPUT_ID))));
+        run_discovery_frame_with_modifiers(
+            app,
+            &ctx,
+            vec![egui::Event::Paste("second".into())],
+            primary_command_modifiers() | egui::Modifiers::SHIFT,
+        );
+        assert!(app.repair_has_queued_input());
+        assert_eq!(app.active_snapshot(), before);
+        assert!(h.cmd_rx.is_empty());
+
+        one_frame(app, &ctx, vec![command_key_event(egui::Key::S)]);
+        let CoreCmd::CreatePaste {
+            request_id,
+            content,
+        } = recv_cmd(&h.cmd_rx)
+        else {
+            panic!("missing retry");
+        };
+        assert!(content.is_empty());
+        let paste = Paste::new(content, "Retried".into());
+        let target = paste.id.clone();
+        finish_creation(app, &h.cmd_rx, paste, Some(request_id));
+        for _ in 0..3 {
+            one_frame(app, &ctx, vec![]);
+        }
+        assert_eq!(app.active_snapshot(), "original suffix\nsecond");
+        assert!(app.pending_editor_open.is_none());
+        one_frame(app, &ctx, vec![command_key_event(egui::Key::S)]);
+        assert!(
+            matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual {id,content}
+            if id == target && content == "original suffix\nsecond")
+        );
+    }
+}
+
+#[test]
 fn choosing_the_queued_paste_in_the_picker_keeps_its_edits_during_repair() {
     let (mut h, _events) = make_app_with_event_tx();
     let ctx = egui::Context::default();

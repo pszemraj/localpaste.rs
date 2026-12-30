@@ -468,6 +468,8 @@ impl eframe::App for LocalPasteApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         Self::stage_native_paste_shortcuts(input, &mut self.native_modifiers);
         self.stage_discovery_input(ctx, input);
+        // Staging can move a payload ahead of its shortcut marker on replay.
+        self.resolve_native_paste_intent(&mut input.events);
         self.stage_pending_append(ctx, &mut input.events);
     }
 
@@ -520,9 +522,6 @@ impl eframe::App for LocalPasteApp {
         let wants_keyboard_input_before = ctx.egui_wants_keyboard_input();
         // An open combo list or menu owns bare keys, though no widget has focus.
         let popup_open_pre = egui::Popup::is_any_open(ctx);
-        // Respect clipboard event order before a newer explicit shortcut can
-        // re-arm intent and replace the canceled request's identity.
-        self.discard_canceled_clipboard_reply(ctx);
         let mut copy_virtual_unfocused = false;
         let mut request_virtual_paste = false;
         let mut plain_paste_shortcut_pressed = false;
@@ -637,9 +636,6 @@ impl eframe::App for LocalPasteApp {
                     if mutation_shortcut_blocked.is_some() && !other_input_owns_paste {
                         self.set_mutation_shortcut_blocked_status();
                     } else {
-                        // A newer plain paste intent should take precedence over any older
-                        // explicit paste-as-new intent still waiting on clipboard payload.
-                        self.cancel_paste_as_new_intent();
                         plain_paste_shortcut_pressed = true;
                     }
                 }
@@ -652,7 +648,6 @@ impl eframe::App for LocalPasteApp {
                             self.set_mutation_shortcut_blocked_status();
                         }
                     } else if !self.editor_owns_paste(ctx) {
-                        self.cancel_paste_as_new_intent();
                         paste_into_editor_pressed = true;
                     }
                 }
@@ -665,7 +660,6 @@ impl eframe::App for LocalPasteApp {
                 }
             }
         }
-        self.discard_canceled_clipboard_reply(ctx);
         ctx.input(|input| {
             if !input.events.is_empty() || input.pointer.any_down() {
                 self.last_interaction_at = Some(Instant::now());

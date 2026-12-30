@@ -130,46 +130,45 @@ impl LocalPasteApp {
         }
     }
 
-    /// Discards a canceled native clipboard reply before any text widget sees it.
+    /// Resolve native clipboard ownership before staging an append or replaying edits.
     ///
     /// Egui paste events carry text without request identity. A newer observed
-    /// paste shortcut therefore supersedes the canceled request; otherwise its
-    /// next payload without a recognized shortcut is discarded within the wait window.
+    /// paste shortcut supersedes any older request. Without a shortcut, a
+    /// canceled request's reply is discarded within the wait window.
     /// A reply arriving with Command held is indistinguishable from a fresh
     /// native shortcut, so the observed shortcut takes precedence.
     ///
     /// # Arguments
-    /// - `ctx`: Context whose native paste events are filtered before rendering.
-    pub(super) fn discard_canceled_clipboard_reply(&mut self, ctx: &egui::Context) {
+    /// - `events`: Native input in arrival order, with paste shortcut markers intact.
+    pub(super) fn resolve_native_paste_intent(&mut self, events: &mut Vec<egui::Event>) {
         if self.keyboard_overlay_open() || self.mutation_shortcut_block_reason().is_some() {
             self.cancel_paste_as_new_intent();
         }
-        let PasteAsNewIntent::Canceled(requested_at) = self.paste_as_new_intent else {
-            return;
-        };
-        ctx.input_mut(|input| {
-            if requested_at.elapsed() >= PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT {
+        let mut suppress = match self.paste_as_new_intent {
+            PasteAsNewIntent::Idle => return,
+            PasteAsNewIntent::Requested(_) => false,
+            PasteAsNewIntent::Canceled(at)
+                if at.elapsed() < PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT =>
+            {
+                true
+            }
+            PasteAsNewIntent::Canceled(_) => {
                 self.paste_as_new_intent = PasteAsNewIntent::Idle;
                 return;
             }
-            let mut suppress = true;
-            let mut discarded = false;
-            input.events.retain(|event| {
-                if matches!(event, egui::Event::Key {
-                    key: egui::Key::V, pressed: true, modifiers, ..
-                } if modifiers.command)
-                {
-                    suppress = false;
-                }
-                if suppress && matches!(event, egui::Event::Paste(_)) {
-                    discarded = true;
-                    return false;
-                }
-                true
-            });
-            if !suppress || discarded {
+        };
+        events.retain(|event| {
+            if matches!(
+                shortcuts::runtime_shortcut_action(event),
+                Some(RuntimeShortcutAction::PlainPaste | RuntimeShortcutAction::PasteIntoEditor)
+            ) {
+                suppress = false;
                 self.paste_as_new_intent = PasteAsNewIntent::Idle;
+            } else if suppress && matches!(event, egui::Event::Paste(_)) {
+                self.paste_as_new_intent = PasteAsNewIntent::Idle;
+                return false;
             }
+            true
         });
     }
 
@@ -274,23 +273,20 @@ impl LocalPasteApp {
         if texts.is_empty() {
             return;
         }
-        let Some(id) = self.editor_paste_target().map(str::to_owned) else {
-            self.create_new_paste_with_content(texts.concat());
-            return;
-        };
-        let events = texts.into_iter().map(egui::Event::Paste).collect();
-        if let Some(opening) = self
-            .pending_editor_open
-            .as_mut()
-            .filter(|opening| opening.id() == Some(id.as_str()))
-        {
-            // An append from outside the editor can arrive while the outgoing
-            // draft needs repair. Keep the earlier edits and their save order.
+        if let Some(opening) = self.pending_editor_open.as_mut() {
+            // A failed creation still owns the next editor even before it gets an id.
+            // A paste from a repair field must follow the queued edits and saves.
+            let events = texts.into_iter().map(egui::Event::Paste).collect();
             opening
                 .input_batches
                 .push_back(EditorInputBatch::Append(events));
             return;
         }
+        let Some(id) = self.editor_paste_target().map(str::to_owned) else {
+            self.create_new_paste_with_content(texts.concat());
+            return;
+        };
+        let events = texts.into_iter().map(egui::Event::Paste).collect();
         self.pending_editor_open = Some(PendingEditorOpen::new(
             EditorOpenTarget::Append(id.clone()),
             events,
