@@ -20,6 +20,7 @@ use axum::{
     routing::{delete, get, post, put},
     Router,
 };
+use localpaste_core::constants::PASTE_LIST_NEXT_CURSOR_HEADER;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -233,7 +234,9 @@ fn create_app_with_cors(state: AppState, allow_public_access: bool, listener_por
                 .layer(DefaultBodyLimit::max(body_limit))
                 .layer(TraceLayer::new_for_http())
                 .layer(CompressionLayer::new())
-                .layer(cors)
+                .layer(
+                    cors.expose_headers([HeaderName::from_static(PASTE_LIST_NEXT_CURSOR_HEADER)]),
+                )
                 .layer(SetResponseHeaderLayer::overriding(
                     header::CONTENT_SECURITY_POLICY,
                     HeaderValue::from_static(CSP_HEADER_VALUE),

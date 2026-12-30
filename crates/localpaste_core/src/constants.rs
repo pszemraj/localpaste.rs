@@ -28,6 +28,10 @@ pub const API_ADDR_FILE_NAME: &str = ".api-addr";
 pub const LOCALPASTE_SERVER_HEADER: &str = "x-localpaste-server";
 /// Response header value used by CLI discovery to identify LocalPaste endpoints.
 pub const LOCALPASTE_SERVER_VALUE: &str = "1";
+/// Header carrying an opaque continuation cursor for the paste list routes.
+pub const PASTE_LIST_NEXT_CURSOR_HEADER: &str = "x-localpaste-next-cursor";
+/// Maximum number of metadata rows returned by a paste list request.
+pub const MAX_PASTE_LIST_PAGE_SIZE: usize = 100;
 
 /// Process-lifetime owner lock file used to detect active writers safely.
 pub const DB_OWNER_LOCK_FILE_NAME: &str = "db.owner.lock";

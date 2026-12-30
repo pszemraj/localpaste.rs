@@ -67,6 +67,7 @@ pub struct CreatePasteRequest {
 
 /// Request payload for updating a paste.
 #[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct UpdatePasteRequest {
     pub content: Option<String>,
     pub name: Option<String>,
@@ -137,6 +138,8 @@ impl From<SearchScope> for ScopedSearchFilter<'_, PasteMeta> {
 pub struct ListQuery {
     pub limit: Option<usize>,
     pub folder_id: Option<String>,
+    /// Continue after a cursor from a previous page of the same list.
+    pub cursor: Option<String>,
 }
 
 /// Metadata row for a persisted historical version of a paste.

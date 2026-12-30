@@ -4,19 +4,22 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{generate, Shell};
 use localpaste_core::diff::{DiffRef, DiffRequest, DiffResponse, EqualResponse};
 use serde_json::Value;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::num::NonZeroU64;
+use std::path::PathBuf;
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 mod discovery;
+mod listing;
+mod new_paste;
 mod output;
 
-use discovery::{
-    api_url_or_exit, normalize_server, resolve_server_with_source, send_or_exit,
-    validate_server_base_or_exit,
-};
+use discovery::{api_url_or_exit, request_error, send_or_exit, Connection};
 #[cfg(test)]
-use discovery::{resolve_server, ServerResolutionSource};
+use discovery::{
+    normalize_server, resolve_server, resolve_server_with_source, ServerResolutionSource,
+};
 use output::{
     ensure_success_or_exit, format_delete_output, format_diff_output, format_equal_output,
     format_get_output, format_summary_output, format_versions_output, paste_id_and_name,
@@ -27,12 +30,11 @@ use output::{
 struct Cli {
     /// Server URL (can also be set via LP_SERVER env var).
     ///
-    /// Resolution order when unset: discovered `.api-addr` endpoint (unless
-    /// `--no-discovery`) then the default local endpoint.
+    /// With no URL, require a discovered GUI endpoint or explicit `--no-discovery`.
     #[arg(short, long, global = true, env = "LP_SERVER")]
     server: Option<String>,
 
-    /// Disable `.api-addr` discovery/probing fallback.
+    /// Choose the default local endpoint when no server URL is given.
     ///
     /// When set, `lpaste` uses only `--server`/`LP_SERVER` or the default
     /// endpoint and performs no discovery network probe.
@@ -67,7 +69,7 @@ enum Commands {
     New {
         /// Read paste content from a file instead of stdin.
         #[arg(short, long)]
-        file: Option<String>,
+        file: Option<PathBuf>,
         /// Optional paste name. When omitted, the server generates one.
         #[arg(short, long)]
         name: Option<String>,
@@ -80,8 +82,11 @@ enum Commands {
     /// List recent paste metadata.
     List {
         /// Maximum number of rows to return.
-        #[arg(short, long, default_value = "10")]
-        limit: usize,
+        #[arg(short, long, default_value = "10", value_parser = clap::value_parser!(u16).range(0..=localpaste_core::constants::MAX_PASTE_LIST_PAGE_SIZE as i64))]
+        limit: u16,
+        /// Follow all pages and list every paste.
+        #[arg(long, conflicts_with = "limit")]
+        all: bool,
     },
     /// Search pastes by full content.
     Search {
@@ -105,10 +110,13 @@ enum Commands {
         /// Search query text.
         query: String,
     },
-    /// Delete a paste by id.
+    /// Permanently delete a paste by id with --yes.
     Delete {
         /// Paste id to delete.
         id: String,
+        /// Confirm permanent deletion of the paste and its version history.
+        #[arg(long)]
+        yes: bool,
     },
     /// List stored historical versions for a paste.
     Versions {
@@ -182,14 +190,15 @@ enum Commands {
 
 enum ApiCommand {
     New {
-        file: Option<String>,
+        file: Option<PathBuf>,
         name: Option<String>,
     },
     Get {
         id: String,
     },
     List {
-        limit: usize,
+        limit: u16,
+        all: bool,
     },
     Search {
         query: String,
@@ -201,6 +210,7 @@ enum ApiCommand {
     },
     Delete {
         id: String,
+        yes: bool,
     },
     Versions {
         id: String,
@@ -255,7 +265,7 @@ fn classify_command(command: Commands) -> Result<ApiCommand, Shell> {
         Commands::Completions { shell } => Err(shell),
         Commands::New { file, name } => Ok(ApiCommand::New { file, name }),
         Commands::Get { id } => Ok(ApiCommand::Get { id }),
-        Commands::List { limit } => Ok(ApiCommand::List { limit }),
+        Commands::List { limit, all } => Ok(ApiCommand::List { limit, all }),
         Commands::Search {
             query,
             case_sensitive,
@@ -272,7 +282,7 @@ fn classify_command(command: Commands) -> Result<ApiCommand, Shell> {
             query,
             case_sensitive: case_sensitive_override(case_sensitive, case_insensitive),
         }),
-        Commands::Delete { id } => Ok(ApiCommand::Delete { id }),
+        Commands::Delete { id, yes } => Ok(ApiCommand::Delete { id, yes }),
         Commands::Versions { id, limit } => Ok(ApiCommand::Versions { id, limit }),
         Commands::GetVersion { id, version_id_ms } => {
             Ok(ApiCommand::GetVersion { id, version_id_ms })
@@ -358,8 +368,14 @@ fn log_timing_parts(timing: bool, label: &str, request: Duration, parse: Option<
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    quiet_on_closed_stdout(run().await)
+async fn main() -> ExitCode {
+    match quiet_on_closed_stdout(run().await) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Treats a reader that closed stdout early (`lpaste get ID | head`) as a normal end of output.
@@ -404,59 +420,30 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Ok(command) => command,
     };
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout.get()))
-        .build()?;
-    let (resolved_server, source) = resolve_server_with_source(server, !no_discovery)?;
-    let server = normalize_server(resolved_server);
-    validate_server_base_or_exit(server.as_str());
-    if timing {
-        eprintln!("[server] resolved via {}", source.as_str());
+    let connect = || {
+        Connection::open(
+            server,
+            !no_discovery,
+            Duration::from_secs(timeout.get()),
+            timing,
+        )
+    };
+    if let ApiCommand::New { file, name } = command {
+        return new_paste::create(file, name, json, timing, connect).await;
     }
+    if let ApiCommand::Delete { id, yes: false } = &command {
+        eprintln!("Delete would permanently remove paste {id} and its history. Rerun with --yes to apply.");
+        std::process::exit(2);
+    }
+    let Connection {
+        client,
+        server,
+        source,
+    } = connect()?;
 
     let mut out = io::stdout();
     match command {
-        ApiCommand::New { file, name } => {
-            let endpoint = api_url_or_exit(&server, "New", &["api", "paste"]);
-            let content = if let Some(path) = file {
-                std::fs::read_to_string(path)?
-            } else {
-                let mut buffer = String::new();
-                io::stdin().read_to_string(&mut buffer)?;
-                buffer
-            };
-
-            let mut body = serde_json::json!({ "content": content });
-            if let Some(n) = name {
-                body["name"] = n.into();
-            }
-
-            let request_start = Instant::now();
-            let res = send_or_exit(
-                client.post(endpoint).json(&body),
-                "New",
-                source,
-                server.as_str(),
-            )
-            .await;
-            let request_elapsed = request_start.elapsed();
-            let res = ensure_success_or_exit(res, "New").await;
-
-            let parse_start = Instant::now();
-            let paste: Value = res.json().await?;
-            let parse_elapsed = parse_start.elapsed();
-
-            log_timing_parts(timing, "new", request_elapsed, Some(parse_elapsed));
-            if json {
-                writeln!(out, "{}", serde_json::to_string_pretty(&paste)?)?;
-            } else {
-                let Some((id, name)) = paste_id_and_name(&paste) else {
-                    eprintln!("New failed: response missing 'id' or 'name' field");
-                    std::process::exit(1);
-                };
-                writeln!(out, "Created: {} ({})", name, id)?;
-            }
-        }
+        ApiCommand::New { .. } => unreachable!("new handles stdin recovery before dispatch"),
         ApiCommand::Get { id } => {
             let endpoint = api_url_or_exit(&server, "Get", &["api", "paste", id.as_str()]);
             let request_start = Instant::now();
@@ -465,7 +452,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let res = ensure_success_or_exit(res, "Get").await;
 
             let parse_start = Instant::now();
-            let paste: Value = res.json().await?;
+            let paste: Value = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
 
             log_timing_parts(timing, "get", request_elapsed, Some(parse_elapsed));
@@ -478,31 +465,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             writeln!(out, "{}", output)?;
         }
-        ApiCommand::List { limit } => {
-            let endpoint = api_url_or_exit(&server, "List", &["api", "pastes", "meta"]);
-            let request_start = Instant::now();
-            let res = send_or_exit(
-                client.get(endpoint).query(&[("limit", limit)]),
-                "List",
+        ApiCommand::List { limit, all } => {
+            let connection = Connection {
+                client,
+                server,
                 source,
-                server.as_str(),
-            )
-            .await;
-            let request_elapsed = request_start.elapsed();
-            let res = ensure_success_or_exit(res, "List").await;
-
-            let parse_start = Instant::now();
-            let pastes: Vec<Value> = res.json().await?;
-            let parse_elapsed = parse_start.elapsed();
-
-            log_timing_parts(timing, "list", request_elapsed, Some(parse_elapsed));
-            let output = match format_summary_output(&pastes, json) {
-                Ok(output) => output,
-                Err(message) => {
-                    eprintln!("List failed: {}", message);
-                    std::process::exit(1);
-                }
             };
+            let output = listing::list(connection, limit, all, json, timing)
+                .await
+                .map_err(|message| format!("List failed: {message}"))?;
             if !output.is_empty() {
                 writeln!(out, "{}", output)?;
             }
@@ -522,7 +493,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let res = ensure_success_or_exit(res, "Search").await;
 
             let parse_start = Instant::now();
-            let pastes: Vec<Value> = res.json().await?;
+            let pastes: Vec<Value> = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
 
             log_timing_parts(timing, "search", request_elapsed, Some(parse_elapsed));
@@ -552,7 +523,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let res = ensure_success_or_exit(res, "Search metadata").await;
 
             let parse_start = Instant::now();
-            let pastes: Vec<Value> = res.json().await?;
+            let pastes: Vec<Value> = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
 
             log_timing_parts(timing, "search-meta", request_elapsed, Some(parse_elapsed));
@@ -567,7 +538,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 writeln!(out, "{}", output)?;
             }
         }
-        ApiCommand::Delete { id } => {
+        ApiCommand::Delete { id, .. } => {
             let endpoint = api_url_or_exit(&server, "Delete", &["api", "paste", id.as_str()]);
             let request_start = Instant::now();
             let res =
@@ -575,7 +546,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let request_elapsed = request_start.elapsed();
             let res = ensure_success_or_exit(res, "Delete").await;
             let parse_start = Instant::now();
-            let response: Value = res.json().await?;
+            let response: Value = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
             log_timing_parts(timing, "delete", request_elapsed, Some(parse_elapsed));
 
@@ -606,7 +577,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let res = ensure_success_or_exit(res, "Versions").await;
 
             let parse_start = Instant::now();
-            let versions: Vec<Value> = res.json().await?;
+            let versions: Vec<Value> = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
             log_timing_parts(timing, "versions", request_elapsed, Some(parse_elapsed));
 
@@ -641,7 +612,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let res = ensure_success_or_exit(res, "Get version").await;
 
             let parse_start = Instant::now();
-            let snapshot: Value = res.json().await?;
+            let snapshot: Value = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
             log_timing_parts(timing, "get-version", request_elapsed, Some(parse_elapsed));
 
@@ -683,7 +654,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let res = ensure_success_or_exit(res, "Diff").await;
 
             let parse_start = Instant::now();
-            let diff: DiffResponse = res.json().await?;
+            let diff: DiffResponse = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
             log_timing_parts(timing, "diff", request_elapsed, Some(parse_elapsed));
 
@@ -727,7 +698,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let res = ensure_success_or_exit(res, "Equal").await;
 
             let parse_start = Instant::now();
-            let equal: EqualResponse = res.json().await?;
+            let equal: EqualResponse = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
             log_timing_parts(timing, "equal", request_elapsed, Some(parse_elapsed));
             let output = match format_equal_output(&equal, json) {
@@ -780,7 +751,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let res = ensure_success_or_exit(res, label).await;
 
             let parse_start = Instant::now();
-            let response: Value = res.json().await?;
+            let response: Value = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
             let timing_label = if preview { "reset-hard preview" } else { route };
             log_timing_parts(timing, timing_label, request_elapsed, Some(parse_elapsed));
@@ -853,7 +824,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let res = ensure_success_or_exit(res, "Duplicate version").await;
 
             let parse_start = Instant::now();
-            let paste: Value = res.json().await?;
+            let paste: Value = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
             log_timing_parts(
                 timing,

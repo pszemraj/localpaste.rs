@@ -3,7 +3,7 @@
 ## Using LocalPaste
 
 - [Quick start and source installation](../README.md#quick-start) or [install a GUI release](release-gui.md)
-- [Connect the CLI](cli-gui-workflows.md), [capture a file](cli-gui-workflows.md#capture-a-file), [compare and recover versions](cli-gui-workflows.md#compare-and-recover-versions) or [export recent pastes](cli-gui-workflows.md#scripted-export-of-recent-pastes)
+- [Connect the CLI](cli-gui-workflows.md), [capture a file](cli-gui-workflows.md#capture-a-file), [compare and recover versions](cli-gui-workflows.md#compare-and-recover-versions) or [export pastes](cli-gui-workflows.md#scripted-export-of-pastes)
 - [Editor shortcuts](dev/gui-notes.md#keyboard-and-navigation-contract), [search and paste picker](dev/gui-notes.md#search-and-paste-picker) and [History](dev/gui-notes.md#history)
 - [Choose or migrate a database](storage.md#choosing-a-database), [undo a deletion](storage.md#delete-undo-staging) or [restore a backup](deployment.md#backups)
 - [Run a background service](deployment.md) and [control API access](security.md)

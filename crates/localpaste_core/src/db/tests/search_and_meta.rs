@@ -31,6 +31,24 @@ fn paste_list_meta_orders_by_updated_and_honors_limit() {
     let every = db.pastes.list_meta(usize::MAX, None).expect("list all");
     let ids: Vec<&str> = every.iter().map(|meta| meta.id.as_str()).collect();
     assert_eq!(ids, [newer_id.as_str(), older_id.as_str()]);
+
+    let mut tied = Paste::new("tied".to_string(), "tied".to_string());
+    tied.updated_at = now;
+    let tied_id = tied.id.clone();
+    db.pastes
+        .create(&tied)
+        .expect("create with matching timestamp");
+    let mut first_two = [newer_id.as_str(), tied_id.as_str()];
+    first_two.sort();
+    let page = db.pastes.list_meta(1, None).expect("first page");
+    assert_eq!(page[0].id, first_two[0]);
+    let cursor = (now.timestamp_millis() as u64, page[0].id.as_str());
+    let tail = db
+        .pastes
+        .list_meta_after(usize::MAX, None, Some(cursor))
+        .expect("next page");
+    let ids: Vec<&str> = tail.iter().map(|meta| meta.id.as_str()).collect();
+    assert_eq!(ids, [first_two[1], older_id.as_str()]);
 }
 
 #[test]

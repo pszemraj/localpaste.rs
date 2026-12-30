@@ -50,6 +50,12 @@ If the GUI is running, skip terminal A. The GUI already serves the API and the [
 localpaste
 ```
 
+If you started the standalone server in terminal A, select its URL in terminal B. A running GUI can be discovered automatically with its database directory.
+
+```bash
+export LP_SERVER=http://127.0.0.1:38411
+```
+
 ```bash
 # Terminal B: create and list pastes
 echo "hello from quickstart" | lpaste new --name "quickstart"

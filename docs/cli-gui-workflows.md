@@ -4,14 +4,14 @@
 
 ## Connect to the running GUI
 
-Run `lpaste` with the same [database directory](storage.md#choosing-a-database) as the GUI. For a custom directory, set `DB_PATH` in both processes. Use an absolute path if they start in different working directories. [Discovery](architecture.md#discovery-and-trust) follows the GUI’s loopback HTTP listener across port changes. If discovery finds no verified listener, `lpaste` falls back to `http://127.0.0.1:38411`. An ambiguous [store selection](storage.md#choosing-a-database) stops discovery with an error.
+Run `lpaste` with the same [database directory](storage.md#choosing-a-database) as the GUI. For a custom directory, set `DB_PATH` in both processes. Use an absolute path if they start in different working directories. [Discovery](architecture.md#discovery-and-trust) follows the GUI’s loopback HTTP listener across port changes. If discovery cannot verify the listener or select a store, `lpaste` exits with an error.
 
 ```bash
 lpaste list --limit 20
 lpaste search-meta fsdp2
 ```
 
-For a non-loopback GUI listener or a standalone server on a custom port, supply a reachable URL with the displayed port. On the same machine, replace `0.0.0.0` with `127.0.0.1` and `[::]` with `[::1]`. `--server` takes precedence over `LP_SERVER`. Either skips discovery. [`PORT` and `BIND`](config_reference.env) only configure the listener.
+For a non-loopback GUI listener or a standalone server, supply a reachable URL with the displayed port. On the same machine, replace `0.0.0.0` with `127.0.0.1` and `[::]` with `[::1]`. `--server` takes precedence over `LP_SERVER`. Either skips discovery. [`PORT` and `BIND`](config_reference.env) only configure the listener.
 
 ```bash
 lpaste --server http://127.0.0.1:3055 list --limit 20
@@ -34,6 +34,16 @@ Pass a UTF-8 file to `new` or [pipe text on stdin](../README.md#server-and-cli).
 
 ```bash
 lpaste --json new --file notes.txt --name "meeting notes"
+```
+
+`new` rejects empty input. When creation from stdin fails, the CLI prints the path to a private temporary file with the captured bytes. For an invalid UTF-8 stream, convert the file to UTF-8 first. If the server may have committed before the response failed, check the store before retrying. After recovery, remove the temporary file.
+
+## Delete a paste
+
+Supply `--yes` to delete a paste and its history permanently. Without `--yes`, the CLI explains the action and exits with status 2 without contacting the server.
+
+```bash
+lpaste delete "<paste-id>" --yes
 ```
 
 ## Search and retrieve pastes
@@ -103,21 +113,20 @@ Release the [edit lock](dev/locking-model.md#error-surface-contract) and run the
 lpaste reset-hard "<paste-id>" "<version-id-ms>" --yes
 ```
 
-## Scripted export of recent pastes
+## Scripted export of pastes
 
-The scripts save `index.json` plus one `<safe-name>--<id>.json` file per paste in `localpaste-export/`, including content and metadata. `list` returns 10 rows by default. These examples request the [maximum of 100 rows](architecture.md#paste-routes). Use a [database backup](deployment.md#backups) for a larger store or for version history.
+The scripts save `index.json` plus one `<safe-name>--<id>.json` file per paste in `localpaste-export/`, including content and metadata. `list` returns 10 rows by default. `list --all` follows every [metadata page](architecture.md#paste-routes). For a stable export, pause edits during the run. Use a [database backup](deployment.md#backups) for a consistent snapshot that includes version history.
 
 ### PowerShell 5.1/7 example
 
 ```powershell
 $outDir = Join-Path (Get-Location) "localpaste-export"
-$limit = 100
 $utf8Encoding = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = $utf8Encoding
 
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-$indexJson = lpaste --json list --limit $limit | Out-String
+$indexJson = lpaste --json list --all | Out-String
 if ($LASTEXITCODE -ne 0) { throw "Could not list pastes" }
 [IO.File]::WriteAllText((Join-Path $outDir "index.json"), $indexJson, $utf8Encoding)
 $items = $indexJson | ConvertFrom-Json
@@ -147,10 +156,9 @@ This version uses `python3` only for JSON parsing and filename sanitization.
 set -euo pipefail
 
 out_dir="$PWD/localpaste-export"
-limit=100
 
 mkdir -p "$out_dir"
-lpaste --json list --limit "$limit" > "$out_dir/index.json"
+lpaste --json list --all > "$out_dir/index.json"
 
 python3 - "$out_dir/index.json" <<'PY' | while IFS=$'\t' read -r paste_id safe_name; do
 import json

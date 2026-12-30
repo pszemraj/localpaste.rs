@@ -130,7 +130,7 @@ stop_server
 
 start_server
 [[ $("$cli" get "$id") == "smoke hello" ]]
-"$cli" delete "$id"
+"$cli" delete "$id" --yes
 [[ $("$cli" --json list) == '[]' ]]
 stop_server
 )
@@ -172,7 +172,7 @@ foreach ($pass in 1, 2) {
         }
         if ((Invoke-Paste get $id | Out-String).Trim() -ne "smoke hello") { throw "Content mismatch" }
         if ($pass -eq 2) {
-            Invoke-Paste delete $id
+            Invoke-Paste delete $id --yes
             if ((Invoke-Paste --json list | Out-String).Trim() -ne "[]") { throw "Expected empty list" }
         }
     } finally {

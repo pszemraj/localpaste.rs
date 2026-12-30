@@ -181,13 +181,6 @@ fn bind_localpaste_discovery(env: &DiscoveryTestEnv) -> (String, LocalpasteProbe
     (discovered, server)
 }
 
-fn assert_resolve_server_falls_back_to_default(label: &str, discovery: &str) {
-    with_discovery_env(label, None, |env| {
-        env.write_discovery(discovery);
-        assert_eq!(resolve_server(None), DEFAULT_CLI_SERVER_URL);
-    });
-}
-
 #[test]
 fn normalize_server_matrix() {
     let cases = [
@@ -647,17 +640,26 @@ fn resolve_server_with_source_matrix_covers_precedence_and_no_discovery_mode() {
 }
 
 #[test]
-fn resolve_server_fallback_matrix_for_invalid_unreachable_and_non_loopback_discovery() {
+fn resolve_server_refuses_absent_invalid_and_non_loopback_discovery() {
     let cases = [
-        ("invalid", "not a url"),
-        // Unknown scheme is parseable but has no known default port, so reachability
-        // check always treats it as unavailable.
-        ("stale", "custom-scheme://discovery-host"),
-        ("non-loopback-host", "http://example.com:45555"),
+        ("absent", None),
+        ("blank", Some("   ")),
+        ("invalid", Some("not a url")),
+        ("unsupported-scheme", Some("custom-scheme://discovery-host")),
+        ("non-loopback-host", Some("http://example.com:45555")),
     ];
 
     for (label, discovery) in cases {
-        assert_resolve_server_falls_back_to_default(label, discovery);
+        with_discovery_env(label, None, |env| {
+            if let Some(discovery) = discovery {
+                env.write_discovery(discovery);
+            }
+            let error = resolve_server_with_source(None, true).unwrap_err();
+            assert!(
+                error.contains("No verified LocalPaste GUI endpoint"),
+                "{label}: {error}"
+            );
+        });
     }
 }
 
@@ -672,7 +674,7 @@ fn discovered_server_file_returns_none_when_reachability_check_fails() {
 }
 
 #[test]
-fn resolve_server_discovery_matrix_handles_absent_blank_and_non_localpaste_endpoints() {
+fn resolve_server_discovery_matrix_accepts_localpaste_and_refuses_unverified_endpoints() {
     with_discovery_env("discovery", None, |env| {
         let (discovered, _server) = bind_localpaste_discovery(env);
         assert_eq!(resolve_server(None), discovered);
@@ -691,7 +693,11 @@ fn resolve_server_discovery_matrix_handles_absent_blank_and_non_localpaste_endpo
     });
     with_discovery_env("non-localpaste", None, |env| {
         let (_discovered, _listener) = bind_reachable_discovery(env);
-        assert_eq!(resolve_server(None), DEFAULT_CLI_SERVER_URL);
+        let error = resolve_server_with_source(None, true).unwrap_err();
+        assert!(
+            error.contains("No verified LocalPaste GUI endpoint"),
+            "{error}"
+        );
     });
 }
 

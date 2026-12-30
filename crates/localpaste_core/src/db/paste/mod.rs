@@ -584,6 +584,32 @@ impl PasteDb {
         limit: usize,
         folder_id: Option<String>,
     ) -> Result<Vec<PasteMeta>, AppError> {
+        self.list_meta_after(limit, folder_id, None)
+    }
+
+    /// List metadata after an exclusive cursor in newest-first index order.
+    ///
+    /// The cursor is the last visible row's nonnegative update time in milliseconds
+    /// and its ID. The ID breaks ties when multiple rows share one timestamp.
+    ///
+    /// # Arguments
+    /// - `limit`: Maximum rows to return.
+    /// - `folder_id`: Optional folder filter.
+    /// - `cursor`: Last visible row from the previous page, if any.
+    ///
+    /// # Returns
+    /// Up to `limit` matching metadata rows.
+    ///
+    /// # Errors
+    /// Returns an error when storage access or deserialization fails.
+    pub fn list_meta_after(
+        &self,
+        limit: usize,
+        folder_id: Option<String>,
+        cursor: Option<(u64, &str)>,
+    ) -> Result<Vec<PasteMeta>, AppError> {
+        use std::ops::Bound::{Excluded, Unbounded};
+
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -595,7 +621,8 @@ impl PasteDb {
         // The index length bounds the allocation, so an unbounded `limit` is safe.
         let indexed = usize::try_from(updated_table.len()?).unwrap_or(usize::MAX);
         let mut metas = Vec::with_capacity(limit.min(indexed));
-        for item in updated_table.iter()? {
+        let start = cursor.map_or(Unbounded, |(millis, id)| Excluded((u64::MAX - millis, id)));
+        for item in updated_table.range((start, Unbounded))? {
             let (key, _) = item?;
             let (_, paste_id) = key.value();
             let Some(meta_guard) = meta_table.get(paste_id)? else {

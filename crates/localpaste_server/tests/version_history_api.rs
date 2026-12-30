@@ -53,6 +53,11 @@ async fn duplicate_version_accepts_an_empty_body_or_a_json_object() {
         .json(&json!(["array name"]))
         .await;
     assert_eq!(invalid.status_code(), StatusCode::BAD_REQUEST);
+    let invalid = server
+        .post(&duplicate_path)
+        .json(&json!({"name": "é".repeat(513)}))
+        .await;
+    assert_eq!(invalid.status_code(), StatusCode::BAD_REQUEST);
     let rows: Vec<serde_json::Value> = server.get("/api/pastes").await.json();
     assert_eq!(rows.len(), 1, "invalid input must not create a duplicate");
 
@@ -69,12 +74,13 @@ async fn duplicate_version_accepts_an_empty_body_or_a_json_object() {
             .is_empty(),
         "bodyless duplicate should still generate a valid paste name"
     );
+    let maximum_name = "é".repeat(512);
     let named = server
         .post(&duplicate_path)
-        .json(&json!({"name": "named duplicate"}))
+        .json(&json!({"name": maximum_name}))
         .await;
     assert_eq!(named.status_code(), StatusCode::OK);
-    assert_eq!(named.json::<serde_json::Value>()["name"], "named duplicate");
+    assert_eq!(named.json::<serde_json::Value>()["name"], maximum_name);
     let empty_object = server.post(&duplicate_path).json(&json!({})).await;
     assert_eq!(empty_object.status_code(), StatusCode::OK);
 }

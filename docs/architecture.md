@@ -50,12 +50,14 @@ The [HTTP handlers](../crates/localpaste_server/src/handlers/paste.rs), GUI back
 | --- | --- |
 | `POST /api/paste` | Create a paste from JSON with a required `content` string. Optional fields include `name`, `tags` and [language settings](language-detection.md#detection-flow). |
 | `GET /api/paste/:id` | Return the full paste, including its body. |
-| `PUT /api/paste/:id` | Apply the supplied fields to the current paste. An edit and a [folder move](dev/locking-model.md#write-order) can share the same request. |
+| `PUT /api/paste/:id` | Apply the supplied fields to the current paste. Unknown fields return `422 Unprocessable Entity` and leave the paste unchanged. An edit and a [folder move](dev/locking-model.md#write-order) can share the same request. |
 | `DELETE /api/paste/:id` | [Permanently delete the paste and its history](storage.md#delete-undo-staging). |
 | `GET /api/pastes` or `GET /api/pastes/meta` | List [metadata](storage.md#tables-and-projections), newest update first. |
 | `GET /api/search?q=...` or `GET /api/search/meta?q=...` | [Search](language-detection.md#search-matching-and-ranking) using `q` and optional `language` and `case_sensitive`. Only the first route searches bodies. Both return metadata. |
 
-List and search accept `limit` (default 50, maximum 100) without pagination. The routes without `/meta` also return `x-localpaste-response-shape: meta-only`. Successful responses include deprecation headers for folder routes, nonblank folder filters and paste writes that supply a `folder_id` value.
+List and search accept `limit` (default 50, maximum 100). On a list response with more rows available, pass the value of the `X-LocalPaste-Next-Cursor` header as the URL-encoded `cursor` query parameter on the next request with the same filter. Each page reflects the store when requested. The routes without `/meta` also return `x-localpaste-response-shape: meta-only`. Successful responses include deprecation headers for folder routes, nonblank folder filters and paste writes that supply a `folder_id` value.
+
+The HTTP create, update and duplicate routes accept names up to 1,024 UTF-8 bytes. An explicit empty content string in a create request is valid.
 
 ### Versions and comparisons
 
@@ -133,7 +135,7 @@ sequenceDiagram
             alt probe valid
                 CLI->>API: use discovered endpoint
             else missing, invalid or stale
-                CLI->>API: use default loopback endpoint
+                CLI->>CLI: report error and stop
             end
         end
     end
@@ -141,4 +143,4 @@ sequenceDiagram
 
 Discovered endpoints must use HTTP with a loopback host and return `200` from `/api/pastes/meta?limit=1` with JSON content type, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `x-localpaste-server: 1` headers.
 
-The probe must receive complete headers within 16 KiB. It uses 250 ms timeouts for connection, read and write operations. The headers identify a compatible API but do not authenticate the local process.
+The probe must receive complete headers within 16 KiB. It uses 250 ms timeouts for connection, read and write operations. The headers identify a compatible API but do not authenticate the local process. The CLI connects directly to the chosen endpoint, ignoring system and environment proxy settings and refusing HTTP redirects.

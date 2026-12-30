@@ -4,6 +4,57 @@ use localpaste_core::{DEFAULT_CLI_SERVER_URL, LOCALPASTE_SERVER_HEADER, LOCALPAS
 use std::io::{BufRead, BufReader, Read, Write};
 use std::time::Duration;
 
+/// An HTTP client and the only server selected for this invocation.
+pub(super) struct Connection {
+    pub client: reqwest::Client,
+    pub server: String,
+    pub source: ServerResolutionSource,
+}
+
+impl Connection {
+    /// Resolve and validate the endpoint before building a client that connects directly.
+    ///
+    /// # Arguments
+    /// - `server`: Explicit endpoint, when supplied.
+    /// - `allow_discovery`: Whether to require GUI discovery when there is no explicit endpoint.
+    /// - `timeout`: Deadline for each HTTP request, including its response body.
+    /// - `timing`: Whether to print the resolution source.
+    ///
+    /// # Returns
+    /// A client and its resolved server endpoint.
+    ///
+    /// # Errors
+    /// Returns an error if discovery, URL validation or client construction fails.
+    pub(super) fn open(
+        server: Option<String>,
+        allow_discovery: bool,
+        timeout: Duration,
+        timing: bool,
+    ) -> Result<Self, String> {
+        let (server, source) = resolve_server_with_source(server, allow_discovery)?;
+        let server = normalize_server(server);
+        let url = api_url(&server, &[])?;
+        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+            return Err("Server URL must use HTTP or HTTPS and include a host.".to_string());
+        }
+        let client = reqwest::Client::builder()
+            // A paste may contain secrets. Send it directly to the chosen endpoint.
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .build()
+            .map_err(|err| format!("Could not initialize HTTP client: {err}"))?;
+        if timing {
+            eprintln!("[server] resolved via {}", source.as_str());
+        }
+        Ok(Self {
+            client,
+            server,
+            source,
+        })
+    }
+}
+
 /// Builds an API URL by appending path segments to a validated server base URL.
 ///
 /// # Arguments
@@ -195,14 +246,13 @@ where
     if trimmed.is_empty() {
         return None;
     }
-    // Treat stale or hijacked discovery entries as absent so the CLI can
-    // fall back to the default endpoint unless the discovered service
-    // positively identifies as a LocalPaste API.
-    let url = reqwest::Url::parse(trimmed).ok()?;
+    // An unverified entry must never be used as the destination for paste content.
+    let server = normalize_server(trimmed.to_string());
+    let url = reqwest::Url::parse(&server).ok()?;
     if !is_reachable(&url) {
         return None;
     }
-    Some(trimmed.to_string())
+    Some(server)
 }
 
 fn discovered_server_from_file() -> Result<Option<String>, String> {
@@ -253,7 +303,53 @@ pub(super) fn default_resolution_connect_hint(
     }
 }
 
-/// Sends a request or exits with connection diagnostics that include endpoint resolution source.
+/// Describe request and response-read timeouts explicitly in the CLI.
+///
+/// # Returns
+/// The error text with a timeout prefix when the request exceeded its deadline.
+pub(super) fn request_error(err: reqwest::Error) -> String {
+    if err.is_timeout() {
+        format!("request timed out: {err}")
+    } else {
+        err.to_string()
+    }
+}
+
+/// Sends a request and adds endpoint resolution details to connection errors.
+///
+/// # Arguments
+/// - `request`: Prepared request to send.
+/// - `source`: How the endpoint was chosen.
+/// - `server`: Resolved endpoint for diagnostics.
+///
+/// # Returns
+/// The HTTP response, regardless of status.
+///
+/// # Errors
+/// Returns the request error text, with a connection hint where applicable.
+pub(super) async fn send(
+    request: reqwest::RequestBuilder,
+    source: ServerResolutionSource,
+    server: &str,
+) -> Result<reqwest::Response, String> {
+    request.send().await.map_err(|err| {
+        let connect = err.is_connect();
+        let mut message = request_error(err);
+        if connect {
+            message.push_str(&format!(
+                "\nCould not connect to '{server}' (resolved via {}).",
+                source.as_str()
+            ));
+            if let Some(hint) = default_resolution_connect_hint(source) {
+                message.push('\n');
+                message.push_str(hint);
+            }
+        }
+        message
+    })
+}
+
+/// Sends a request or exits after reporting the error.
 ///
 /// # Arguments
 /// - `request`: Request builder ready to send.
@@ -269,21 +365,10 @@ pub(super) async fn send_or_exit(
     source: ServerResolutionSource,
     server: &str,
 ) -> reqwest::Response {
-    match request.send().await {
+    match send(request, source, server).await {
         Ok(response) => response,
-        Err(err) => {
-            eprintln!("{} failed: {}", action, err);
-            if err.is_connect() {
-                eprintln!(
-                    "{} failed: could not connect to '{}' (resolved via {}).",
-                    action,
-                    server,
-                    source.as_str()
-                );
-                if let Some(hint) = default_resolution_connect_hint(source) {
-                    eprintln!("{}", hint);
-                }
-            }
+        Err(message) => {
+            eprintln!("{action} failed: {message}");
             std::process::exit(1);
         }
     }
@@ -299,7 +384,7 @@ pub(super) async fn send_or_exit(
 /// The resolved server URL and the source used to choose it.
 ///
 /// # Errors
-/// Returns an error if discovery cannot choose between default stores.
+/// Returns an error if discovery cannot select a store or verify its listener.
 pub(super) fn resolve_server_with_source(
     server: Option<String>,
     allow_discovery: bool,
@@ -308,9 +393,11 @@ pub(super) fn resolve_server_with_source(
         return Ok((explicit, ServerResolutionSource::Explicit));
     }
     if allow_discovery {
-        if let Some(discovered) = discovered_server_from_file()? {
-            return Ok((discovered, ServerResolutionSource::Discovery));
-        }
+        return discovered_server_from_file()?
+            .map(|discovered| (discovered, ServerResolutionSource::Discovery))
+            .ok_or_else(|| {
+                "No verified LocalPaste GUI endpoint for this store. Set --server (or LP_SERVER), or use --no-discovery to choose the default endpoint.".to_string()
+            });
     }
     Ok((
         DEFAULT_CLI_SERVER_URL.to_string(),
@@ -328,12 +415,4 @@ pub(super) fn resolve_server_with_source(
 /// Panics if a test selects conflicting default stores.
 pub(super) fn resolve_server(server: Option<String>) -> String {
     resolve_server_with_source(server, true).unwrap().0
-}
-
-/// Validates that a resolved server can be used as a base URL, exiting on failure.
-pub(super) fn validate_server_base_or_exit(server: &str) {
-    if let Err(message) = api_url(server, &[]) {
-        eprintln!("Server resolution failed: {}", message);
-        std::process::exit(1);
-    }
 }

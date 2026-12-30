@@ -22,6 +22,30 @@ fn error_message_for_response(status: reqwest::StatusCode, body: &str) -> String
     body.to_string()
 }
 
+/// Returns a successful response or formats the server error.
+///
+/// # Returns
+/// The original response when the status is successful.
+///
+/// # Errors
+/// Returns the error status and response body, if available.
+pub(super) async fn ensure_success(res: reqwest::Response) -> Result<reqwest::Response, String> {
+    let status = res.status();
+    if status.is_success() {
+        return Ok(res);
+    }
+
+    let body = match res.text().await {
+        Ok(body) => body,
+        Err(err) => format!(
+            "failed to read error response body: {}",
+            super::discovery::request_error(err)
+        ),
+    };
+    let message = error_message_for_response(status, &body);
+    Err(format!("({status}): {message}"))
+}
+
 /// Returns a successful response or exits after printing the server error body.
 ///
 /// # Arguments
@@ -34,18 +58,13 @@ pub(super) async fn ensure_success_or_exit(
     res: reqwest::Response,
     action: &str,
 ) -> reqwest::Response {
-    let status = res.status();
-    if status.is_success() {
-        return res;
+    match ensure_success(res).await {
+        Ok(response) => response,
+        Err(message) => {
+            eprintln!("{action} failed {message}");
+            std::process::exit(1);
+        }
     }
-
-    let body = match res.text().await {
-        Ok(body) => body,
-        Err(err) => format!("failed to read error response body: {}", err),
-    };
-    let message = error_message_for_response(status, &body);
-    eprintln!("{} failed ({}): {}", action, status, message);
-    std::process::exit(1);
 }
 
 /// Reads the required id/name fields from a paste JSON object.

@@ -4,6 +4,7 @@
 pub mod support;
 
 use axum::http::StatusCode;
+use localpaste_core::constants::PASTE_LIST_NEXT_CURSOR_HEADER;
 use localpaste_server::LockOwnerId;
 use serde_json::json;
 use support::{
@@ -44,6 +45,18 @@ async fn test_paste_lifecycle() {
     assert_eq!(retrieved["content"], "Hello, World!");
     assert_eq!(retrieved["name"], "test-paste");
 
+    let rejected_update = server
+        .put(&format!("/api/paste/{paste_id}"))
+        .json(&json!({"content": "must remain unchanged", "nmae": "misspelled"}))
+        .await;
+    assert_eq!(
+        rejected_update.status_code(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let unchanged: serde_json::Value = server.get(&format!("/api/paste/{paste_id}")).await.json();
+    assert_eq!(unchanged["content"], "Hello, World!");
+    assert_eq!(unchanged["name"], "test-paste");
+
     // Update the paste
     let update_response = server
         .put(&format!("/api/paste/{}", paste_id))
@@ -58,6 +71,20 @@ async fn test_paste_lifecycle() {
     assert_eq!(updated["content"], "Updated content");
     assert_eq!(updated["name"], "updated-paste");
 
+    let overlong_name = "é".repeat(513);
+    let rejected_create = server
+        .post("/api/paste")
+        .json(&json!({"content": "must not create a paste", "name": overlong_name}))
+        .await;
+    assert_eq!(rejected_create.status_code(), StatusCode::BAD_REQUEST);
+    let rejected_update = server
+        .put(&format!("/api/paste/{paste_id}"))
+        .json(&json!({"name": overlong_name}))
+        .await;
+    assert_eq!(rejected_update.status_code(), StatusCode::BAD_REQUEST);
+    let unchanged: serde_json::Value = server.get(&format!("/api/paste/{paste_id}")).await.json();
+    assert_eq!(unchanged["name"], "updated-paste");
+
     // Delete the paste
     let delete_response = server.delete(&format!("/api/paste/{}", paste_id)).await;
 
@@ -67,6 +94,47 @@ async fn test_paste_lifecycle() {
     let get_deleted = server.get(&format!("/api/paste/{}", paste_id)).await;
 
     assert_eq!(get_deleted.status_code(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_paste_list_continues_beyond_the_metadata_page_cap() {
+    let (server, _locks) = setup_test_server();
+    let mut ids = std::collections::HashSet::new();
+    for i in 0..102 {
+        let response = server
+            .post("/api/paste")
+            .json(&json!({"content": "page item", "name": format!("paste {i}")}))
+            .await;
+        assert_eq!(response.status_code(), StatusCode::OK);
+        let paste: serde_json::Value = response.json();
+        ids.insert(paste["id"].as_str().unwrap().to_owned());
+    }
+
+    let response = server.get("/api/pastes?limit=101").await;
+    assert_eq!(response.status_code(), StatusCode::OK);
+    let page: Vec<localpaste_core::models::paste::PasteMeta> = response.json();
+    assert_eq!(page.len(), 100);
+    let last = page.last().unwrap();
+    let cursor = format!("{}:{}", last.updated_at.timestamp_millis(), last.id);
+    response.assert_header(PASTE_LIST_NEXT_CURSOR_HEADER, &cursor);
+    for row in page {
+        assert!(ids.remove(&row.id), "repeated ID: {}", row.id);
+    }
+
+    let response = server
+        .get(&format!("/api/pastes/meta?limit=2&cursor={cursor}"))
+        .await;
+    assert_eq!(response.status_code(), StatusCode::OK);
+    assert!(!response.contains_header(PASTE_LIST_NEXT_CURSOR_HEADER));
+    let page: Vec<localpaste_core::models::paste::PasteMeta> = response.json();
+    assert_eq!(page.len(), 2);
+    for row in page {
+        assert!(ids.remove(&row.id), "repeated ID: {}", row.id);
+    }
+    assert!(ids.is_empty(), "omitted IDs: {ids:?}");
+
+    let invalid = server.get("/api/pastes/meta?cursor=invalid").await;
+    assert_eq!(invalid.status_code(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

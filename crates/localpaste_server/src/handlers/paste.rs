@@ -9,6 +9,7 @@ use axum::{
     response::Response,
     Json,
 };
+use localpaste_core::constants::{MAX_PASTE_LIST_PAGE_SIZE, PASTE_LIST_NEXT_CURSOR_HEADER};
 use localpaste_core::detection::auto_detect_language;
 use localpaste_core::diff::{DiffRequest, DiffResponse, EqualResponse};
 use localpaste_core::folder_ops::map_missing_folder_for_request;
@@ -17,6 +18,27 @@ use localpaste_core::validation::ensure_paste_content_size;
 
 const RESPONSE_SHAPE_HEADER: &str = "x-localpaste-response-shape";
 const META_RESPONSE_SHAPE: &str = "meta-only";
+const MAX_PASTE_NAME_BYTES: usize = 1024;
+
+fn validate_optional_name(name: Option<&str>) -> Result<(), AppError> {
+    if name.is_some_and(|name| name.len() > MAX_PASTE_NAME_BYTES) {
+        return Err(AppError::BadRequest(format!(
+            "Paste name exceeds {MAX_PASTE_NAME_BYTES} UTF-8 bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_list_cursor(cursor: &str) -> Result<(u64, &str), AppError> {
+    cursor
+        .split_once(':')
+        .and_then(|(millis, id)| {
+            let millis = millis.parse().ok()?;
+            (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_graphic()))
+                .then_some((millis, id))
+        })
+        .ok_or_else(|| AppError::BadRequest("Invalid paste list cursor".into()))
+}
 
 enum MetadataQuery {
     List(ListQuery),
@@ -33,11 +55,22 @@ fn metadata_response(
         MetadataQuery::List(q) => (q.limit, q.folder_id.take()),
         MetadataQuery::Search(q, _) => (q.limit, q.folder_id.take()),
     };
-    let limit = limit.unwrap_or(50).min(100);
+    let limit = limit.unwrap_or(50).min(MAX_PASTE_LIST_PAGE_SIZE);
     let folder = normalize_optional_nonempty(folder);
     let folder_filter_used = folder.is_some();
-    let items = match query {
-        MetadataQuery::List(_) => state.db.pastes.list_meta(limit, folder)?,
+    let mut has_next_page = false;
+    let mut items = match query {
+        MetadataQuery::List(q) => {
+            let cursor = q.cursor.as_deref().map(parse_list_cursor).transpose()?;
+            // Read one extra row so an exact final page needs no empty follow-up.
+            let fetch_limit = if limit == 0 { 0 } else { limit + 1 };
+            let rows = state
+                .db
+                .pastes
+                .list_meta_after(fetch_limit, folder, cursor)?;
+            has_next_page = rows.len() > limit;
+            rows
+        }
         MetadataQuery::Search(q, scope) => state.db.pastes.search_scoped_with_options(
             &q.q,
             limit,
@@ -51,8 +84,22 @@ fn metadata_response(
             scope,
         )?,
     };
+    items.truncate(limit);
+    let next_cursor = if has_next_page {
+        items.last().and_then(|last| {
+            let millis = last.updated_at.timestamp_millis().max(0);
+            HeaderValue::from_str(&format!("{millis}:{}", last.id)).ok()
+        })
+    } else {
+        None
+    };
     let mut response =
         maybe_with_folder_deprecation_headers(Json(items), folder_filter_used, route_hint);
+    if let Some(next_cursor) = next_cursor {
+        response
+            .headers_mut()
+            .insert(PASTE_LIST_NEXT_CURSOR_HEADER, next_cursor);
+    }
     if include_meta_shape_header {
         response.headers_mut().insert(
             RESPONSE_SHAPE_HEADER,
@@ -158,6 +205,7 @@ pub async fn create_paste(
         name,
     } = req;
     ensure_paste_content_size(&content, state.config.max_paste_size)?;
+    validate_optional_name(name.as_deref())?;
 
     let name = name.unwrap_or_else(naming::generate_name);
     let mut paste = build_paste_for_create(content, name, language, language_is_manual);
@@ -380,6 +428,7 @@ pub async fn duplicate_paste_version(
             .map_err(|err| AppError::BadRequest(format!("Invalid duplicate request: {err}")))?
             .name
     };
+    validate_optional_name(name.as_deref())?;
     let paste = state
         .db
         .pastes
@@ -448,6 +497,7 @@ pub async fn update_paste(
     Json(req): Json<UpdatePasteRequest>,
 ) -> Result<Response, HttpError> {
     let folder_field_used = req.folder_id.is_some();
+    validate_optional_name(req.name.as_deref())?;
 
     if let Some(ref content) = req.content {
         ensure_paste_content_size(content, state.config.max_paste_size)?;
