@@ -10,7 +10,7 @@ See the [performance runbook](gui-perf-protocol.md#runbook) for trace setup. Set
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl/Cmd+N` | New paste. |
+| `Ctrl/Cmd+N` | New paste. Holding the chord creates only one. |
 | `Ctrl/Cmd+S` | Save content and metadata. |
 | `Ctrl/Cmd+F` | Reopen the sidebar and focus search. Drag the resize edge or double-click it to collapse the sidebar, and drag from the left edge to reopen it. |
 | `Ctrl/Cmd+K` or `Ctrl/Cmd+Shift+P` | Toggle the command palette. |
@@ -18,7 +18,7 @@ See the [performance runbook](gui-perf-protocol.md#runbook) for trace setup. Set
 | `Ctrl/Cmd+I` | Toggle Properties. |
 | `F1` | Toggle searchable shortcut help. |
 
-Outside text fields and popups, request deletion of the selected paste with `Ctrl+Delete` on Windows and Linux or `Cmd+Backspace` or `Cmd+Delete` on macOS. Confirm **Delete paste** in the status bar or press `Escape` to cancel. Holding the chord never confirms it. In the editor, `Ctrl+Delete` and `Ctrl+Backspace` delete the next and previous word on Windows and Linux. On macOS, `Cmd+Backspace` deletes to the start of the line.
+Outside text fields and popups, request deletion of the selected paste with `Ctrl+Delete` on Windows and Linux or `Cmd+Backspace` or `Cmd+Delete` on macOS. The sidebar, editor, and palette **Delete** actions request the same confirmation. Confirm **Delete paste** in the status bar or press `Escape` to cancel. Holding the chord never confirms it. In the editor, `Ctrl+Delete` and `Ctrl+Backspace` delete the next and previous word on Windows and Linux. On macOS, `Cmd+Backspace` deletes to the start of the line.
 
 [Windows treats](https://github.com/emilk/egui/blob/0.36.2/crates/egui-winit/src/lib.rs) `Shift+Delete`, including `Ctrl+Shift+Delete`, as Cut, which requires a selection. On Linux, `Ctrl+Shift+Delete` still deletes the next word.
 
@@ -126,7 +126,7 @@ The GUI sets its process AppUserModelID to `io.github.pszemraj.localpaste` befor
 
 The sidebar groups pastes by the local date of the last update. **Today** and **Yesterday** have their own headings. **This Week** covers the remaining dates back through the same weekday last week. Older pastes appear under **Earlier**. The **This Week** filter includes Today and Yesterday as well. **Recent (30d)** uses the last 30 days measured from the time of the query. **Unfiled** shows pastes without a folder.
 
-Search shows ranked results without date headers. Sidebar, picker, and Diff rows use full-width click targets with ellipsized titles and right-aligned language labels. Clicking the normal space between paste rows in the sidebar or Diff selects the nearer row.
+Search shows ranked results without date headers. Sidebar, picker, and Diff rows use full-width click targets with ellipsized titles and right-aligned language labels. The normal gap between adjacent rows is shared by those rows. Date headers and separators keep their own space.
 
 Selection and filter changes reveal the selected row and its date header, if applicable, once the resulting rows appear. Refreshes, saves, and renames under unchanged filters preserve manual scroll. A selection excluded by the current filters can be revealed when later filters include it.
 
@@ -140,11 +140,11 @@ See [API refresh and polling](../architecture.md#gui-save-pipeline) for when sid
 
 ### Editor
 
-Title, language, Apply, and up to three tag chips share the toolbar with Copy, Find, Diff, History, More, and Delete. More contains Copy Link, Duplicate, Export, and Properties. Clicking a tag searches the sidebar. Extra tags use a `+N` chip that shows all tags on hover and opens Properties. In a narrow editor the action group moves to a second row, then each group wraps as needed. Properties is non-modal and leaves the editor available.
+Title, language, Apply, and up to three tag chips share the toolbar with Copy, Find, Diff, History, More, and Delete. More contains Copy Link, Duplicate, Export, and Properties. Export keeps an existing filename suffix for plain or undetected text. Clicking a tag searches the sidebar. Extra tags use a `+N` chip that shows all tags on hover and opens Properties. In a narrow editor the action group moves to a second row, then each group wraps as needed. Properties is non-modal and leaves the editor available.
 
 The Properties fields become editable when the selected paste loads. Separate tags with commas. Unquoted tags are trimmed and deduplicated ignoring ASCII case. Use JSON string quotes to preserve exact values. For example, `"New York, NY", CLI, "cli"` keeps all three tags.
 
-Title changes commit on `Enter` or blur. The save indicator includes title, language and tags, which also autosave after the editing delay. `Escape` in the title, Properties Name, or Tags cancels changes since focus or the most recent Save in that field, including a Save waiting for an earlier write. Edits elsewhere stay dirty. Metadata saves include [the language](../language-detection.md#normalization-contract) only when it was edited, preserving a language detected while editing titles or tags.
+Title changes commit on `Enter` or blur. A blank title keeps the saved name and leaves body and tag saves available. Leaving the blank field restores the saved name. The save indicator includes title, language and tags, which also autosave after the editing delay. `Escape` in the title, Properties Name, or Tags cancels changes since focus or the most recent Save in that field, including a Save waiting for an earlier write. Edits elsewhere stay dirty. Metadata saves include [the language](../language-detection.md#normalization-contract) only when it was edited, preserving a language detected while editing titles or tags.
 
 In the toolbar and Properties language menus, type a label prefix to reveal and select a match. Matching ignores case and whitespace and accepts symbols such as `c#` or `c+`. Repeat a character to cycle through matches. For example, `p` cycles through Perl, Plain text and PowerShell, and `a` selects Auto.
 
@@ -178,11 +178,11 @@ A picker result, new paste, or restored startup paste outside the sidebar result
 
 Picker copies leave the active draft and selection intact. The latest copy wins, including a successful copy from another UI surface. A copy with no selected text leaves the pending picker copy alone.
 
-Deleting the open paste makes it read-only until deletion finishes. If saving or deleting fails, the draft becomes editable again. Deleting another paste keeps the current draft and restores the originating input. Deleting the open paste keeps the picker in charge of keyboard input until the delete and replacement load settle, and blocks dismissal and unrelated selection changes. A queued selection takes priority over the adjacent fallback. Failure releases the block and keeps the picker. After success, `Escape` returns to the originating input.
+The picker **Delete** button opens confirmation for that result. Deleting the open paste makes it read-only until deletion finishes. If saving or deleting fails, the draft becomes editable again. Deleting another paste keeps the current draft and restores the originating input. Deleting the open paste keeps the picker in charge of keyboard input until the delete and replacement load settle, and blocks dismissal and unrelated selection changes. A queued selection takes priority over the adjacent fallback. Failure releases the block and keeps the picker. After success, `Escape` returns to the originating input.
 
 ### Find
 
-**Find** searches the open body, selects a match, and scrolls it into view. Its label and count sit inside the query field. Switching pastes keeps the query and selects its first match. Opening a sidebar or picker All fields or Body hit primes Find with the originating query when it matches the body. This also works when the picker reopens the active draft. Metadata-only hits leave the existing Find query alone.
+**Find** searches the open body, selects a match, and scrolls it into view. Its label and count sit inside the query field. Switching pastes keeps the query and reveals its first match. The caret lands after the match without selecting its text. Opening a sidebar or picker All fields or Body hit primes Find with the originating query when it matches the body. This also works when the picker reopens the active draft. Metadata-only hits leave the existing Find query alone.
 
 Growing the query refines the current match from its start. Navigation follows the current caret or selection after an edit. Prev, Next, Case, `Enter`, and `Shift+Enter` keep keyboard focus in the query. Closing with `Escape` or **Close** returns focus to the editor and preserves the selected match and query. Find and picker excerpts share the backend's case policy. See [search matching and ranking](../language-detection.md#search-matching-and-ranking) for whitespace, case and accent handling.
 
@@ -214,7 +214,7 @@ The status bar shows **Unsaved**, **Saving...** or **Saved** for the current dra
 
 Routine confirmations and progress appear in the status bar. Warnings, failures, and refused actions also raise a toast and use the status bar's attention color. Deletion names the paste when available and offers [Undo](../storage.md#delete-undo-staging) when staging succeeds. Otherwise it reports `Paste deleted. Undo unavailable.`
 
-Toasts stack above the status bar, newest nearest it. They stay above Diff and History even when one is raised, and below popups, menus, and tooltips. In [`state_feedback.rs`](../../crates/localpaste_gui/src/app/state_feedback.rs), `set_status` updates only the status bar. `notify` also adds a toast and accepts an optional action.
+Toasts stack above the status bar, newest nearest it. They stay above Diff and History even when one is raised, and below popups, menus, and tooltips. Undo notices have their own slots so warnings remain visible. In [`state_feedback.rs`](../../crates/localpaste_gui/src/app/state_feedback.rs), `set_status` updates only the status bar. `notify` also adds a toast and accepts an optional action.
 
 ### Startup and styling
 
@@ -248,7 +248,7 @@ Use **Older** and **Newer** or the down and up arrows to move between versions. 
 
 - **Restore this version** opens a modal confirmation with the version identifier, local save time and retention limit, and applies pending title and tag edits. The selected paste stays read-only until the restore finishes. A failure leaves the draft open. See [restore and duplication](../storage.md#version-history-storage) for what each operation keeps.
 - **Duplicate as New Paste** creates a separate copy of the stored snapshot. Close History to open the copy. Choosing Restore before closing History leaves the restored paste open instead.
-- History pauses autosave through confirmation. Explicit Save and closing the app still save the draft. Closing History resumes autosave. Restore and duplicate act on the snapshot shown when the button is clicked, even if a navigation key arrives in the same frame.
+- History pauses autosave through confirmation. Explicit Save and closing the app still save the draft. Closing History resumes autosave and keeps the current paste open even if it fell out of the sidebar results. Restore and duplicate act on the snapshot shown when the button is clicked, even if a navigation key arrives in the same frame.
 
 ### Diff
 
@@ -317,8 +317,8 @@ Start the [GUI](devlog.md#build-and-run) with the [disposable fixture dataset](g
 - Search for an item low in the sidebar, select it, and clear the query. Check that the selection remains in view. Repeat after opening a Code paste in the picker and switching to All. Scroll away, then wait for a refresh or switch apps and back. The manual scroll position should hold.
 - Test [sidebar spacing](#sidebar-and-filters) with bursts of edits in current and older date groups. Hover and click in a gap, then cross it with `Up` or `Down`. Search for those pastes and check that the gaps disappear.
 - Use title-only, metadata-only, and body-only fixtures in both searches. Combine a smart collection and language filter. Compare prose with embedded fences and standalone technical fences against the [filter semantics](../language-detection.md#filter-and-search-semantics).
-- Open a different paste from an empty picker query and confirm that its first line is visible. Search for body text near the end of a long paste, check the excerpt, then open it and check the selected match. Repeat from the sidebar. With Find on match two, switch to a matching paste and confirm it starts at match one. Check Next and Prev wrap, Case narrows matching, and typing after closing Find replaces the selected match.
-- Copy, Copy Fenced, and delete a disposable picker result while another paste has an unsaved edit. Check the clipboard, row removal, and retained draft.
+- Open a different paste from an empty picker query and confirm that its first line is visible. Search for body text near the end of a long paste, check the excerpt, then open it, check that Find reveals the match, and type a suffix. The matched text should stay intact. Repeat from the sidebar. With Find on match two, switch to a matching paste and confirm it starts at match one. Check Next and Prev wrap, Case narrows matching, and typing after closing Find replaces the selected match.
+- Copy, Copy Fenced, and confirm deletion of a disposable picker result while another paste has an unsaved edit. Check the clipboard, row removal, and retained draft.
 - Search for body text in the palette, picker and Help. Only the picker should return paste rows. With a dirty editor, open each discovery surface and press `Ctrl/Cmd+Shift+V`. Its query receives the clipboard and the draft stays intact. The palette's **Paste as new paste** still creates a paste.
 - In Help, search by description and a native chord such as `Cmd+Shift+K` on macOS or `Ctrl+Shift+K` elsewhere. An unmatched query should keep the window size, and Clear should restore all shortcuts. Verify focus return to the editor selection and sidebar query with `Escape`, `F1`, and Close. Open Help over History and Diff and check that dismissal restores their active snapshot or comparison.
 - Set `AUTO_SAVE_INTERVAL=60000` for the test GUI. Leave an unsaved edit open and search for `bodyneedle` in sidebar and picker Body scopes. [From a second terminal](../cli-gui-workflows.md#connect-to-the-running-gui), update a different paste through `PUT /api/paste/:id` with JSON `{"content":"bodyneedle"}`, then delete it via `DELETE /api/paste/:id`. Check that both searches add and remove the hit without returning focus to LocalPaste, and the draft stays open. An update to the locked paste should return HTTP 423 without refreshing either query.
@@ -326,7 +326,8 @@ Start the [GUI](devlog.md#build-and-run) with the [disposable fixture dataset](g
 
 ### Editing and paste
 
-- Edit the title using `Enter` and blur. Edit the name, tags, and language in Properties, save, and verify the list projection.
+- Edit the title using `Enter` and blur. Clear the title and wait past autosave, then press `Escape` to restore it. Edit the name, tags, and language in Properties, save, and verify the list projection.
+- Double-click **Delete** in the sidebar or editor. The status bar should ask to delete one named paste, with no changes to the store yet. Confirm **Delete paste** and verify only that paste disappears.
 - Paste a 20-30 line block near the bottom of the visible editor. Check that the inserted tail and caret appear.
 - In Markdown, select `phrase` and paste `https://example.com/docs`. Check `[phrase](https://example.com/docs)`, Undo with selection restored, Redo, and persistence after restart. Repeat with non-URL text, a plain paste, an empty selection, and the URL destination selected. Compare with the [Markdown paste behavior](#editor).
 - Run the [native paste probes](#navigation-probe) for app switching, F1 dismissal, rapid repeats, and persisted records. Also leave a sidebar filter active and Find open on `foo`. Create a paste from `foo bar` and immediately paste `!`. The editor should contain `foo bar!` even if the filter hides it.

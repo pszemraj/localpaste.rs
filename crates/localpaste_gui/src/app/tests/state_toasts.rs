@@ -105,8 +105,8 @@ fn toast_queue_preserves_undo_actions_under_status_pressure() {
             .iter()
             .filter(|toast| toast.action.is_none())
             .count(),
-        TOAST_LIMIT - 1,
-        "actionless toasts should absorb overflow before actionable toasts"
+        TOAST_LIMIT,
+        "undo actions do not consume warning slots"
     );
 }
 
@@ -122,6 +122,8 @@ fn toast_queue_caps_undo_actions_to_backend_limit() {
             }),
         );
     }
+    harness.app.notify("Save failed", None);
+    assert_eq!(harness.app.toasts.back().unwrap().text, "Save failed");
 
     let undo_tokens = harness
         .app

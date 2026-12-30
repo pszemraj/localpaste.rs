@@ -45,30 +45,28 @@ impl LocalPasteApp {
                 return;
             }
         }
-        // Undo toasts can exceed the ordinary cap while their backend tokens are live.
-        if action.is_some() {
-            let oldest_at_limit = self
-                .toasts
-                .iter()
-                .enumerate()
-                .rev()
-                .filter(|(_, toast)| toast.action.is_some())
-                .nth(DELETE_UNDO_LIMIT - 1)
-                .map(|(index, _)| index);
-            if let Some(index) = oldest_at_limit {
-                self.toasts.remove(index);
-            }
+        // Undo slots track the backend tokens. They cannot crowd out warnings.
+        let actionable = action.is_some();
+        let limit = if actionable {
+            DELETE_UNDO_LIMIT
+        } else {
+            TOAST_LIMIT
+        };
+        if let Some((index, _)) = self
+            .toasts
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, toast)| toast.action.is_some() == actionable)
+            .nth(limit - 1)
+        {
+            self.toasts.remove(index);
         }
         self.toasts.push_back(ToastMessage {
             text,
             expires_at: now + ttl,
             action,
         });
-        if self.toasts.len() > TOAST_LIMIT {
-            if let Some(index) = self.toasts.iter().position(|toast| toast.action.is_none()) {
-                self.toasts.remove(index);
-            }
-        }
     }
 
     /// Removes every toast whose expiration has passed.
@@ -132,9 +130,12 @@ impl LocalPasteApp {
         }
         let extension = language_extension(self.edit_language.as_deref());
         let default_name = export_filename(&self.edit_name, extension);
+        let suffix = default_name
+            .rsplit_once('.')
+            .map_or(extension, |(_, suffix)| suffix);
         let dialog = rfd::FileDialog::new()
             .set_file_name(default_name.as_str())
-            .add_filter("Text", &[extension]);
+            .add_filter("Text", &[suffix]);
         let Some(path) = dialog.save_file() else {
             return;
         };

@@ -18,7 +18,7 @@ pub(in crate::app) fn language_extension(language: Option<&str>) -> &'static str
     localpaste_core::detection::preferred_extension(language)
 }
 
-/// Append the preferred extension only if the title does not already have it.
+/// Append the preferred extension, preserving a title's suffix for plain or unknown formats.
 ///
 /// # Arguments
 /// - `name`: Current paste title.
@@ -28,10 +28,10 @@ pub(in crate::app) fn language_extension(language: Option<&str>) -> &'static str
 /// A sanitized filename with the requested extension.
 pub(in crate::app) fn export_filename(name: &str, extension: &str) -> String {
     let safe = sanitize_filename(name);
-    if safe
-        .rsplit_once('.')
-        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(extension))
-    {
+    if safe.rsplit_once('.').is_some_and(|(stem, ext)| {
+        ext.eq_ignore_ascii_case(extension)
+            || (extension == "txt" && !stem.is_empty() && !ext.is_empty())
+    }) {
         safe
     } else {
         format!("{safe}.{extension}")
@@ -80,5 +80,7 @@ mod tests {
         assert_eq!(export_filename("train.py", "py"), "train.py");
         assert_eq!(export_filename("train.PY", "py"), "train.PY");
         assert_eq!(export_filename("train.v2", "py"), "train.v2.py");
+        assert_eq!(export_filename("train.py", "txt"), "train.py");
+        assert_eq!(export_filename("train", "txt"), "train.txt");
     }
 }

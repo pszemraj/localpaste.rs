@@ -69,6 +69,9 @@ impl RuntimeShortcut {
         else {
             return false;
         };
+        if *repeat && self.action == RuntimeShortcutAction::NewPaste {
+            return false;
+        }
         match self.chord {
             ShortcutChord::PlainCommand(expected) => {
                 *key == expected && is_plain_command_shortcut(*modifiers)
@@ -438,20 +441,25 @@ mod tests {
     }
 
     #[test]
-    fn runtime_shortcuts_preserve_native_order_and_repeated_actions() {
+    fn runtime_shortcuts_preserve_order_while_ignoring_held_new_paste() {
         let ctx = egui::Context::default();
         let mut actions = Vec::new();
         let modifiers = command_modifiers();
-        let events = [egui::Key::S, egui::Key::N, egui::Key::S]
-            .into_iter()
-            .map(|key| egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers,
-            })
-            .collect();
+        let events = [
+            (egui::Key::S, false),
+            (egui::Key::N, false),
+            (egui::Key::N, true),
+            (egui::Key::S, true),
+        ]
+        .into_iter()
+        .map(|(key, repeat)| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers,
+        })
+        .collect();
         let _ = run_ui(
             &ctx,
             egui::RawInput {
