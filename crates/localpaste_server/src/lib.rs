@@ -398,6 +398,7 @@ mod tests {
             auto_backup: false,
             search_case_sensitive: false,
         };
+        let _default = EnvGuard::remove("BIND");
         let loopback = resolve_bind_address(&config, false);
         assert_eq!(loopback, SocketAddr::from(([127, 0, 0, 1], 4041)));
 
