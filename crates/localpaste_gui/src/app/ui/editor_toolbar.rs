@@ -8,7 +8,7 @@
 
 use super::super::*;
 use super::properties_drawer::MetadataTextField;
-use crate::app::util::parse_tags_csv;
+use crate::app::util::{format_tags_csv, parse_tags_csv};
 use eframe::egui;
 
 /// Label of the overflow menu holding the less frequent paste actions.
@@ -248,7 +248,7 @@ impl LocalPasteApp {
         if chips.overflow.get(shown).is_some_and(|(label, width)| {
             used + width <= available
                 && small_toolbar_button(ui, label.as_str())
-                    .on_hover_text(tags.join(", "))
+                    .on_hover_text(format_tags_csv(tags))
                     .clicked()
         }) {
             requests.properties = true;

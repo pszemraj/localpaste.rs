@@ -202,6 +202,22 @@ fn narrow_toolbar_moves_actions_to_a_second_row_without_overlap() {
 }
 
 #[test]
+fn tag_chips_search_for_the_full_unquoted_tag() {
+    let mut harness = make_app();
+    let app = &mut harness.app;
+    let ctx = egui::Context::default();
+    let mut paste = app.selected_paste.clone().unwrap();
+    paste.tags = vec!["New York, NY".into(), "CLI".into(), "cli".into()];
+    app.select_loaded_paste(paste);
+    let output = render_at(app, &ctx, 1700.0);
+    assert!(editor_text_rect(&output, "#CLI").is_some());
+    assert!(editor_text_rect(&output, "#cli").is_some());
+    let city = editor_text_rect(&output, "#New York, NY").unwrap();
+    click_toolbar(app, &ctx, 1700.0, city.center(), None);
+    assert_eq!(app.search_query, "New York, NY");
+}
+
+#[test]
 fn tag_chips_cap_at_three_with_an_overflow_count() {
     let mut harness = make_app();
     let ctx = egui::Context::default();

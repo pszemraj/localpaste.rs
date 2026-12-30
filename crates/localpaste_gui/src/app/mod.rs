@@ -205,6 +205,8 @@ pub(crate) struct LocalPasteApp {
     resume_editor_epoch: Option<u64>,
     save_in_flight: bool,
     save_request_revision: Option<u64>,
+    /// Epoch of a draft explicitly saved again while its older write is pending.
+    queued_save_epoch: Option<u64>,
     autosave_delay: Duration,
     shortcut_help_open: bool,
     shortcut_help_query: String,

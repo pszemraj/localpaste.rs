@@ -214,24 +214,75 @@ fn web_url(text: &str) -> Option<&str> {
     Some(url)
 }
 
-/// Parses comma-separated tags, trimming whitespace and removing case-insensitive duplicates.
+/// Formats API tags for the single-line Properties field. Quote values that splitting,
+/// trimming or deduplication would change. JSON strings also escape line breaks.
 ///
 /// # Returns
-/// Ordered unique tag list preserving first-seen casing.
-pub(super) fn parse_tags_csv(input: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for tag in input.split(',') {
-        let trimmed = tag.trim();
-        if trimmed.is_empty() {
+/// Editable text that round-trips through `parse_tags_csv`.
+///
+/// # Panics
+/// Serializing a Rust string to a JSON string cannot fail.
+pub(super) fn format_tags_csv(tags: &[String]) -> String {
+    let mut seen = std::collections::HashSet::new();
+    tags.iter()
+        .map(|tag| {
+            if !seen.insert(tag.to_ascii_lowercase())
+                || tag.is_empty()
+                || tag.trim() != tag
+                || tag.contains([',', '"'])
+                || tag.chars().any(char::is_control)
+            {
+                serde_json::to_string(tag).expect("strings always serialize to JSON")
+            } else {
+                tag.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Reads a quoted tag only if the entire field is one JSON string. Incomplete
+/// quotes and text following a closing quote stay literal while editing.
+///
+/// # Returns
+/// Decoded tag and the remaining fields, or None for ordinary text.
+fn quoted_tag(input: &str) -> Option<(String, &str)> {
+    if !input.starts_with('"') {
+        return None;
+    }
+    let mut values = serde_json::Deserializer::from_str(input).into_iter::<String>();
+    let tag = values.next()?.ok()?;
+    let rest = input.get(values.byte_offset()..)?.trim_start();
+    let rest = if rest.is_empty() {
+        rest
+    } else {
+        rest.strip_prefix(',')?
+    };
+    Some((tag, rest))
+}
+
+/// Parses comma-separated tags. Unquoted fields keep the usual trimming
+/// and ASCII case-insensitive deduplication. Quoted tags are exact values.
+///
+/// # Returns
+/// Tags in input order.
+pub(super) fn parse_tags_csv(mut input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut unquoted = std::collections::HashSet::new();
+    while !input.is_empty() {
+        input = input.trim_start();
+        if let Some((tag, rest)) = quoted_tag(input) {
+            // Exact fields should not suppress an ordinary tag after reordering.
+            out.push(tag);
+            input = rest;
             continue;
         }
-        if out
-            .iter()
-            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
-        {
-            continue;
+        let (field, rest) = input.split_once(',').unwrap_or((input, ""));
+        let tag = field.trim_end();
+        if !tag.is_empty() && unquoted.insert(tag.to_ascii_lowercase()) {
+            out.push(tag.to_string());
         }
-        out.push(trimmed.to_string());
+        input = rest;
     }
     out
 }
@@ -348,7 +399,7 @@ pub(super) fn word_range_at(text: &str, char_index: usize) -> Option<(usize, usi
 mod tests {
     use super::{
         api_paste_link_for_copy, count_label, display_language_label, format_fenced_code_block,
-        format_markdown_link, parse_tags_csv, word_range_at,
+        format_markdown_link, format_tags_csv, parse_tags_csv, word_range_at,
     };
 
     #[test]
@@ -438,6 +489,30 @@ mod tests {
     fn parse_tags_csv_trims_and_dedupes_case_insensitively() {
         let parsed = parse_tags_csv(" rust,CLI, rust , cli ,");
         assert_eq!(parsed, vec!["rust".to_string(), "CLI".to_string()]);
+    }
+
+    #[test]
+    fn tag_field_round_trips_api_values_on_one_line() {
+        let tags = [
+            "Rust",
+            "rust",
+            "rust",
+            "",
+            "  café  ",
+            "東京, 日本",
+            "a\nb",
+            r#"quote"\"#,
+        ]
+        .map(str::to_owned);
+        let text = format_tags_csv(&tags);
+        assert!(!text.contains('\n'));
+        assert_eq!(parse_tags_csv(&text), tags);
+        assert_eq!(format_tags_csv(&["rust".into(), "CLI".into()]), "rust, CLI");
+        assert_eq!(parse_tags_csv(r#""cli", CLI, Cli"#), ["cli", "CLI"]);
+        assert_eq!(
+            parse_tags_csv(r#"  "z, x" , rust, Rust, "Rust", "x"y, "z"#),
+            ["z, x", "rust", "Rust", "\"x\"y", "\"z"]
+        );
     }
 
     fn selected(text: &str, range: (usize, usize)) -> String {

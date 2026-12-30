@@ -18,12 +18,18 @@ struct LanguageSyncFixture {
 
 impl LanguageSyncFixture {
     fn new() -> Self {
+        Self::with_tags(Vec::new())
+    }
+
+    /// Seeds the store with tags as the API can supply them, before opening the draft.
+    fn with_tags(tags: Vec<String>) -> Self {
         let mut harness = make_app();
         let dir = TempDir::new().expect("temp dir");
         let db_path = dir.path().join("db").to_string_lossy().into_owned();
         let db = Database::new(&db_path).expect("db");
         let mut paste = Paste::new_with_language(String::new(), "Untitled".into(), None, false);
         paste.id = "fresh".into();
+        paste.tags = tags;
         db.pastes.create(&paste).expect("create paste");
         let backend = crate::backend::spawn_backend_with_locks_and_owner(
             db,
@@ -110,6 +116,41 @@ fn sent_language_fields(cmd: &CoreCmd) -> (Option<String>, Option<bool>) {
             ..
         } => (language.clone(), *language_is_manual),
         other => panic!("expected UpdatePasteMeta, got {other:?}"),
+    }
+}
+
+#[test]
+fn adding_a_tag_preserves_existing_api_tags_after_reopening_the_store() {
+    let mut fixture =
+        LanguageSyncFixture::with_tags(vec!["New York, NY".into(), "CLI".into(), "cli".into()]);
+    let app = &mut fixture.harness.app;
+    app.edit_tags.push_str(", extra");
+    app.refresh_metadata_dirty();
+    app.save_metadata_now();
+    let ack = fixture.forward();
+    fixture.harness.app.apply_event(ack);
+    assert!(!fixture.harness.app.metadata_dirty);
+    assert_eq!(
+        fixture.persisted().tags,
+        ["New York, NY", "CLI", "cli", "extra"]
+    );
+}
+
+#[test]
+fn explicit_save_while_a_title_write_is_pending_persists_the_latest_edit() {
+    for title in ["Untitled", "Revised"] {
+        let mut fixture = LanguageSyncFixture::new();
+        fixture.type_title("First");
+        fixture.harness.app.save_current_draft();
+        let first = fixture.forward();
+        fixture.type_title(title);
+        fixture.harness.app.refresh_metadata_dirty();
+        fixture.harness.app.save_current_draft();
+        fixture.harness.app.apply_event(first);
+        let last = fixture.forward();
+        fixture.harness.app.apply_event(last);
+        assert_eq!(fixture.harness.app.draft_status(), SaveStatus::Saved);
+        assert_eq!(fixture.persisted().name, title);
     }
 }
 

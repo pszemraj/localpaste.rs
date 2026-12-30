@@ -140,6 +140,8 @@ See [API refresh and polling](../architecture.md#gui-save-pipeline) for when sid
 
 Title, language, Apply, and up to three tag chips share the toolbar with Copy, Find, Diff, History, More, and Delete. More contains Copy Link, Duplicate, Export, and Properties. Clicking a tag searches the sidebar. Extra tags use a `+N` chip that shows all tags on hover and opens Properties. In a narrow editor the action group moves to a second row, then each group wraps as needed. Properties is non-modal and leaves the editor available.
 
+The Properties fields become editable when the selected paste loads. Separate tags with commas. Unquoted tags are trimmed and deduplicated ignoring ASCII case. Use JSON string quotes to preserve exact values. For example, `"New York, NY", CLI, "cli"` keeps all three tags.
+
 Title changes commit on `Enter` or blur. The save indicator includes title, language and tags, which also autosave after the editing delay. `Escape` in the title, Properties Name, or Tags cancels changes since focus or the most recent save in that field. Edits elsewhere stay dirty. Metadata saves include [the language](../language-detection.md#normalization-contract) only when it was edited, preserving a language detected while editing titles or tags.
 
 In the toolbar and Properties language menus, type a label prefix to reveal and select a match. Matching ignores case and whitespace and accepts symbols such as `c#` or `c+`. Repeat a character to cycle through matches. For example, `p` cycles through Perl, Plain text and PowerShell, and `a` selects Auto.

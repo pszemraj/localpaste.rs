@@ -37,6 +37,58 @@ fn saved_names(cmd_rx: &Receiver<CoreCmd>) -> Vec<Option<String>> {
 }
 
 #[test]
+fn properties_waits_for_the_selected_paste_before_accepting_edits() {
+    let (mut harness, _events) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    let app = &mut harness.app;
+    app.properties_drawer_open = true;
+    app.all_pastes.push(test_summary("beta", "Beta", None, 4));
+    app.pastes = app.all_pastes.clone().into();
+    let _ = render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH);
+    let name = ctx
+        .read_response(egui::Id::new(PROPERTIES_NAME_INPUT_ID))
+        .unwrap()
+        .rect
+        .center();
+    assert!(app.select_paste("beta".into()));
+    let CoreCmd::GetPaste {
+        id,
+        selection_epoch,
+    } = recv_cmd(&harness.cmd_rx)
+    else {
+        panic!("expected selection load");
+    };
+    assert_eq!(id, "beta");
+    assert!(app.selected_paste.is_none());
+    click_toolbar(
+        app,
+        &ctx,
+        LANGUAGE_COMBO_FRAME_WIDTH,
+        name,
+        Some(egui::Event::Text("Z".into())),
+    );
+    assert!(app.edit_name.is_empty());
+    assert!(!app.metadata_dirty);
+    run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::S)]);
+    assert!(!metadata_save_dispatched(&harness.cmd_rx));
+
+    let mut paste =
+        Paste::new_with_language("body".into(), "Beta".into(), Some("rust".into()), true);
+    paste.id = id;
+    paste.tags = vec!["keep".into()];
+    app.apply_event(CoreEvent::PasteLoaded {
+        paste,
+        selection_epoch,
+    });
+    click_field(app, &ctx, PROPERTIES_NAME_INPUT_ID, Some("Z"));
+    run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::S)]);
+    assert!(harness.cmd_rx.try_iter().any(|cmd| matches!(cmd,
+        CoreCmd::UpdatePasteMeta { id, name, tags: None, language: None, language_is_manual: None, .. }
+            if id == "beta" && name.as_deref() == Some("BetaZ")
+    )));
+}
+
+#[test]
 fn escape_in_the_title_restores_its_name_and_saves_nothing() {
     let mut harness = make_app();
     let ctx = egui::Context::default();

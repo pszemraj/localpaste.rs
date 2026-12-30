@@ -6,9 +6,25 @@ use std::time::Instant;
 impl LocalPasteApp {
     /// Save both fields and resume a failed switch, even if autosave completed the repair.
     pub(super) fn save_current_draft(&mut self) {
+        if (self.save_in_flight && self.save_status == SaveStatus::Dirty)
+            || (self.metadata_save_in_flight && self.metadata_request_changed())
+        {
+            self.queued_save_epoch = Some(self.active_buffer_epoch);
+            return;
+        }
         self.save_now();
         self.save_metadata_now();
         self.resume_failed_switch();
+    }
+
+    /// Dispatch a newer explicit Save once, after both older replies have arrived.
+    pub(super) fn continue_queued_save(&mut self) {
+        if !self.save_in_flight
+            && !self.metadata_save_in_flight
+            && self.queued_save_epoch.take() == Some(self.active_buffer_epoch)
+        {
+            self.save_current_draft();
+        }
     }
 
     /// Dispatches outstanding saves before a selection or delete transition.

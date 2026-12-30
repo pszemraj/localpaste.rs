@@ -1,6 +1,7 @@
 //! Right-side metadata drawer for infrequent property edits.
 
 use super::super::*;
+use crate::app::util::format_tags_csv;
 use eframe::egui;
 use localpaste_core::semantic::DerivedMeta;
 
@@ -366,7 +367,7 @@ impl LocalPasteApp {
             self.metadata_dirty = self.edit_name != paste.name
                 || self.edit_language != paste.language
                 || self.edit_language_is_manual != paste.language_is_manual
-                || self.edit_tags != paste.tags.join(", ");
+                || self.edit_tags != format_tags_csv(&paste.tags);
         }
     }
 
@@ -383,7 +384,7 @@ impl LocalPasteApp {
         let paste = self.selected_paste.as_ref()?;
         Some(match field {
             MetadataTextField::Name => paste.name.clone(),
-            MetadataTextField::Tags => paste.tags.join(", "),
+            MetadataTextField::Tags => format_tags_csv(&paste.tags),
         })
     }
 
@@ -583,6 +584,13 @@ impl LocalPasteApp {
                     );
                 }
                 ui.separator();
+
+                // The draft is empty between selecting a row and loading its paste.
+                // Keep the drawer open without accepting edits to those placeholders.
+                if !self.selected_paste_loaded() {
+                    ui.label(RichText::new("Loading properties...").color(COLOR_TEXT_MUTED));
+                    return;
+                }
 
                 ui.add_enabled_ui(!background_mutation_blocked, |ui| {
                     ui.label(RichText::new("Name").small().color(COLOR_TEXT_MUTED));

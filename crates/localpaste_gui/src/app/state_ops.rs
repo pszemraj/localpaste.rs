@@ -9,7 +9,7 @@ mod selection;
 mod selection_load;
 
 use super::delete_flow::SelectedDeleteOutcome;
-use super::util::parse_tags_csv;
+use super::util::{format_tags_csv, parse_tags_csv};
 use super::{
     EditorOpenPhase, EditorOpenTarget, LocalPasteApp, MetadataDraftSnapshot, PendingEditorOpen,
     SaveStatus, SidebarCollection, ToastAction, BACKEND_EVENT_POLL_INTERVAL,
@@ -413,6 +413,7 @@ impl LocalPasteApp {
                 if self.search_query.trim().is_empty() {
                     self.recompute_visible_pastes();
                 }
+                self.continue_queued_save();
                 self.maybe_continue_pending_delete();
                 self.try_apply_pending_selection();
             }
@@ -438,6 +439,7 @@ impl LocalPasteApp {
                     self.search_last_sent.clear();
                     self.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
                 }
+                self.continue_queued_save();
                 self.maybe_continue_pending_delete();
                 self.try_apply_pending_selection();
             }
@@ -638,7 +640,9 @@ impl LocalPasteApp {
                         self.cancel_pending_delete();
                         self.metadata_dirty = true;
                         self.save_failed = true;
-                        self.metadata_edit_at = None;
+                        if !self.metadata_request_changed() {
+                            self.metadata_edit_at = None;
+                        }
                         self.metadata_save_in_flight = false;
                         self.metadata_save_request = None;
                         if message.to_ascii_lowercase().contains("metadata") {
@@ -649,6 +653,7 @@ impl LocalPasteApp {
                                 message
                             ));
                         }
+                        self.continue_queued_save();
                     }
                     CoreErrorSource::SaveContent if self.save_in_flight => {
                         if let Some(id) = self.pending_delete_id.clone() {
@@ -663,9 +668,13 @@ impl LocalPasteApp {
                         }
                         self.save_in_flight = false;
                         self.save_failed = true;
-                        self.last_edit_at = None;
+                        // Only disarm the timer for the revision that actually failed.
+                        if self.save_request_revision == Some(self.active_revision()) {
+                            self.last_edit_at = None;
+                        }
                         self.save_request_revision = None;
                         self.handle_failed_switch_save(message);
+                        self.continue_queued_save();
                     }
                     _ => self.notify(message, None),
                 }
@@ -768,6 +777,26 @@ impl LocalPasteApp {
         let _sent = self.dispatch_content_save(id, "Save");
     }
 
+    /// Whether the editor has loaded the selected record, including its metadata.
+    ///
+    /// # Returns
+    /// False while a selection still displays placeholder fields.
+    pub(super) fn selected_paste_loaded(&self) -> bool {
+        self.selected_paste
+            .as_ref()
+            .is_some_and(|paste| Some(&paste.id) == self.selected_id.as_ref())
+    }
+
+    /// Whether the user edited the metadata after its last dispatch.
+    ///
+    /// # Returns
+    /// True for a newer draft, even if the user changed a field back to its original value.
+    pub(super) fn metadata_request_changed(&self) -> bool {
+        self.metadata_save_request
+            .as_ref()
+            .is_some_and(|sent| *sent != self.metadata_draft_snapshot())
+    }
+
     /// Dispatches metadata save for the current editor metadata draft when needed.
     pub(super) fn save_metadata_now(&mut self) {
         if self.save_block_reason().is_some() {
@@ -777,7 +806,7 @@ impl LocalPasteApp {
         if !self.metadata_save_in_flight {
             self.metadata_edit_at = None;
         }
-        if !self.metadata_dirty || self.metadata_save_in_flight {
+        if !self.metadata_dirty || self.metadata_save_in_flight || !self.selected_paste_loaded() {
             return;
         }
         let Some(id) = self.selected_id.clone() else {
@@ -827,7 +856,7 @@ impl LocalPasteApp {
         let changed = self
             .selected_paste
             .as_ref()
-            .is_none_or(|paste| self.edit_tags != paste.tags.join(", "));
+            .is_none_or(|paste| self.edit_tags != format_tags_csv(&paste.tags));
         changed.then(|| parse_tags_csv(&self.edit_tags))
     }
 
@@ -862,7 +891,7 @@ impl LocalPasteApp {
         self.edit_name = paste.name.clone();
         self.edit_language = paste.language.clone();
         self.edit_language_is_manual = paste.language_is_manual;
-        self.edit_tags = paste.tags.join(", ");
+        self.edit_tags = format_tags_csv(&paste.tags);
         self.metadata_dirty = false;
     }
 
