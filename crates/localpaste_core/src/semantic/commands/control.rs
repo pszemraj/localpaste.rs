@@ -442,38 +442,3 @@ fn for_header(header: &str) -> bool {
         // The enclosing parser still requires a matching `do` and `done`.
         && words.is_none_or(|words| !words.is_empty())
 }
-/// Read shell assignments preceding a command, honoring quoted and escaped spaces.
-///
-/// # Returns
-/// The name, assigned value, and remaining command text for each prefix assignment.
-pub(in crate::semantic) fn shell_assignments(
-    mut rest: &str,
-) -> impl Iterator<Item = (&str, &str, &str)> {
-    std::iter::from_fn(move || {
-        let (key, value) = rest.split_once('=')?;
-        if !crate::semantic::formats::is_assignment_key(key) {
-            return None;
-        }
-        let tail = shell_assignment_value_tail(value).unwrap_or_default();
-        rest = tail.trim_start();
-        Some((key, value.strip_suffix(tail)?, rest))
-    })
-}
-
-/// Skip an assignment's value to the next shell word, honoring quotes and escapes.
-fn shell_assignment_value_tail(value: &str) -> Option<&str> {
-    let mut quote = None;
-    let mut chars = value.char_indices();
-    while let Some((offset, ch)) = chars.next() {
-        match (quote, ch) {
-            (None | Some('"'), '\\') => {
-                chars.next();
-            }
-            (Some(active), current) if active == current => quote = None,
-            (None, '"' | '\'') => quote = Some(ch),
-            (None, ' ' | '\t') => return value.get(offset..),
-            _ => {}
-        }
-    }
-    None
-}

@@ -410,6 +410,8 @@ fn credential_metadata_excludes_values_from_profiles_and_partial_configs() {
     for command in [
         "$ API_KEY=synthetic9token",
         "$ export MODE=build API_KEY=synthetic9token",
+        "export\tMODE=build API_KEY=synthetic9token",
+        "MODE=$(printf build) API_KEY=synthetic9token cargo build --locked --workspace",
         "MODE=build API_KEY=synthetic9token cargo build --locked --workspace",
         "MODE=\"sanity check\" API_KEY='synthetic9token' cargo build --locked --workspace",
     ] {
@@ -432,6 +434,13 @@ fn credential_metadata_excludes_values_from_profiles_and_partial_configs() {
     assert_eq!(derived.handle.as_deref(), Some("def get_setting"));
     assert!(derived.terms.contains(&"settings".into()), "{derived:?}");
     assert!(!derived.terms.iter().any(|term| term.contains("synthetic")));
+
+    for sep in ["=", "= ", " = "] {
+        let source = format!("def settings():\n    api_key{sep}\"\"\"fake\nsynthetic9token\"\"\"\n    return api_key");
+        let derived = derive(&source, Some("python"));
+        assert_eq!(derived.handle.as_deref(), Some("def settings"));
+        assert_eq!(derived.terms, ["api_key", "settings"], "{source}");
+    }
 
     assert_handles(
         Some("shell"),
@@ -521,14 +530,20 @@ fn assigned_values_are_not_copied_into_handles() {
         ],
     );
 
-    for content in [
-        "export API_KEY=sk-live-abc123",
-        "set TOKEN=sk-live-abc123\ncargo build",
-        "name: token=sk-live-abc123",
+    for (content, key) in [
+        ("export API_KEY=sk-live-abc123", "api_key"),
+        ("set TOKEN=sk-live-abc123\ncargo build", "token"),
+        ("name: token=sk-live-abc123", "token"),
     ] {
-        let handle = derive(content, None).handle.expect("handle");
+        let metadata = derive(content, None);
+        assert_eq!(metadata.terms, [key], "{content}");
+        let handle = metadata.handle.expect("handle");
         assert!(!handle.contains("sk-live"), "{content:?} -> {handle:?}");
     }
+    assert_eq!(
+        derive("name: token=sk-live-abc123", Some("yaml")).terms,
+        ["token"]
+    );
 
     let env = derive(
         "# Development environment\nopenai_api_key=fake-test-secret\nmodel=\"demo with spaces\"",

@@ -140,11 +140,12 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
     }
 
     if let Some(keys) = formats::credential_assignment_keys(sample) {
-        if let Some(handle) = extract_definition_handle(sample, language) {
+        let redacted = formats::redact_source_credentials(sample);
+        if let Some(handle) = extract_definition_handle(&redacted, language) {
             return DerivedMeta {
                 kind,
                 handle: Some(truncate_chars(&handle, MAX_HANDLE_CHARS)),
-                terms: extract_terms(&formats::redact_source_credentials(sample), language),
+                terms: extract_terms(&redacted, language),
             };
         }
         let terms = extract_terms(&keys.join(" "), None);
@@ -156,6 +157,16 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
                         matches!(command, "set" | "export") && keys.contains(&key)
                     })
                 })
+                // In a mapping such as "name: token=…" retain both names
+                // only when the extracted value is itself a credential key.
+                .or_else(|| {
+                    extract_config_handle(sample).filter(|handle| {
+                        handle
+                            .split_once(' ')
+                            .is_some_and(|(_, key)| keys.contains(&key))
+                    })
+                })
+                .map(|handle| truncate_chars(&handle, MAX_HANDLE_CHARS))
                 .or_else(|| synthesize_handle_from_terms(&terms)),
             terms,
         };
