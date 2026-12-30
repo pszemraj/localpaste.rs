@@ -18,10 +18,11 @@ const CONTROL_KEYWORDS: &[&str] = &[
 /// Whether the first and last statements could delimit a single loop.
 pub(super) fn whole_for_candidate(lines: &[&str]) -> bool {
     lines.first().is_some_and(|line| {
-        line.starts_with("for ")
-            && statements(line)
+        let (keyword, header) = split_word(line);
+        keyword == "for"
+            && statements(header)
                 .first()
-                .is_some_and(|header| header.contains(" in "))
+                .is_some_and(|header| for_header_parts(header).1.is_some())
     }) && lines
         .last()
         .is_some_and(|line| statements(line).last() == Some(&"done"))
@@ -61,7 +62,7 @@ pub(super) fn shell_control_lines(
             .and_then(|s| s.split_whitespace().next())
             .unwrap_or_default();
         let case_item =
-            blocks.last().is_some_and(|(closer, _)| *closer == "esac") && first.ends_with(')');
+            blocks.last().is_some_and(|(closer, _)| *closer == "esac") && is_case_pattern(first);
         let closes_block = statements.len() > 1
             && statements.last().is_some_and(|last| {
                 ["done", "fi", "esac"].contains(&last.split_whitespace().next().unwrap_or_default())
@@ -279,7 +280,7 @@ fn statements(line: &str) -> Vec<&str> {
 /// Lexical context carried through a logical shell line.
 #[derive(Default)]
 struct LineState {
-    depth: i32,
+    depth: usize,
     quote: Option<char>,
     in_word: bool,
 }
@@ -309,12 +310,13 @@ fn scan_line<'a>(
             (Some(_), _) => {}
             (None, '\'' | '"') => state.quote = Some(ch),
             (None, '(') => state.depth += 1,
-            (None, ')') => state.depth -= 1,
+            // A case pattern can end in `)` without an opening `(`.
+            (None, ')') => state.depth = state.depth.saturating_sub(1),
             (None, '<') if chars.peek().is_some_and(|(_, ch)| *ch == '<') => {
                 chars.next();
                 if chars.peek().is_some_and(|(_, ch)| *ch == '<') {
                     chars.next(); // A here-string has no termination line.
-                } else if state.depth <= 0 {
+                } else if state.depth == 0 {
                     heredoc(&line[index + 2..]);
                 }
             }
@@ -322,7 +324,7 @@ fn scan_line<'a>(
                 emit(line[start..index].trim());
                 return false;
             }
-            (None, ';') if state.depth <= 0 => {
+            (None, ';') if state.depth == 0 => {
                 emit(line[start..index].trim());
                 start = index + 1;
             }
@@ -334,6 +336,19 @@ fn scan_line<'a>(
     false
 }
 
+/// Split the leading whitespace-delimited word from the rest of a trimmed statement.
+fn split_word(statement: &str) -> (&str, &str) {
+    statement
+        .split_once(char::is_whitespace)
+        .map_or((statement, ""), |(word, rest)| (word, rest.trim_start()))
+}
+
+/// Recognize a case pattern followed by its closing parenthesis.
+fn is_case_pattern(word: &str) -> bool {
+    word.strip_suffix(')')
+        .is_some_and(|pattern| !matches!(pattern, "" | "("))
+}
+
 /// Apply one `;`-separated statement of a control line to the open blocks.
 fn control_statement(
     statement: &str,
@@ -341,9 +356,7 @@ fn control_statement(
     script: bool,
     allow_unlisted: bool,
 ) -> bool {
-    let (keyword, rest) = statement
-        .split_once(char::is_whitespace)
-        .map_or((statement, ""), |(keyword, rest)| (keyword, rest.trim()));
+    let (keyword, rest) = split_word(statement);
     let condition = !rest.is_empty() && !has_prose_grammar(rest);
     let command =
         |text: &str| allow_unlisted || text.is_empty() || line_is_command(text, true, script);
@@ -362,8 +375,13 @@ fn control_statement(
             condition
         }
         "case" => {
+            let (subject, rest) = split_word(rest);
+            let (in_word, first_arm) = split_word(rest);
+            let (pattern, body) = split_word(first_arm);
             blocks.push(("esac", None));
-            rest.ends_with(" in") && rest.split_whitespace().count() == 2
+            !subject.is_empty()
+                && in_word == "in"
+                && (first_arm.is_empty() || (is_case_pattern(pattern) && command(body)))
         }
         "do" | "then" => match blocks.last_mut() {
             Some((_, awaits)) if *awaits == Some(keyword) => {
@@ -386,8 +404,19 @@ fn control_statement(
                 && blocks.pop().is_some()
                 && (rest.is_empty() || rest.starts_with(['<', '>', '|', '&']))
         }
-        item if top == Some(("esac", None)) && item.ends_with(')') => command(rest),
+        item if top == Some(("esac", None)) && is_case_pattern(item) => command(rest),
         _ => top.is_none_or(|(_, awaits)| awaits.is_none()) && command(statement),
+    }
+}
+
+/// Separate a loop variable from explicit `in` operands using shell word spacing.
+fn for_header_parts(header: &str) -> (&str, Option<&str>) {
+    let (name, rest) = split_word(header);
+    let (keyword, words) = split_word(rest);
+    if keyword == "in" {
+        (name, Some(words))
+    } else {
+        (header, None)
     }
 }
 
@@ -396,9 +425,7 @@ fn for_header(header: &str) -> bool {
     if header.starts_with("((") && header.ends_with("))") {
         return true;
     }
-    let (name, words) = header
-        .split_once(" in ")
-        .map_or((header, None), |(name, words)| (name, Some(words.trim())));
+    let (name, words) = for_header_parts(header);
     name.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
         && name
             .chars()

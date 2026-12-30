@@ -204,6 +204,21 @@ fn scripts_with_status_messages_ranges_and_control_flow_stay_commands() {
             true,
         ),
         (
+            "for target  in develop production; do\n  apply-release \"$target\"\ndone",
+            None,
+            true,
+        ),
+        (
+            "for\ttarget\tin\tdevelop production; do\n  apply-release \"$target\"\ndone",
+            None,
+            true,
+        ),
+        (
+            "for target in develop production; do\n  case \"$target\" in develop) apply-develop ;; *) apply-production ;; esac\ndone",
+            None,
+            true,
+        ),
+        (
             "for item in a b c; do\n  cat <<'END'\nThis is a line in a shell here document.\ndone\nEND\ndone",
             None,
             true,
@@ -299,6 +314,19 @@ fn scripts_with_status_messages_ranges_and_control_flow_stay_commands() {
                     .then_some("shell");
                 assert_eq!(paste.language.as_deref(), expected, "{content}");
             }
+        }
+    }
+}
+
+#[test]
+fn malformed_case_remains_invalid_inside_a_for_loop() {
+    for content in [
+        "for target in develop production; do\n  case \"$target\" in develop apply-develop ;; esac\ndone",
+        "for target in develop production; do\n  case \"$target\" in develop) apply-develop ;;\ndone",
+        "for target in develop production; do\n  case \"$target\" in develop) apply-develop ;; # ignored; esac\ndone",
+    ] {
+        for content in with_crlf(content) {
+            assert!(!looks_like_shell_command_sequence(&content), "{content}");
         }
     }
 }
