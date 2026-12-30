@@ -239,7 +239,7 @@ fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
             "FOO=bar cargo build --release",
             "text",
             PasteKind::Document,
-            PasteKind::Other,
+            PasteKind::Code,
         ),
         (
             "cd Program Files\r\ngit status",

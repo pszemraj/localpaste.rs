@@ -401,6 +401,26 @@ fn credential_metadata_excludes_values_from_profiles_and_partial_configs() {
     assert_eq!(derived.kind, super::PasteKind::Config);
     assert_eq!(derived.handle.as_deref(), Some("password"));
     assert_eq!(derived.terms, ["password"]);
+
+    let source =
+        "def get_setting(settings):\n    key = \"port\"\n    return settings.get(key, 9090)";
+    let derived = derive(source, Some("python"));
+    assert_eq!(derived.handle.as_deref(), Some("def get_setting"));
+    assert!(derived.terms.contains(&"settings".into()), "{derived:?}");
+
+    let credential = "def get_setting(settings):\n    api_key = \"synthetic-value\"\n    return settings.get(api_key, 9090)";
+    let derived = derive(credential, Some("python"));
+    assert_eq!(derived.handle.as_deref(), Some("def get_setting"));
+    assert!(derived.terms.contains(&"settings".into()), "{derived:?}");
+    assert!(!derived.terms.iter().any(|term| term.contains("synthetic")));
+
+    assert_handles(
+        Some("shell"),
+        &[(
+            "DATABASE_URL=\"sqlite:///my data.db\" my_program --write-to-directory ./output",
+            "my_program",
+        )],
+    );
 }
 
 #[test]

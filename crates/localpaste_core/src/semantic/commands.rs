@@ -430,9 +430,11 @@ pub(super) fn extract_command_handle(sample: &str) -> Option<String> {
     }
     let line = lines.next()?;
     let trimmed = strip_shell_prompt(line.trim_matches('`'));
+    let prefixed_command = assignment_prefixed_command(trimmed);
+    let trimmed = prefixed_command.unwrap_or(trimmed);
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
     let command = *parts.first()?;
-    let is_regular_command = COMMANDS.contains(&command);
+    let is_regular_command = prefixed_command.is_some() || COMMANDS.contains(&command);
     let is_setup_command = SETUP_COMMANDS.contains(&command);
     if !is_regular_command && !is_setup_command {
         return None;
@@ -752,6 +754,9 @@ pub(crate) fn looks_like_standalone_shell_command(content: &str) -> bool {
         return false;
     }
     let line = strip_shell_prompt(line.trim_matches('\x60'));
+    if assignment_prefixed_command(line).is_some() {
+        return true;
+    }
     let mut parts = line.split_whitespace();
     let Some(command) = parts.next() else {
         return false;
@@ -761,6 +766,51 @@ pub(crate) fn looks_like_standalone_shell_command(content: &str) -> bool {
         && !matches!(command, "echo" | "mkdir")
         && command_has_explicit_arguments(command, line, &arguments)
         && regular_command_is_valid(command, &arguments, true, false)
+}
+
+/// Find the invocation in a line that sets environment variables before running a command.
+///
+/// # Returns
+/// A command with explicit operands after one or more environment assignments.
+pub(super) fn assignment_prefixed_command(line: &str) -> Option<&str> {
+    let mut command_line = line;
+    while let Some((name, value)) = command_line.split_once('=') {
+        if !super::formats::is_assignment_key(name) {
+            break;
+        }
+        command_line = shell_assignment_value_tail(value)?.trim_start();
+    }
+    if command_line.len() == line.len() || command_line.contains(['\n', '\r']) {
+        return None;
+    }
+    let mut words = command_line.split_whitespace();
+    let executable = words.next()?;
+    let arguments: Vec<_> = words.collect();
+    (executable
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'/'))
+        && (command_has_explicit_arguments(executable, command_line, &arguments)
+            || (COMMANDS.contains(&executable) && !arguments.is_empty()))
+        && regular_command_is_valid(executable, &arguments, false, false))
+    .then_some(command_line)
+}
+
+/// Skip the assignment value to the following shell word, honoring quotes and escapes.
+fn shell_assignment_value_tail(value: &str) -> Option<&str> {
+    let mut quote = None;
+    let mut chars = value.char_indices();
+    while let Some((offset, ch)) = chars.next() {
+        match (quote, ch) {
+            (None | Some('"'), '\\') => {
+                chars.next();
+            }
+            (Some(active), current) if active == current => quote = None,
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, ' ' | '\t') => return value.get(offset..),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Recognize a compact sequence of shell setup and executable command lines.

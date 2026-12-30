@@ -62,6 +62,9 @@ pub(crate) fn looks_like_runtime_log(content: &str) -> bool {
 /// Requiring every nonempty line to use that shape protects notes and config
 /// files that merely mention the same fields.
 fn looks_like_training_metrics(sample: &str) -> bool {
+    if super::formats::json_container(sample).is_some() {
+        return false;
+    }
     let mut any = false;
     for line in sample
         .lines()

@@ -29,19 +29,29 @@ pub(crate) fn structured_format(content: &str) -> Option<&'static str> {
     if r_source(sample) {
         return Some("r");
     }
-    if sample.starts_with('{')
-        && sample.contains("\"cells\"")
-        && sample.contains("\"nbformat\"")
-        && serde_json::from_str::<serde_json::Value>(sample).is_ok_and(|doc| {
-            doc.get("cells").is_some_and(serde_json::Value::is_array)
-                && doc
-                    .get("nbformat")
-                    .is_some_and(serde_json::Value::is_number)
-        })
-    {
-        return Some("ipynb");
+    json_container(content).map(|doc| {
+        if doc.get("cells").is_some_and(serde_json::Value::is_array)
+            && doc
+                .get("nbformat")
+                .is_some_and(serde_json::Value::is_number)
+        {
+            "ipynb"
+        } else {
+            "json"
+        }
+    })
+}
+
+/// Parse a complete object or array within the normal detection byte budget.
+///
+/// # Returns
+/// A JSON container when its delimiters and contents are valid.
+pub(super) fn json_container(content: &str) -> Option<serde_json::Value> {
+    let trimmed = content.trim();
+    if trimmed.len() > crate::text::TEXT_SAMPLE_MAX_BYTES || !trimmed.starts_with(['{', '[']) {
+        return None;
     }
-    None
+    serde_json::from_str(trimmed).ok()
 }
 
 /// Identify a model prompt template whose control tokens delimit the body.
@@ -92,7 +102,9 @@ pub(super) fn dotenv_keys(sample: &str, labeled: bool) -> Option<Vec<&str>> {
         if !labeled && !adjacent_assignment && !sensitive_key(key) {
             return None;
         }
-        if !dotenv_value(value, labeled) {
+        if (!labeled && commands::assignment_prefixed_command(line).is_some())
+            || !dotenv_value(value, labeled)
+        {
             return labeled.then(Vec::new);
         }
         // Ordinary assignment expressions can have the same shape. An
@@ -111,7 +123,10 @@ fn assignment(line: &str) -> Option<(&str, &str)> {
 }
 
 /// Whether a key is a complete environment-variable identifier.
-fn is_assignment_key(key: &str) -> bool {
+///
+/// # Returns
+/// True when every byte is valid in an ASCII shell assignment name.
+pub(super) fn is_assignment_key(key: &str) -> bool {
     key.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
         && key
             .bytes()
@@ -120,11 +135,13 @@ fn is_assignment_key(key: &str) -> bool {
 
 /// Names whose assignment values are likely to be credentials.
 fn sensitive_key(key: &str) -> bool {
-    key.split('_').any(|word| {
-        ["key", "password", "secret", "token"]
-            .iter()
-            .any(|candidate| word.eq_ignore_ascii_case(candidate))
-    }) || key.eq_ignore_ascii_case("credential")
+    key != "key"
+        && key.split('_').any(|word| {
+            ["key", "password", "secret", "token"]
+                .iter()
+                .any(|candidate| word.eq_ignore_ascii_case(candidate))
+        })
+        || key.eq_ignore_ascii_case("credential")
         || key.eq_ignore_ascii_case("credentials")
 }
 
@@ -171,27 +188,47 @@ pub(super) fn aws_profile_keys(sample: &str) -> Option<Vec<&str>> {
 pub(super) fn credential_assignment_keys(sample: &str) -> Option<Vec<&str>> {
     let keys: Vec<_> = sample
         .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            let line = line
-                .strip_prefix("export ")
-                .or_else(|| line.strip_prefix("set "))
-                .unwrap_or(line)
-                .trim_start()
-                .trim_start_matches('"');
-            let key = line
-                .split_once(['=', ':'])?
-                .0
-                .trim_end()
-                .trim_matches(['"', '\'']);
-            (is_assignment_key(key) && sensitive_key(key)).then_some(key)
-        })
+        .filter_map(|line| credential_assignment(line).map(|(key, _)| key))
         .collect();
     (!keys.is_empty()).then_some(keys)
 }
 
-/// Allow unquoted spaces and a trailing comment. A command following a value
-/// makes an unlabeled line a shell invocation rather than an assignment file.
+/// Split a named credential from its value for metadata redaction.
+fn credential_assignment(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    let line = line
+        .strip_prefix("export ")
+        .or_else(|| line.strip_prefix("set "))
+        .unwrap_or(line)
+        .trim_start()
+        .trim_start_matches('"');
+    let (key, value) = line.split_once(['=', ':'])?;
+    let key = key.trim_end().trim_matches(['"', '\'']);
+    (is_assignment_key(key) && sensitive_key(key)).then_some((key, value))
+}
+
+/// Preserve independent source lines when a definition contains credential assignments.
+///
+/// # Returns
+/// Source with sensitive values omitted. An open quoted value ends the metadata sample.
+pub(super) fn redact_source_credentials(sample: &str) -> String {
+    let mut redacted = String::with_capacity(sample.len());
+    for line in sample.lines() {
+        if let Some((key, value)) = credential_assignment(line) {
+            redacted.push_str(key);
+            redacted.push('\n');
+            if value.trim_start().starts_with(['"', '\'']) && !dotenv_value(value, true) {
+                break;
+            }
+        } else {
+            redacted.push_str(line);
+            redacted.push('\n');
+        }
+    }
+    redacted
+}
+
+/// Allow unquoted spaces and a trailing comment.
 fn dotenv_value(value: &str, labeled: bool) -> bool {
     let trimmed = value.trim_start();
     if trimmed.len() != value.len() && trimmed.starts_with('#') {
@@ -206,12 +243,7 @@ fn dotenv_value(value: &str, labeled: bool) -> bool {
             .match_indices('#')
             .find(|(index, _)| trimmed[..*index].ends_with(char::is_whitespace))
             .map_or(trimmed, |(index, _)| &trimmed[..index]);
-        return !value.contains([';', '{', '}', '(', ')', '&', '|', '<', '>'])
-            && value
-                .split_once(char::is_whitespace)
-                .is_none_or(|(_, rest)| {
-                    commands::extract_command_handle(rest.trim_start()).is_none()
-                });
+        return !value.contains([';', '{', '}', '(', ')', '&', '|', '<', '>']);
     };
     while let Some(ch) = chars.next() {
         if ch == '\\' && quote == '"' {
@@ -226,21 +258,55 @@ fn dotenv_value(value: &str, labeled: bool) -> bool {
 
 /// Recognize directives and hyperlink targets distinctive to reStructuredText.
 fn restructured_text(sample: &str) -> bool {
-    sample.lines().any(|line| {
-        let Some(markup) = line.trim_start().strip_prefix(".. ") else {
+    let mut paragraph_start = true;
+    for line in sample.lines() {
+        let trimmed = line.trim();
+        if !rst_context_line(trimmed) {
             return false;
+        }
+        let markup = paragraph_start.then(|| line.strip_prefix(".. ")).flatten();
+        paragraph_start = trimmed.is_empty();
+        let Some(markup) = markup else {
+            continue;
         };
         if let Some((name, _)) = markup.split_once("::") {
-            return !name.is_empty()
+            if !name.is_empty()
                 && name
                     .bytes()
-                    .all(|byte| byte.is_ascii_alphabetic() || byte == b'-');
+                    .all(|byte| byte.is_ascii_alphabetic() || byte == b'-')
+            {
+                return true;
+            }
         }
-        markup
+        if markup
             .strip_prefix('_')
             .and_then(|target| target.split_once(':'))
             .is_some_and(|(name, _)| !name.trim().is_empty())
-    })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Check the surrounding body before treating an rST directive as document markup.
+///
+/// # Returns
+/// False for Markdown headings and fences or an opening multiline source string.
+#[cfg(any(feature = "magika", test))]
+pub(crate) fn allows_restructured_text(content: &str) -> bool {
+    let sample = sample_prefix(content);
+    restructured_text(sample) || sample.lines().map(str::trim).all(rst_context_line)
+}
+
+/// Distinguish surrounding Markdown or a multiline literal from rST prose.
+fn rst_context_line(line: &str) -> bool {
+    !crate::models::paste::is_markdown_heading_line(line)
+        && !line.starts_with("```")
+        && !line.starts_with("~~~")
+        && line.matches('`').count().is_multiple_of(2)
+        && line.matches("\"\"\"").count().is_multiple_of(2)
+        && line.matches("'''").count().is_multiple_of(2)
 }
 
 /// Recognize paired file headers followed by a unified hunk.

@@ -320,6 +320,16 @@ mod model_tests {
                 PasteKind::Config,
             ),
             (
+                "{\"Step\": 123, \"Loss\": 0.485632, \"Acc\": 76.1241, \"Learning_Rate\": 0.00001}",
+                Some("json"),
+                PasteKind::Config,
+            ),
+            (
+                "{'step': 123, 'loss': 0.485632, 'acc': 76.1241, 'learning_rate': 0.00001}",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
                 "step=100, train_loss=2.345, lr=3.0e-4\nstep=101, train_loss=2.225, lr=3.0e-4",
                 Some("log"),
                 PasteKind::Log,
@@ -353,6 +363,21 @@ mod model_tests {
                 "Setup Instructions\n==================\n\n.. note::\n\n   This setting is read when the server starts.",
                 Some("rst"),
                 PasteKind::Document,
+            ),
+            (
+                "# Writing a note\n\nUse this example below.\n\n~~~rst\n\n.. note::\n\n   The flag is optional.\n~~~",
+                Some("markdown"),
+                PasteKind::Document,
+            ),
+            (
+                "interface Example { title: string; enabled: boolean; }\nlet fixture: string = `\n\n.. note::\n\n   The flag is optional.\n`;",
+                Some("typescript"),
+                PasteKind::Code,
+            ),
+            (
+                "DATABASE_URL=sqlite:///example.db my_program --write-to-directory ./output",
+                Some("shell"),
+                PasteKind::Code,
             ),
             (
                 "import json\nOPEN = \"<|im_start|>\"\nCLOSE = \"<|im_end|>\"\nprint(json.dumps([OPEN, \"system\", CLOSE]))",

@@ -11,6 +11,8 @@ pub(crate) mod commands;
 mod definitions;
 use definitions::{extract_definition_handle, extract_definition_handle_from_line};
 mod formats;
+#[cfg(any(feature = "magika", test))]
+pub(crate) use formats::allows_restructured_text;
 pub(crate) use formats::{has_prose_body, looks_like_chat_template, structured_format};
 use formats::{looks_like_delimited_records, looks_like_prose};
 /// Runtime-output recognition shared by detection and semantic kinds.
@@ -80,8 +82,8 @@ pub struct DerivedMeta {
 /// Content without a language that is too short to classify (see
 /// `detection::too_short_to_classify`) gets the [`PasteKind::Short`] kind
 /// rather than a guess from a few words. A single URL stays a Link,
-/// structured runtime output stays a Log, and dotenv assignments stay
-/// Config even when short. A short paste with a language keeps the kind
+/// structured runtime output stays a Log, and dotenv assignments and valid
+/// JSON Lines stay Config even when short. A short paste with a language keeps the kind
 /// that language gives.
 ///
 /// # Arguments
@@ -138,6 +140,13 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
     }
 
     if let Some(keys) = formats::credential_assignment_keys(sample) {
+        if let Some(handle) = extract_definition_handle(sample, language) {
+            return DerivedMeta {
+                kind,
+                handle: Some(truncate_chars(&handle, MAX_HANDLE_CHARS)),
+                terms: extract_terms(&formats::redact_source_credentials(sample), language),
+            };
+        }
         let terms = extract_terms(&keys.join(" "), None);
         return DerivedMeta {
             kind,

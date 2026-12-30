@@ -233,6 +233,10 @@ fn refine_magika_label(label: &str, content: &str) -> Option<String> {
         return None;
     }
 
+    if label == "rst" && !crate::semantic::allows_restructured_text(content) {
+        return None;
+    }
+
     if label == "yaml" && !looks_like_yaml(content) && !looks_like_flat_config_yaml(content) {
         return None;
     }
