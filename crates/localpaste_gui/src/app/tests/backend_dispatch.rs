@@ -257,6 +257,6 @@ fn hidden_logic_reveals_startup_once_without_replaying_editor_input() {
     harness.app.last_edit_at = Some(Instant::now() - harness.app.autosave_delay);
     let _ = ctx.run_logic(&hidden, |ctx| harness.app.logic(ctx, &mut frame));
     assert!(harness.cmd_rx.try_iter().any(|cmd| matches!(
-        cmd, CoreCmd::UpdatePasteVirtual { content, .. } if content.to_string() == before
+        cmd, CoreCmd::UpdatePasteVirtual { content, .. } if content == before
     )));
 }
