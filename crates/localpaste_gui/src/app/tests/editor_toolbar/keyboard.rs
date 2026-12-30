@@ -202,6 +202,21 @@ fn escape_in_the_title_restores_its_name_and_saves_nothing() {
     assert_eq!(harness.app.edit_name, second);
     assert!(!harness.app.metadata_dirty);
 
+    // Escape arriving in the same native batch belongs after Save.
+    click_field(&mut harness.app, &ctx, TITLE_INPUT_ID, Some("X"));
+    let name = harness.app.edit_name.clone();
+    run_discovery_frame_once(
+        &mut harness.app,
+        &ctx,
+        vec![
+            command_key_event(egui::Key::S),
+            key_event(egui::Key::Escape, egui::Modifiers::NONE),
+        ],
+    );
+    run_discovery_frame_once(&mut harness.app, &ctx, vec![]);
+    assert_eq!(harness.app.edit_name, name);
+    assert_eq!(saved_names(&harness.cmd_rx), [Some(name)]);
+
     // Enter still commits a rename.
     let mut harness = make_app();
     let ctx = egui::Context::default();

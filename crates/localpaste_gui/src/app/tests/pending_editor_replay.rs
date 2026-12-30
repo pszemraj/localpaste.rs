@@ -775,11 +775,12 @@ fn delayed_picker_open_replays_two_native_cuts_separately() {
 
 #[test]
 fn delayed_editor_save_dispatches_before_a_later_native_undo() {
-    for (second_save, disconnect, late_undo) in [
-        (false, false, false),
-        (true, false, false),
-        (true, true, false),
-        (true, false, true),
+    for (second_save, disconnect, undo) in [
+        (false, false, "next"),
+        (true, false, "next"),
+        (true, true, "next"),
+        (true, false, "late"),
+        (true, false, "same"),
     ] {
         let (mut harness, events) = make_app_with_event_tx();
         let ctx = egui::Context::default();
@@ -802,17 +803,17 @@ fn delayed_editor_save_dispatches_before_a_later_native_undo() {
         };
         // The first batch's suffix is still deferred when the next batch arrives.
         if second_save {
-            one_frame(
-                app,
-                &ctx,
-                vec![
-                    command_key_event(egui::Key::A),
-                    egui::Event::Text("second".into()),
-                    command_key_event(egui::Key::S),
-                ],
-            );
+            let mut batch = vec![
+                command_key_event(egui::Key::A),
+                egui::Event::Text("second".into()),
+                command_key_event(egui::Key::S),
+            ];
+            if undo == "same" {
+                batch.push(command_key_event(egui::Key::Z));
+            }
+            one_frame(app, &ctx, batch);
         }
-        if !late_undo {
+        if undo == "next" {
             one_frame(app, &ctx, vec![command_key_event(egui::Key::Z)]);
         }
         let loaded = Paste::new(content, "New".into());
@@ -834,7 +835,7 @@ fn delayed_editor_save_dispatches_before_a_later_native_undo() {
         if second_save {
             // Hold the first reply beyond the frame that would replay Undo.
             one_frame(app, &ctx, vec![]);
-            if late_undo {
+            if undo == "late" {
                 one_frame(app, &ctx, vec![command_key_event(egui::Key::Z)]);
             } else {
                 one_frame(app, &ctx, vec![]);

@@ -146,20 +146,24 @@ impl LocalPasteApp {
                 Some(index + 1)
             }
         });
-        // Finish a paste that can take editor focus before dispatching its suffix.
+        // Save runs after the widgets. Finish it before a later Escape,
+        // Undo or insertion can change the snapshot in the same native batch.
+        // A paste that takes focus also needs to finish before its suffix.
         let mut split_at = split_at.unwrap_or(events.len());
-        if plain_creates || shift_focuses {
-            let mut takes_focus = plain_creates;
-            for (index, event) in events.iter().take(split_at).enumerate() {
-                match shortcuts::runtime_shortcut_action(event) {
-                    Some(RuntimeShortcutAction::PasteIntoEditor) => takes_focus = shift_focuses,
-                    Some(RuntimeShortcutAction::PlainPaste) => takes_focus = plain_creates,
-                    _ => {}
-                }
-                if takes_focus && matches!(event, egui::Event::Paste(_)) {
+        let mut takes_focus = plain_creates;
+        for (index, event) in events.iter().take(split_at).enumerate() {
+            match shortcuts::runtime_shortcut_action(event) {
+                Some(RuntimeShortcutAction::Save) if !self.keyboard_overlay_open() => {
                     split_at = index + 1;
                     break;
                 }
+                Some(RuntimeShortcutAction::PasteIntoEditor) => takes_focus = shift_focuses,
+                Some(RuntimeShortcutAction::PlainPaste) => takes_focus = plain_creates,
+                _ => {}
+            }
+            if takes_focus && matches!(event, egui::Event::Paste(_)) {
+                split_at = index + 1;
+                break;
             }
         }
         if split_at < events.len() || !after_control.is_empty() {

@@ -475,6 +475,12 @@ impl LocalPasteApp {
             }
             if input != PendingInput::Other {
                 retained.push(event);
+                // Replay also applies Save after the widgets finish this slice.
+                if input == PendingInput::Save && !incoming.as_slice().is_empty() {
+                    opening
+                        .input_batches
+                        .push_back(EditorInputBatch::Native(std::mem::take(&mut retained)));
+                }
             } else {
                 // Replay a blur after earlier input, e.g. to cancel composition.
                 // A focus change alone must not count as unsaved input.
