@@ -525,7 +525,15 @@ fn canceled_failed_and_superseded_creates_never_redirect_input() {
                 content: "clipboard ".into(),
                 message: "Create failed".into(),
             }),
-            "early failure" => {}
+            "early failure" => {
+                run_discovery_frame_once(
+                    app,
+                    &ctx,
+                    vec![key_event(egui::Key::Backspace, egui::Modifiers::NONE)],
+                );
+                run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("ed".into())]);
+                assert_eq!(app.virtual_selected_text().as_deref(), Some("content"));
+            }
             _ => {
                 app.create_new_paste();
                 run_discovery_frame_once(app, &ctx, vec![egui::Event::Paste("latest".into())]);
@@ -559,7 +567,7 @@ fn canceled_failed_and_superseded_creates_never_redirect_input() {
             let expected = if outcome == "failed" {
                 "clipboard obsolete"
             } else {
-                "obsolete"
+                "obsoleted"
             };
             assert_eq!(app.active_snapshot(), expected);
             assert!(

@@ -384,6 +384,16 @@ impl LocalPasteApp {
                 // An asynchronous error can arrive in the middle of a word. Keep
                 // insertions together until an explicit gesture targets the draft.
                 match input {
+                    // A rejected creation has no outgoing save to repair. Corrections
+                    // belong to New until a focus gesture targets a different field.
+                    PendingInput::Edit if opening.target == EditorOpenTarget::FailedCreation => {
+                        if opening.after_replay.is_empty() {
+                            retained.push(event);
+                        } else {
+                            opening.after_replay.push(event);
+                        }
+                        continue;
+                    }
                     PendingInput::Insert if !opening.after_replay.is_empty() => {
                         opening.after_replay.push(event);
                         continue;
