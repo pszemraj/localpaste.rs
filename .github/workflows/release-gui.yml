@@ -149,13 +149,16 @@ jobs:
           set -euo pipefail
           cargo build -p localpaste_server --bin localpaste --locked
           cargo build -p localpaste_cli --bin lpaste --locked
-      - name: Smoke test (server + CLI CRUD + restart persistence)
+      - name: Smoke test (server + CLI + restart persistence)
         shell: bash
         run: |
           set -euo pipefail
           PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
           export PORT
           export DB_PATH="${GITHUB_WORKSPACE}/.tmp/release-smoke-${GITHUB_RUN_ID}"
+          export BIND="127.0.0.1:${PORT}"
+          export ALLOW_PUBLIC_ACCESS=false
+          export NO_PROXY=127.0.0.1
           export RUST_LOG=info
           export LP_SERVER="http://127.0.0.1:${PORT}"
           mkdir -p "${DB_PATH}"
@@ -165,7 +168,7 @@ jobs:
             local attempt=1
             local health_url="${LP_SERVER}/api/pastes/meta?limit=1"
             while (( attempt <= max_attempts )); do
-              if curl -fsS --connect-timeout 1 --max-time 2 "${health_url}" >/dev/null 2>&1; then
+              if curl -fsS --noproxy 127.0.0.1 --connect-timeout 1 --max-time 2 "${health_url}" >/dev/null 2>&1; then
                 return 0
               fi
               if [[ -n "${SERVER_PID:-}" ]] && ! kill -0 "${SERVER_PID}" 2>/dev/null; then
@@ -201,20 +204,29 @@ jobs:
 
           start_server
 
-          echo "hello from release smoke" | ./target/debug/lpaste --timing new --name "release-smoke"
+          create_paste() {
+            ./target/debug/lpaste --json --timing new --name "$1" |
+              python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])'
+          }
+
+          ID="$(printf '%s' "hello from release smoke" | create_paste "release-smoke")"
           ./target/debug/lpaste --timing list --limit 5
           ./target/debug/lpaste --timing search "release-smoke"
-          ID="$(./target/debug/lpaste list --limit 1 | awk '{print $1}')"
           ./target/debug/lpaste --timing get "${ID}"
-          ./target/debug/lpaste --timing delete --yes "${ID}"
+          PASTE_URL="${LP_SERVER}/api/paste/${ID}"
+          curl -fsS --noproxy 127.0.0.1 --max-time 5 --request DELETE "${PASTE_URL}" >/dev/null
+          if [[ "$(curl -sS --noproxy 127.0.0.1 --max-time 5 -o /dev/null -w '%{http_code}' "${PASTE_URL}")" != "404" ]]; then
+            echo "paste ${ID} still readable after delete" >&2
+            exit 1
+          fi
 
-          echo "persist me" | ./target/debug/lpaste --timing new --name "release-persist"
-          PERSIST_ID="$(./target/debug/lpaste list --limit 1 | awk '{print $1}')"
+          PERSIST_ID="$(printf '%s' "persist me" | create_paste "release-persist")"
 
           stop_server
 
           start_server
-          ./target/debug/lpaste --timing get "${PERSIST_ID}"
+          ./target/debug/lpaste --json --timing get "${PERSIST_ID}" |
+            python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin)["content"] == "persist me" else "reopened paste content differs")'
   build_package:
     needs:
       - resolve_tag
@@ -341,11 +353,11 @@ jobs:
             libxcb-render0-dev \
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
+            libgl1-mesa-dri \
             patchelf \
             libfuse2 \
             xvfb \
-            xauth \
-            mesa-vulkan-drivers
+            xauth
       - name: Ensure WiX Toolset (major 3)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -595,7 +607,8 @@ jobs:
             echo "missing or empty third-party notices in AppImage" >&2
             exit 1
           fi
-          xvfb-run --auto-servernum python "${RELEASE_SCRIPTS}/release_gui_smoke.py" "squashfs-root/AppRun"
+          LIBGL_ALWAYS_SOFTWARE=1 WGPU_BACKEND=gl xvfb-run --auto-servernum \
+            python "${RELEASE_SCRIPTS}/release_gui_smoke.py" "squashfs-root/AppRun"
       - name: Notarize DMG and verify macOS artifacts
         if: runner.os == 'macOS' && steps.mac_signing.outputs.enabled == 'true'
         shell: bash
