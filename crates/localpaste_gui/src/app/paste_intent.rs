@@ -210,9 +210,9 @@ impl LocalPasteApp {
         texts
     }
 
-    /// Bind a staged Shift+Paste to the sidebar switch before polling save replies.
-    /// A failed outgoing save or busy target can otherwise cancel the switch and
-    /// redirect the clipboard text to the outgoing draft in this same frame.
+    /// Bind Shift+Paste to the chosen row before polling backend replies.
+    /// A search refresh, failed switch or missing row can change selection in
+    /// this frame. Only the UI pass may replay the payload into a loaded body.
     ///
     /// # Arguments
     /// - `ctx`: Context holding the editor's keyboard focus.
@@ -222,7 +222,7 @@ impl LocalPasteApp {
         ctx: &egui::Context,
         events: &mut Vec<egui::Event>,
     ) {
-        if self.pending_selection_id.is_some()
+        if self.editor_paste_target().is_some()
             && self.pending_editor_open.is_none()
             && !self.editor_shortcuts_blocked()
             && !self.editor_owns_paste(ctx)
@@ -231,7 +231,7 @@ impl LocalPasteApp {
                     == Some(RuntimeShortcutAction::PasteIntoEditor)
             })
         {
-            self.paste_into_editor(ctx, Self::take_paste_payloads(events));
+            self.queue_editor_append(Self::take_paste_payloads(events));
         }
     }
 
@@ -261,7 +261,15 @@ impl LocalPasteApp {
     /// - `ctx`: Context used to apply the editor edit and request focus.
     /// - `texts`: Clipboard payloads of the `Ctrl/Cmd+Shift+V` presses in one
     ///   input batch, in press order.
-    pub(super) fn paste_into_editor(&mut self, ctx: &egui::Context, mut texts: Vec<String>) {
+    pub(super) fn paste_into_editor(&mut self, ctx: &egui::Context, texts: Vec<String>) {
+        if !texts.is_empty() {
+            self.queue_editor_append(texts);
+            self.replay_pending_editor_input(ctx);
+        }
+    }
+
+    /// Keep the payload with its target, ready for this UI pass or a later load.
+    fn queue_editor_append(&mut self, mut texts: Vec<String>) {
         texts.retain(|text| !text.is_empty());
         if texts.is_empty() {
             return;
@@ -299,7 +307,6 @@ impl LocalPasteApp {
             .is_some_and(|paste| paste.id == id)
         {
             self.finish_editor_open();
-            self.replay_pending_editor_input(ctx);
         }
     }
 

@@ -221,9 +221,19 @@ impl LocalPasteApp {
         }
         if self.has_queued_editor_input() {
             self.deferred_close_started_at = None;
-            self.notify("Could not open paste: backend unavailable.", None);
+            self.notify(
+                "Backend unavailable. Check unsaved input before closing.",
+                None,
+            );
         }
-        self.clear_pending_selection_request();
+        // Ready batches can still reach the loaded draft in the UI pass.
+        if !self
+            .pending_editor_open
+            .as_ref()
+            .is_some_and(|opening| matches!(opening.phase, EditorOpenPhase::Ready(_)))
+        {
+            self.clear_pending_selection_request();
+        }
         let picker_delete_pending = self.picker_delete_transition_active();
         self.picker_delete_transition = None;
         self.cancel_pending_delete();

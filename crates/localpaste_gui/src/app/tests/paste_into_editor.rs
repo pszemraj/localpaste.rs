@@ -372,6 +372,28 @@ fn command_shift_v_after_a_same_batch_sidebar_arrow_follows_the_new_selection() 
 }
 
 #[test]
+fn missing_append_target_does_not_redirect_the_clipboard_to_the_first_row() {
+    let (mut h, replies) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    let app = &mut h.app;
+    select_and_append(app, &ctx);
+    assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::GetPaste { id, .. } if id == "beta"));
+    replies
+        .send(CoreEvent::PasteSelectionMissing {
+            id: "beta".into(),
+            selection_epoch: app.active_buffer_epoch,
+        })
+        .unwrap();
+    run_discovery_frame_once(app, &ctx, vec![]);
+    assert!(app.pending_editor_open.is_none());
+    assert!(app.selected_id.is_none());
+    assert!(!h.cmd_rx.try_iter().any(|cmd| matches!(
+        cmd,
+        CoreCmd::GetPaste { .. } | CoreCmd::UpdatePasteVirtual { .. }
+    )));
+}
+
+#[test]
 fn deferred_shift_paste_keeps_the_sidebar_target_when_its_save_reply_arrives() {
     for save_failed in [true, false] {
         let (mut h, replies) = make_app_with_event_tx();
@@ -490,8 +512,8 @@ fn command_shift_v_replays_typing_and_save_after_loading_the_append_target() {
 
 #[test]
 fn sidebar_search_refresh_cannot_discard_an_accepted_append() {
-    for refresh_after_load in [false, true] {
-        let (mut harness, _events) = make_app_with_event_tx();
+    for order in ["before load", "after load", "same frame", "already loaded"] {
+        let (mut harness, events) = make_app_with_event_tx();
         let ctx = egui::Context::default();
         let app = &mut harness.app;
         app.set_search_query("shared".into());
@@ -514,30 +536,49 @@ fn sidebar_search_refresh_cannot_discard_an_accepted_append() {
         app.apply_event(results(vec![alpha.clone(), beta]));
         assert_eq!(app.pastes.len(), 2);
         assert!(app.select_paste("beta".into()));
+        if order == "already loaded" {
+            app.apply_event(beta_loaded(app));
+        }
+        if matches!(order, "same frame" | "already loaded") {
+            app.search_focus_requested = true;
+            run_discovery_frame_once(app, &ctx, vec![]);
+            assert!(ctx.egui_wants_keyboard_input());
+            assert!(!app.editor_owns_paste(&ctx));
+            events.send(results(vec![alpha.clone()])).unwrap();
+        }
         run_discovery_frame_with_modifiers(
             app,
             &ctx,
             vec![egui::Event::Paste("clip".into())],
             command_shift(),
         );
+        if matches!(order, "same frame" | "already loaded") {
+            assert_eq!(app.pastes[0].id, "alpha");
+            assert_eq!(app.pastes.len(), 1);
+            assert_eq!(app.selected_id.as_deref(), Some("beta"), "{order}");
+        }
         run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("!".into())]);
         let refresh = results(vec![alpha]);
         let load = beta_loaded(app);
-        let replies = if refresh_after_load {
-            [load, refresh]
-        } else {
-            [refresh, load]
-        };
-        for reply in replies {
-            app.apply_event(reply);
+        match order {
+            "before load" => {
+                app.apply_event(refresh);
+                app.apply_event(load);
+            }
+            "after load" => {
+                app.apply_event(load);
+                app.apply_event(refresh);
+            }
+            "same frame" => app.apply_event(load),
+            _ => {}
         }
         assert_eq!(app.pastes.len(), 1);
         assert_eq!(app.query_perf.search_results_applied, 2);
         run_discovery_frame_once(app, &ctx, vec![]);
         run_discovery_frame_once(app, &ctx, vec![]);
 
-        assert_eq!(app.selected_id.as_deref(), Some("beta"));
-        assert_eq!(app.active_snapshot(), "beta body\nclip!");
+        assert_eq!(app.selected_id.as_deref(), Some("beta"), "{order}");
+        assert_eq!(app.active_snapshot(), "beta body\nclip!", "{order}");
         assert!(app.pending_editor_open.is_none());
     }
 }

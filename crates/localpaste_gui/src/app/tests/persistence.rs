@@ -70,6 +70,47 @@ fn pending_restored_selection_applies_after_visible_list_refresh() {
 }
 
 #[test]
+fn append_during_startup_does_not_block_the_remembered_paste_load() {
+    for visible in [true, false] {
+        let (mut harness, replies) = make_app_with_event_tx();
+        let ctx = egui::Context::default();
+        let app = &mut harness.app;
+        app.clear_selection();
+        let mut storage = MemoryStorage::default();
+        eframe::Storage::set_string(&mut storage, STORAGE_SELECTED_ID_KEY, "beta".into());
+        app.restore_gui_storage(Some(&storage));
+        if !visible {
+            app.active_collection = SidebarCollection::Code;
+        }
+        replies
+            .send(CoreEvent::PasteList {
+                items: vec![
+                    test_summary("alpha", "Alpha", Some("rust"), 7),
+                    test_summary("beta", "Beta", None, 4),
+                ],
+            })
+            .unwrap();
+        run_discovery_frame_with_modifiers(
+            app,
+            &ctx,
+            vec![egui::Event::Paste("clip".into())],
+            primary_command_modifiers() | egui::Modifiers::SHIFT,
+        );
+        assert_eq!(app.selected_id.as_deref(), Some("beta"));
+        assert!(matches!(recv_cmd(&harness.cmd_rx), CoreCmd::GetPaste { id, .. } if id == "beta"));
+        let mut paste = Paste::new("body".into(), "Beta".into());
+        paste.id = "beta".into();
+        app.apply_event(CoreEvent::PasteLoaded {
+            paste,
+            selection_epoch: app.active_buffer_epoch,
+        });
+        run_discovery_frame_once(app, &ctx, vec![]);
+        assert_eq!(app.active_snapshot(), "body\nclip");
+        assert!(app.pending_editor_open.is_none());
+    }
+}
+
+#[test]
 fn pending_restored_selection_loads_even_when_current_filters_hide_it() {
     let mut harness = make_app();
     harness.app.selected_id = None;
