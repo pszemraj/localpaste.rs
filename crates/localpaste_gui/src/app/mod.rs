@@ -777,11 +777,7 @@ impl eframe::App for LocalPasteApp {
                 wants_keyboard_input_after,
             ))
         {
-            if mutation_shortcut_blocked.is_some() {
-                self.set_mutation_shortcut_blocked_status();
-            } else {
-                self.confirmation = Some((self.active_buffer_epoch, DraftAction::Delete));
-            }
+            self.request_selected_delete();
         }
         let keyboard_focus_state = Self::keyboard_focus_state(
             editor_focus_for_plain_paste_post,

@@ -51,7 +51,7 @@ impl LocalPasteApp {
                     self.properties_drawer_open = true;
                 }
                 if toolbar.delete {
-                    self.delete_selected();
+                    self.request_selected_delete();
                 }
                 if toolbar.diff {
                     self.open_diff_modal();

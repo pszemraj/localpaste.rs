@@ -228,7 +228,7 @@ impl LocalPasteApp {
                     ))
                     .clicked()
                     {
-                        self.delete_selected();
+                        self.request_selected_delete();
                     }
                 });
 

@@ -1,6 +1,6 @@
 //! Delete workflows that must coordinate with local editor save state.
 
-use super::{LocalPasteApp, SaveStatus, SelectedDeleteTransition};
+use super::{DraftAction, LocalPasteApp, SaveStatus, SelectedDeleteTransition};
 use crate::backend::CoreCmd;
 
 /// Status explaining why discovery retains input during a selected-paste delete.
@@ -68,7 +68,7 @@ impl LocalPasteApp {
         self.selected_delete_transition.is_some()
     }
 
-    /// Starts the ownership fence for a selected paste deleted from the picker.
+    /// Starts the ownership fence for a selected paste deleted by any surface.
     fn begin_selected_delete_transition(&mut self, deleted_id: String) {
         self.selected_delete_transition = Some(SelectedDeleteTransition {
             deleted_id,
@@ -154,7 +154,16 @@ impl LocalPasteApp {
         )
     }
 
-    /// Deletes the currently selected paste, if any.
+    /// Asks for confirmation on the currently loaded paste.
+    pub(super) fn request_selected_delete(&mut self) {
+        if self.mutation_shortcut_block_reason().is_some() {
+            self.set_mutation_shortcut_blocked_status();
+        } else if self.selected_paste_loaded() {
+            self.confirmation = Some((self.active_buffer_epoch, DraftAction::Delete));
+        }
+    }
+
+    /// Deletes the currently selected paste after confirmation.
     pub(super) fn delete_selected(&mut self) {
         if let Some(id) = self.selected_id.clone() {
             let _sent = self.send_delete_paste(id);
