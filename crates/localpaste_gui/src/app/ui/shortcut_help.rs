@@ -25,8 +25,7 @@ impl LocalPasteApp {
     ) {
         let mut events = std::mem::take(&mut self.deferred_discovery_events);
         // A deferred suffix and fresh native input came from different slices.
-        self.retain_pending_editor_input(&mut events);
-        self.retain_pending_editor_input(&mut input.events);
+        self.retain_pending_editor_input([&mut events, &mut input.events]);
         events.append(&mut input.events);
         let editor_focused = self.focus_editor_next
             || self.virtual_editor_state.has_focus

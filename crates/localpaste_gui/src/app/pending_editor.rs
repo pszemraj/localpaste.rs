@@ -167,15 +167,45 @@ impl LocalPasteApp {
         true
     }
 
-    /// Holds editor events with their accepted target until its load completes.
-    pub(super) fn retain_pending_editor_input(&mut self, events: &mut Vec<egui::Event>) {
+    /// Keep deferred and fresh input in order across a retry of the pending switch.
+    ///
+    /// # Arguments
+    /// - `batches`: Input slices, oldest first. Events for the current UI stay in place.
+    pub(super) fn retain_pending_editor_input<'a>(
+        &mut self,
+        batches: impl IntoIterator<Item = &'a mut Vec<egui::Event>>,
+    ) {
         if self.keyboard_overlay_open() {
             return;
         }
+        let Some(opening) = self.pending_editor_open.as_ref() else {
+            return;
+        };
+        let mut failed = opening.waiting_for_retry();
+        for events in batches {
+            if failed {
+                if let Some(save) = events.iter().position(|event| {
+                    shortcuts::runtime_shortcut_action(event) == Some(RuntimeShortcutAction::Save)
+                }) {
+                    // Save retries the switch at the end of this UI pass. A later
+                    // edit already belongs to the target, even in the same batch.
+                    let mut later = events.split_off(save + 1);
+                    self.retain_editor_slice(events, true);
+                    self.retain_editor_slice(&mut later, false);
+                    events.append(&mut later);
+                    failed = false;
+                    continue;
+                }
+            }
+            self.retain_editor_slice(events, failed);
+        }
+    }
+
+    /// Hold one slice for replay, allowing draft repairs only before a retry.
+    fn retain_editor_slice(&mut self, events: &mut Vec<egui::Event>, failed: bool) {
         let Some(opening) = self.pending_editor_open.as_mut() else {
             return;
         };
-        let failed = opening.waiting_for_retry();
         if failed {
             if self.focus_editor_next || opening.phase == EditorOpenPhase::Repairing {
                 opening.phase = EditorOpenPhase::Repairing;

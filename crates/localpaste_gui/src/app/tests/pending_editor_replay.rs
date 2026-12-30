@@ -145,6 +145,8 @@ fn busy_target_retries_queued_edits_against_the_committed_body() {
             }
         };
         let mutation = locks.begin_mutation([target.as_str()], None).unwrap();
+        app.focus_editor_next = true;
+        one_frame(app, &ctx, vec![]);
         app.apply_event(reply);
         assert!(
             app.has_queued_editor_input(),
@@ -162,7 +164,18 @@ fn busy_target_retries_queued_edits_against_the_committed_body() {
         db.pastes.update(&target, update, None).unwrap().unwrap();
         drop(mutation);
 
-        one_frame(app, &ctx, vec![command_key_event(egui::Key::S)]);
+        // The retry and a replacement may arrive together while the old
+        // editor still has focus. Only the target may receive the replacement.
+        let mut retry = vec![command_key_event(egui::Key::S)];
+        if append {
+            // An earlier deferred Save can share a frame with fresh typing.
+            app.deferred_discovery_events.append(&mut retry);
+        }
+        retry.extend([
+            command_key_event(egui::Key::A),
+            egui::Event::Text("replacement".into()),
+        ]);
+        one_frame(app, &ctx, retry);
         assert!(locks.is_locked(&target).unwrap());
         assert!(!locks.is_locked("alpha").unwrap());
         app.apply_event(forward());
@@ -174,6 +187,9 @@ fn busy_target_retries_queued_edits_against_the_committed_body() {
         app.apply_event(forward());
         assert_eq!(app.save_status, SaveStatus::Saved);
         assert!(h.cmd_rx.is_empty());
+        one_frame(app, &ctx, vec![]);
+        assert_eq!(app.active_snapshot(), "replacement");
+        assert_eq!(app.save_status, SaveStatus::Dirty);
         backend
             .shutdown_and_join(true, Duration::from_secs(5))
             .unwrap();
@@ -374,16 +390,26 @@ fn repairing_the_outgoing_draft_waits_for_explicit_save_or_escape_after_autosave
             assert!(app.pending_editor_open.is_none());
             assert!(h.cmd_rx.is_empty());
         } else {
-            one_frame(app, &ctx, vec![command_key_event(egui::Key::S)]);
-            assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::GetPaste { id, .. } if id == "new"));
-            assert_eq!(
-                app.pending_editor_open
-                    .as_ref()
-                    .unwrap()
-                    .input_batches
-                    .len(),
-                1
+            one_frame(
+                app,
+                &ctx,
+                vec![
+                    command_key_event(egui::Key::S),
+                    command_key_event(egui::Key::A),
+                    egui::Event::Text("replacement".into()),
+                ],
             );
+            assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::GetPaste { id, .. } if id == "new"));
+            let mut paste = Paste::new(String::new(), "New".into());
+            paste.id = "new".into();
+            app.apply_event(CoreEvent::PasteLoaded {
+                paste,
+                selection_epoch: app.active_buffer_epoch,
+            });
+            one_frame(app, &ctx, vec![]);
+            assert_eq!(app.active_snapshot(), "queued");
+            one_frame(app, &ctx, vec![]);
+            assert_eq!(app.active_snapshot(), "replacement");
         }
     }
 }
