@@ -358,6 +358,11 @@ fn dotenv_metadata_uses_only_keys_even_when_hashes_are_quoted() {
     assert_eq!(incomplete.kind, super::PasteKind::Config);
     assert!(incomplete.terms.is_empty());
     assert_eq!(incomplete.handle, None);
+
+    let long_names = "SERVICE_DEPLOYMENT_FALLBACK_AUTH_TOKEN=synthetic-value\nPRODUCTION_SESSION_ROTATION_BACKUP_KEY=synthetic-value";
+    let derived = derive(long_names, Some("dotenv"));
+    assert_eq!(derived.terms.len(), 2);
+    assert_eq!(derived.handle.unwrap().chars().count(), MAX_HANDLE_CHARS);
 }
 
 #[test]
@@ -401,6 +406,20 @@ fn credential_metadata_excludes_values_from_profiles_and_partial_configs() {
     assert_eq!(derived.kind, super::PasteKind::Config);
     assert_eq!(derived.handle.as_deref(), Some("password"));
     assert_eq!(derived.terms, ["password"]);
+
+    for command in [
+        "$ API_KEY=synthetic9token",
+        "$ export MODE=build API_KEY=synthetic9token",
+        "MODE=build API_KEY=synthetic9token cargo build --locked --workspace",
+        "MODE=\"sanity check\" API_KEY='synthetic9token' cargo build --locked --workspace",
+    ] {
+        let derived = derive(command, None);
+        assert_eq!(derived.terms, ["api_key"], "{command}");
+        assert!(
+            !derived.handle.unwrap().contains("synthetic9token"),
+            "{command}"
+        );
+    }
 
     let source =
         "def get_setting(settings):\n    key = \"port\"\n    return settings.get(key, 9090)";

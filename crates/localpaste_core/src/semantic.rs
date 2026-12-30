@@ -696,8 +696,11 @@ fn extract_terms(sample: &str, language: Option<&str>) -> Vec<String> {
 
 fn synthesize_handle_from_terms(terms: &[String]) -> Option<String> {
     match terms {
-        [first, second, ..] => Some(format!("{} {}", first, second)),
-        [only] => Some(only.clone()),
+        [first, second, ..] => Some(truncate_chars(
+            &format!("{first} {second}"),
+            MAX_HANDLE_CHARS,
+        )),
+        [only] => Some(truncate_chars(only, MAX_HANDLE_CHARS)),
         [] => None,
     }
 }

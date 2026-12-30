@@ -188,20 +188,32 @@ pub(super) fn aws_profile_keys(sample: &str) -> Option<Vec<&str>> {
 pub(super) fn credential_assignment_keys(sample: &str) -> Option<Vec<&str>> {
     let keys: Vec<_> = sample
         .lines()
-        .filter_map(|line| credential_assignment(line).map(|(key, _)| key))
+        .flat_map(|line| credential_assignments(line).map(|(key, _)| key))
         .collect();
     (!keys.is_empty()).then_some(keys)
 }
 
-/// Split a named credential from its value for metadata redaction.
-fn credential_assignment(line: &str) -> Option<(&str, &str)> {
-    let line = line.trim();
+/// Find named credentials in shell prefixes or ordinary configuration assignments.
+fn credential_assignments(line: &str) -> impl Iterator<Item = (&str, &str)> {
+    let line = commands::strip_shell_prompt(line.trim());
     let line = line
         .strip_prefix("export ")
         .or_else(|| line.strip_prefix("set "))
         .unwrap_or(line)
-        .trim_start()
-        .trim_start_matches('"');
+        .trim_start();
+    let mut shell = commands::shell_assignments(line)
+        .filter_map(|(key, value, _)| sensitive_key(key).then_some((key, value)))
+        .peekable();
+    let mapping = shell
+        .peek()
+        .is_none()
+        .then(|| credential_mapping(line))
+        .flatten();
+    shell.chain(mapping)
+}
+
+/// Split a dotenv-style or mapping-style credential without requiring valid quoting.
+fn credential_mapping(line: &str) -> Option<(&str, &str)> {
     let (key, value) = line.split_once(['=', ':'])?;
     let key = key.trim_end().trim_matches(['"', '\'']);
     (is_assignment_key(key) && sensitive_key(key)).then_some((key, value))
@@ -214,10 +226,16 @@ fn credential_assignment(line: &str) -> Option<(&str, &str)> {
 pub(super) fn redact_source_credentials(sample: &str) -> String {
     let mut redacted = String::with_capacity(sample.len());
     for line in sample.lines() {
-        if let Some((key, value)) = credential_assignment(line) {
-            redacted.push_str(key);
-            redacted.push('\n');
-            if value.trim_start().starts_with(['"', '\'']) && !dotenv_value(value, true) {
+        let mut assignments = credential_assignments(line).peekable();
+        if assignments.peek().is_some() {
+            let mut open_value = false;
+            for (key, value) in assignments {
+                redacted.push_str(key);
+                redacted.push('\n');
+                open_value |=
+                    value.trim_start().starts_with(['"', '\'']) && !dotenv_value(value, true);
+            }
+            if open_value {
                 break;
             }
         } else {

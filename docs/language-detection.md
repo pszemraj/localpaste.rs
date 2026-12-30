@@ -141,7 +141,7 @@ Command operands and config values keep up to 24 characters. The parser strips s
 
 A command operand ends at whitespace. Config values can contain spaces, which collapse to one. For example, `name: My Project # prod` gives `name My Project`. The limit keeps whole words unless the first word alone is too long. Both limits count characters.
 
-Derived metadata for dotenv assignments and AWS credentials profiles uses key names only. Quoted and unquoted values may contain spaces. For example, `SENSOR=Calibrated Value` contributes only `sensor`. An explicit `dotenv` label or standalone `dotenv` fence suppresses value metadata even when an assignment is incomplete. For recognized credential assignments, extraction excludes the value. A recognized function or other definition retains its handle and terms from the rest of the source. Body search still covers the full text.
+Derived metadata for dotenv assignments and AWS credentials profiles uses key names only. Quoted and unquoted values may contain spaces. For example, `SENSOR=Calibrated Value` contributes only `sensor`. An explicit `dotenv` label or standalone `dotenv` fence suppresses value metadata even when an assignment is incomplete. For recognized credential assignments, extraction excludes the value. This includes shell assignments after a prompt or export and assignments preceding a command. A recognized function or other definition retains its handle and terms from the rest of the source. Body search still covers the full text.
 
 ### Search terms
 

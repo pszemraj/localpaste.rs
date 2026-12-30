@@ -9,6 +9,7 @@ use crate::text::{complete_line_prefix_by_bytes, TEXT_SAMPLE_MAX_BYTES};
 
 /// Shell control blocks inside command sequences.
 mod control;
+pub(super) use control::shell_assignments;
 use control::shell_control_lines;
 
 /// Listed executable names shared by detection and semantic command handles.
@@ -618,7 +619,7 @@ pub(super) fn setup_command_is_valid(
 ///
 /// # Returns
 /// The line without a leading `$ `, `% `, or `> ` prompt.
-fn strip_shell_prompt(line: &str) -> &str {
+pub(super) fn strip_shell_prompt(line: &str) -> &str {
     line.strip_prefix("$ ")
         .or_else(|| line.strip_prefix("% "))
         .or_else(|| line.strip_prefix("> "))
@@ -773,14 +774,8 @@ pub(crate) fn looks_like_standalone_shell_command(content: &str) -> bool {
 /// # Returns
 /// A command with explicit operands after one or more environment assignments.
 pub(super) fn assignment_prefixed_command(line: &str) -> Option<&str> {
-    let mut command_line = line;
-    while let Some((name, value)) = command_line.split_once('=') {
-        if !super::formats::is_assignment_key(name) {
-            break;
-        }
-        command_line = shell_assignment_value_tail(value)?.trim_start();
-    }
-    if command_line.len() == line.len() || command_line.contains(['\n', '\r']) {
+    let (_, _, command_line) = shell_assignments(line).last()?;
+    if command_line.contains(['\n', '\r']) {
         return None;
     }
     let mut words = command_line.split_whitespace();
@@ -793,24 +788,6 @@ pub(super) fn assignment_prefixed_command(line: &str) -> Option<&str> {
             || (COMMANDS.contains(&executable) && !arguments.is_empty()))
         && regular_command_is_valid(executable, &arguments, false, false))
     .then_some(command_line)
-}
-
-/// Skip the assignment value to the following shell word, honoring quotes and escapes.
-fn shell_assignment_value_tail(value: &str) -> Option<&str> {
-    let mut quote = None;
-    let mut chars = value.char_indices();
-    while let Some((offset, ch)) = chars.next() {
-        match (quote, ch) {
-            (None | Some('"'), '\\') => {
-                chars.next();
-            }
-            (Some(active), current) if active == current => quote = None,
-            (None, '"' | '\'') => quote = Some(ch),
-            (None, ' ' | '\t') => return value.get(offset..),
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Recognize a compact sequence of shell setup and executable command lines.
