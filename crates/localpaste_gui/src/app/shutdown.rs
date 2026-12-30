@@ -242,6 +242,8 @@ impl LocalPasteApp {
     }
 
     fn force_enqueue_dirty_shutdown_snapshots(&mut self) {
+        // No further replies can dispatch a queued snapshot after the deadline.
+        self.queued_save = None;
         // A draft that matches the loaded row can still undo a queued write.
         self.metadata_dirty |= self.metadata_request_changed();
         if self.language_and_body_changed() {

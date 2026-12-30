@@ -143,7 +143,11 @@ fn adding_a_tag_preserves_existing_api_tags_after_reopening_the_store() {
 
 #[test]
 fn explicit_save_while_a_title_write_is_pending_persists_the_latest_edit() {
-    for title in ["Untitled", "Revised"] {
+    for (title, later) in [
+        ("Untitled", None),
+        ("Revised", None),
+        ("Revised", Some("Later")),
+    ] {
         let mut fixture = LanguageSyncFixture::new();
         fixture.type_title("First");
         fixture.harness.app.save_current_draft();
@@ -151,10 +155,18 @@ fn explicit_save_while_a_title_write_is_pending_persists_the_latest_edit() {
         fixture.type_title(title);
         fixture.harness.app.refresh_metadata_dirty();
         fixture.harness.app.save_current_draft();
+        if let Some(text) = later {
+            fixture.type_title(text);
+        }
         fixture.harness.app.apply_event(first);
         let last = fixture.forward();
         fixture.harness.app.apply_event(last);
-        assert_eq!(fixture.harness.app.draft_status(), SaveStatus::Saved);
+        if let Some(text) = later {
+            assert_eq!(fixture.harness.app.edit_name, text);
+            assert_eq!(fixture.harness.app.draft_status(), SaveStatus::Dirty);
+        } else {
+            assert_eq!(fixture.harness.app.draft_status(), SaveStatus::Saved);
+        }
         assert_eq!(fixture.persisted().name, title);
     }
 }

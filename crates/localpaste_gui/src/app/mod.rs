@@ -207,8 +207,8 @@ pub(crate) struct LocalPasteApp {
     resume_editor_epoch: Option<u64>,
     save_in_flight: bool,
     save_request_revision: Option<u64>,
-    /// Epoch of a draft explicitly saved again while its older write is pending.
-    queued_save_epoch: Option<u64>,
+    /// Latest manual Save awaiting an earlier write to this editor.
+    queued_save: Option<DraftWrite>,
     autosave_delay: Duration,
     shortcut_help_open: bool,
     shortcut_help_query: String,
@@ -385,6 +385,14 @@ struct ExportCompletion {
     paste_id: String,
     path: String,
     result: Result<(), String>,
+}
+
+/// A Save captures its command and the exact fields its reply can acknowledge.
+struct DraftWrite {
+    epoch: u64,
+    command: crate::backend::CoreCmd,
+    revision: Option<u64>,
+    metadata: Option<MetadataDraftSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

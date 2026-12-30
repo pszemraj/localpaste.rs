@@ -207,7 +207,7 @@ impl LocalPasteApp {
             resume_editor_epoch: None,
             save_in_flight: false,
             save_request_revision: None,
-            queued_save_epoch: None,
+            queued_save: None,
             autosave_delay: Duration::from_millis(config.auto_save_interval),
             shortcut_help_open: false,
             shortcut_help_query: String::new(),

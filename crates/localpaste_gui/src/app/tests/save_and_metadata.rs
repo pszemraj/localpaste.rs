@@ -458,6 +458,7 @@ fn real_backend_virtual_save_error_updates_ui_state() {
         ("123456789", Some("fixed"), true),
         ("123456789", Some("fixed"), false),
         ("earlier", Some("latest"), true),
+        ("initial", Some("saved"), true),
     ] {
         let mut harness = make_app();
         let dir = TempDir::new().expect("temp dir");
@@ -491,6 +492,16 @@ fn real_backend_virtual_save_error_updates_ui_state() {
             if explicit {
                 app.save_current_draft();
             }
+            let later_edit = first == "initial";
+            if later_edit {
+                app.virtual_editor_buffer
+                    .replace_char_range(0..next.len(), "too large");
+                app.mark_dirty();
+                app.edit_tags = "later".into();
+                app.refresh_metadata_dirty();
+                app.save_metadata_now();
+                assert!(!app.metadata_save_in_flight);
+            }
             assert_eq!(
                 matches!(event, CoreEvent::PasteSaved { .. }),
                 first.len() <= 8
@@ -508,7 +519,13 @@ fn real_backend_virtual_save_error_updates_ui_state() {
                 .recv_timeout(Duration::from_secs(2))
                 .unwrap();
             app.apply_event(reply);
-            assert_eq!(app.save_status, SaveStatus::Saved);
+            if later_edit {
+                assert_eq!(app.active_snapshot(), "too large");
+                assert_eq!(app.save_status, SaveStatus::Dirty);
+                assert!(app.metadata_dirty);
+            } else {
+                assert_eq!(app.save_status, SaveStatus::Saved);
+            }
             app.backend
                 .shutdown_and_join(true, Duration::from_secs(5))
                 .unwrap();

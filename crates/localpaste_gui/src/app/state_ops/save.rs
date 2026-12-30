@@ -1,37 +1,109 @@
 //! Dispatch editor writes and reconcile acknowledged draft fields.
 
 use super::*;
-use crate::app::ui::InputCombo;
+use crate::app::{ui::InputCombo, DraftWrite};
 
 impl LocalPasteApp {
-    fn send_update_paste_or_mark_failed(&mut self, command: CoreCmd, mode: &str) -> bool {
-        if self.dispatch_backend_cmd(command) {
-            return true;
+    /// Capture the working copy at the time of Save. A rope clone shares
+    /// unchanged text with the live buffer until either one is edited.
+    ///
+    /// # Arguments
+    /// - `id`: Selected paste to update.
+    /// - `body`: Include the current revision and its text.
+    /// - `metadata`: Include the current editable fields.
+    ///
+    /// # Returns
+    /// A body, metadata or combined write for this editor epoch.
+    ///
+    /// # Panics
+    /// Debug builds reject a request with neither text nor metadata.
+    pub(in crate::app) fn draft_write(
+        &mut self,
+        id: String,
+        body: bool,
+        metadata: bool,
+    ) -> DraftWrite {
+        let revision = body.then(|| self.active_revision());
+        let request = metadata.then(|| {
+            // Escape tracks the latest Save, even before the worker can accept
+            // it. Dispatch must not invalidate a subsequent focus baseline.
+            self.metadata_save_generation = self.metadata_save_generation.wrapping_add(1);
+            self.metadata_draft_snapshot(body)
+        });
+        let command = if metadata {
+            // Sending Auto on an unchanged language would clear a new detection
+            // from an earlier content write. Only send a staged choice.
+            let language_changed = self.language_change_pending();
+            CoreCmd::UpdatePasteMeta {
+                id,
+                content: body.then(|| self.draft_for_storage()),
+                name: Some(self.edit_name.clone()),
+                language: self
+                    .edit_language
+                    .clone()
+                    .filter(|_| language_changed && self.edit_language_is_manual),
+                language_is_manual: language_changed.then_some(self.edit_language_is_manual),
+                folder_id: None,
+                tags: self.edited_tags(),
+            }
+        } else {
+            debug_assert!(body);
+            CoreCmd::UpdatePasteVirtual {
+                id,
+                content: self.draft_for_storage(),
+            }
+        };
+        DraftWrite {
+            epoch: self.active_buffer_epoch,
+            command,
+            revision,
+            metadata: request,
         }
-        self.save_in_flight = false;
-        self.save_status = SaveStatus::Dirty;
-        self.save_request_revision = None;
-        self.last_edit_at = None;
-        self.save_failed = true;
-        self.notify(format!("{mode} failed: backend unavailable."), None);
-        false
     }
 
-    fn dispatch_content_save(&mut self, id: String, mode: &str) -> bool {
+    /// Dispatch the captured request without acknowledging any later typing.
+    ///
+    /// # Arguments
+    /// - `write`: Snapshot for the active editor.
+    /// - `mode`: Action to identify if the worker is unavailable.
+    pub(in crate::app) fn dispatch_draft_write(&mut self, write: DraftWrite, mode: &str) {
+        if !self.dispatch_backend_cmd(write.command) {
+            if write.revision.is_some() {
+                self.save_status = SaveStatus::Dirty;
+                self.save_request_revision = None;
+                self.last_edit_at = None;
+            }
+            if write.metadata.is_some() {
+                self.metadata_dirty = true;
+                self.metadata_save_request = None;
+            }
+            self.save_failed = true;
+            self.notify(format!("{mode} failed: backend unavailable."), None);
+            return;
+        }
+        if let Some(revision) = write.revision {
+            self.save_request_revision = Some(revision);
+            self.save_in_flight = true;
+            if revision == self.active_revision() {
+                self.save_status = SaveStatus::Saving;
+            }
+        }
+        if let Some(metadata) = write.metadata {
+            self.metadata_save_in_flight = true;
+            self.metadata_save_request = Some(metadata);
+        }
+    }
+
+    fn dispatch_content_save(&mut self, id: String, mode: &str) {
+        if self.queued_save.is_some() {
+            return;
+        }
         if self.language_and_body_changed() {
             self.save_metadata_now();
-            return self.save_in_flight;
+        } else {
+            let write = self.draft_write(id, true, false);
+            self.dispatch_draft_write(write, mode);
         }
-        self.save_request_revision = Some(self.active_revision());
-        self.save_in_flight = true;
-        self.save_status = SaveStatus::Saving;
-
-        let command = CoreCmd::UpdatePasteVirtual {
-            id,
-            content: self.draft_for_storage(),
-        };
-
-        self.send_update_paste_or_mark_failed(command, mode)
     }
 
     /// Marks current editor content dirty and arms autosave timing.
@@ -96,7 +168,7 @@ impl LocalPasteApp {
         let Some(id) = self.selected_id.clone() else {
             return;
         };
-        let _sent = self.dispatch_content_save(id, "Autosave");
+        self.dispatch_content_save(id, "Autosave");
     }
 
     /// Forces immediate content save dispatch when the current paste is dirty.
@@ -114,7 +186,7 @@ impl LocalPasteApp {
         let Some(id) = self.selected_id.clone() else {
             return;
         };
-        let _sent = self.dispatch_content_save(id, "Save");
+        self.dispatch_content_save(id, "Save");
     }
 
     /// Whether the editor has loaded the selected record, including its metadata.
@@ -173,6 +245,9 @@ impl LocalPasteApp {
             self.set_save_blocked_status();
             return;
         }
+        if self.queued_save.is_some() {
+            return;
+        }
         if !self.metadata_save_in_flight {
             self.metadata_edit_at = None;
         }
@@ -186,43 +261,8 @@ impl LocalPasteApp {
         if includes_body && (self.save_in_flight || self.nav_probe_seed_active()) {
             return;
         }
-        let request = self.metadata_draft_snapshot(includes_body);
-        // Only a staged language change is sent. The backend reads
-        // `language_is_manual: false` on a locked row as a switch back to auto and
-        // clears the language, which would discard one detected since this paste loaded.
-        let language_changed = self.language_change_pending();
-        let (language, language_is_manual) = if language_changed {
-            let language = self
-                .edit_language
-                .clone()
-                .filter(|_| self.edit_language_is_manual);
-            (language, Some(self.edit_language_is_manual))
-        } else {
-            (None, None)
-        };
-        let tags = self.edited_tags();
-        self.metadata_save_request = None;
-        if !self.dispatch_backend_cmd(CoreCmd::UpdatePasteMeta {
-            id,
-            content: includes_body.then(|| self.draft_for_storage()),
-            name: Some(self.edit_name.clone()),
-            language,
-            language_is_manual,
-            folder_id: None,
-            tags,
-        }) {
-            self.save_failed = true;
-            self.notify("Metadata save failed: backend unavailable.", None);
-            return;
-        }
-        if includes_body {
-            self.save_request_revision = Some(self.active_revision());
-            self.save_in_flight = true;
-            self.save_status = SaveStatus::Saving;
-        }
-        self.metadata_save_in_flight = true;
-        self.metadata_save_request = Some(request);
-        self.metadata_save_generation = self.metadata_save_generation.wrapping_add(1);
+        let write = self.draft_write(id, includes_body, true);
+        self.dispatch_draft_write(write, "Metadata save");
     }
 
     fn metadata_draft_snapshot(&self, includes_body: bool) -> MetadataDraftSnapshot {

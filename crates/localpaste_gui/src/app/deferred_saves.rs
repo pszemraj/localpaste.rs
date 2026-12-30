@@ -6,11 +6,21 @@ use std::time::Instant;
 impl LocalPasteApp {
     /// Save both fields and resume a failed switch, even if autosave completed the repair.
     pub(super) fn save_current_draft(&mut self) {
+        // A later explicit Save supersedes the queued one, including a revert.
+        self.queued_save = None;
         if (self.save_in_flight && self.save_status == SaveStatus::Dirty)
             || (self.metadata_save_in_flight
                 && (self.metadata_request_changed() || self.language_and_body_changed()))
         {
-            self.queued_save_epoch = Some(self.active_buffer_epoch);
+            self.queued_save = self.selected_id.clone().map(|id| {
+                self.draft_write(
+                    id,
+                    self.save_status == SaveStatus::Dirty,
+                    self.metadata_dirty
+                        || self.metadata_request_changed()
+                        || self.language_and_body_changed(),
+                )
+            });
         } else {
             self.save_now();
             self.save_metadata_now();
@@ -22,11 +32,16 @@ impl LocalPasteApp {
 
     /// Dispatch a newer explicit Save once, after both older replies have arrived.
     pub(super) fn continue_queued_save(&mut self) {
-        if !self.save_in_flight
-            && !self.metadata_save_in_flight
-            && self.queued_save_epoch.take() == Some(self.active_buffer_epoch)
+        if self.save_in_flight || self.metadata_save_in_flight {
+            return;
+        }
+        if let Some(write) = self
+            .queued_save
+            .take()
+            .filter(|write| write.epoch == self.active_buffer_epoch)
         {
-            self.save_current_draft();
+            self.dispatch_draft_write(write, "Save");
+            self.resume_failed_switch();
         }
     }
 
@@ -37,7 +52,9 @@ impl LocalPasteApp {
     pub(super) fn dispatch_deferred_saves(&mut self) -> bool {
         // A combined patch must wait for both older channels. Selection, close
         // and delete check the dirty draft again when those requests settle.
-        if self.language_and_body_changed() && (self.save_in_flight || self.metadata_save_in_flight)
+        if self.queued_save.is_some()
+            || (self.language_and_body_changed()
+                && (self.save_in_flight || self.metadata_save_in_flight))
         {
             return true;
         }

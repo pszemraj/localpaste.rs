@@ -425,10 +425,14 @@ impl LocalPasteApp {
                 })
                 .map(|draft| draft.value)
                 .or_else(|| {
-                    self.metadata_save_request.as_ref().map(|sent| match field {
-                        MetadataTextField::Name => sent.name.clone(),
-                        MetadataTextField::Tags => sent.tags_csv.clone(),
-                    })
+                    self.queued_save
+                        .as_ref()
+                        .and_then(|write| write.metadata.as_ref())
+                        .or(self.metadata_save_request.as_ref())
+                        .map(|sent| match field {
+                            MetadataTextField::Name => sent.name.clone(),
+                            MetadataTextField::Tags => sent.tags_csv.clone(),
+                        })
                 })
                 .or_else(|| self.saved_metadata_text(field));
             if let Some(value) = restored {

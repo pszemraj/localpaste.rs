@@ -170,6 +170,38 @@ fn escape_in_the_title_restores_its_name_and_saves_nothing() {
     harness.app.apply_event(CoreEvent::PasteMetaSaved { paste });
     assert!(!harness.app.metadata_dirty);
 
+    // A second Save replaces the Escape baseline even before the first reply.
+    click_field(&mut harness.app, &ctx, TITLE_INPUT_ID, Some("A"));
+    let first = harness.app.edit_name.clone();
+    run_discovery_frame_once(
+        &mut harness.app,
+        &ctx,
+        vec![command_key_event(egui::Key::S)],
+    );
+    assert_eq!(saved_names(&harness.cmd_rx), [Some(first.clone())]);
+    let _ = type_keys(&mut harness.app, &ctx, "B", KEYSTROKE_GAP);
+    let second = harness.app.edit_name.clone();
+    assert_ne!(first, second);
+    run_discovery_frame_once(
+        &mut harness.app,
+        &ctx,
+        vec![command_key_event(egui::Key::S)],
+    );
+    assert!(saved_names(&harness.cmd_rx).is_empty());
+    let _ = type_keys(&mut harness.app, &ctx, "C", KEYSTROKE_GAP);
+    let _ = press_key(&mut harness.app, &ctx, egui::Key::Escape);
+    assert_eq!(harness.app.edit_name, second);
+    let mut paste = harness.app.selected_paste.clone().unwrap();
+    paste.name = first;
+    harness.app.apply_event(CoreEvent::PasteMetaSaved {
+        paste: paste.clone(),
+    });
+    assert_eq!(saved_names(&harness.cmd_rx), [Some(second.clone())]);
+    paste.name = second.clone();
+    harness.app.apply_event(CoreEvent::PasteMetaSaved { paste });
+    assert_eq!(harness.app.edit_name, second);
+    assert!(!harness.app.metadata_dirty);
+
     // Enter still commits a rename.
     let mut harness = make_app();
     let ctx = egui::Context::default();

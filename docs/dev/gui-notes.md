@@ -142,7 +142,7 @@ Title, language, Apply, and up to three tag chips share the toolbar with Copy, F
 
 The Properties fields become editable when the selected paste loads. Separate tags with commas. Unquoted tags are trimmed and deduplicated ignoring ASCII case. Use JSON string quotes to preserve exact values. For example, `"New York, NY", CLI, "cli"` keeps all three tags.
 
-Title changes commit on `Enter` or blur. The save indicator includes title, language and tags, which also autosave after the editing delay. `Escape` in the title, Properties Name, or Tags cancels changes since focus or the most recent save in that field. Edits elsewhere stay dirty. Metadata saves include [the language](../language-detection.md#normalization-contract) only when it was edited, preserving a language detected while editing titles or tags.
+Title changes commit on `Enter` or blur. The save indicator includes title, language and tags, which also autosave after the editing delay. `Escape` in the title, Properties Name, or Tags cancels changes since focus or the most recent Save in that field, including a Save waiting for an earlier write. Edits elsewhere stay dirty. Metadata saves include [the language](../language-detection.md#normalization-contract) only when it was edited, preserving a language detected while editing titles or tags.
 
 In the toolbar and Properties language menus, type a label prefix to reveal and select a match. Matching ignores case and whitespace and accepts symbols such as `c#` or `c+`. Repeat a character to cycle through matches. For example, `p` cycles through Perl, Plain text and PowerShell, and `a` selects Auto.
 

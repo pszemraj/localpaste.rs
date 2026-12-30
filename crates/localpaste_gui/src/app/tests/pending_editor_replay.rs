@@ -775,7 +775,12 @@ fn delayed_picker_open_replays_two_native_cuts_separately() {
 
 #[test]
 fn delayed_editor_save_dispatches_before_a_later_native_undo() {
-    for (second_save, disconnect) in [(false, false), (true, false), (true, true)] {
+    for (second_save, disconnect, late_undo) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
         let (mut harness, events) = make_app_with_event_tx();
         let ctx = egui::Context::default();
         let app = &mut harness.app;
@@ -807,7 +812,9 @@ fn delayed_editor_save_dispatches_before_a_later_native_undo() {
                 ],
             );
         }
-        one_frame(app, &ctx, vec![command_key_event(egui::Key::Z)]);
+        if !late_undo {
+            one_frame(app, &ctx, vec![command_key_event(egui::Key::Z)]);
+        }
         let loaded = Paste::new(content, "New".into());
         let target = loaded.id.clone();
         app.apply_event(CoreEvent::PasteCreated {
@@ -827,8 +834,12 @@ fn delayed_editor_save_dispatches_before_a_later_native_undo() {
         if second_save {
             // Hold the first reply beyond the frame that would replay Undo.
             one_frame(app, &ctx, vec![]);
-            one_frame(app, &ctx, vec![]);
-            assert_eq!(app.active_snapshot(), "second");
+            if late_undo {
+                one_frame(app, &ctx, vec![command_key_event(egui::Key::Z)]);
+            } else {
+                one_frame(app, &ctx, vec![]);
+                assert_eq!(app.active_snapshot(), "second");
+            }
             assert!(harness.cmd_rx.is_empty());
             if disconnect {
                 drop(events);

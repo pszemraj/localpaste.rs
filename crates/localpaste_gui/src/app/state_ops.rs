@@ -239,7 +239,7 @@ impl LocalPasteApp {
         }
         // No more replies can dispatch a queued Save. Release the replay
         // barrier so ready batches still reach the loaded draft in the UI.
-        self.queued_save_epoch = None;
+        self.queued_save = None;
         if !self
             .pending_editor_open
             .as_ref()

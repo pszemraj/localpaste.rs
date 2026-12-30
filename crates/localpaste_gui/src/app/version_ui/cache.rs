@@ -76,6 +76,7 @@ impl LocalPasteApp {
     /// Editor revisions cover incremental edits, but selection changes and load
     /// acks can replace the entire buffer while resetting revision counters.
     pub(in crate::app) fn bump_active_buffer_epoch(&mut self) {
+        self.queued_save = None;
         self.active_buffer_epoch = self.active_buffer_epoch.wrapping_add(1);
         self.version_ui.active_snapshot.clear();
     }
