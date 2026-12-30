@@ -11,7 +11,7 @@ import sys
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from nav_probe_common import read_frames
+from nav_probe_common import read_frames, select_scenarios
 
 WINDOWS_SEND_KEY_NAMES = (
     "LEFT",
@@ -585,6 +585,18 @@ def self_test_manifest_selection(spec: dict[str, Any]) -> list[str]:
     return failures
 
 
+def self_test_macos_paste_selection(spec_path: Path) -> list[str]:
+    """Verify that using the system clipboard requires explicit selection on macOS."""
+    navigation = list(select_scenarios(spec_path, "macos", False, False, set()))
+    paste = list(select_scenarios(spec_path, "macos", False, True, set()))
+    if not navigation or any(scenario["paste"] for scenario in navigation):
+        return ["default macOS selection must contain only navigation cases"]
+    if not paste or any(not scenario["paste"] for scenario in paste):
+        return ["--paste-only must contain only clipboard cases"]
+    selected = list(select_scenarios(spec_path, "macos", False, False, {paste[0]["id"]}))
+    return [] if selected == paste[:1] else ["--only must be able to select one clipboard case"]
+
+
 def resolve_manifest_path(
     manifest: dict[str, Any],
     key: str,
@@ -809,6 +821,7 @@ def main() -> int:
         if args.self_test:
             failures.extend(self_test_manifest_selection(spec))
             failures.extend(self_test_paste_results())
+            failures.extend(self_test_macos_paste_selection(spec_path))
         if failures:
             print("navigation probe validation failed:", file=sys.stderr)
             for failure in failures:

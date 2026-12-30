@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from types import FrameType
@@ -47,8 +48,11 @@ def main() -> None:
     """Run one native paste scenario against an isolated GUI and append its result to the log."""
     def terminate(signum: int, _frame: FrameType | None) -> None:
         """Exit with 128 plus the signal number so the cleanup in finally still runs."""
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         raise SystemExit(128 + signum)
     signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGINT, terminate)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", required=True)
     parser.add_argument("--spec", type=Path, required=True)
@@ -74,7 +78,7 @@ def main() -> None:
                 "LOCALPASTE_NAV_PROBE_FOCUS_EDITOR", "LOCALPASTE_NAV_PROBE_CLEAR_SELECTION"):
             env.pop(key)
     process = None
-    safari_pid = None
+    source = None
     saved_clipboard = False
     backup = scratch / "clipboard.json"
     stdout_path = args.log.parent / f"{args.scenario}.stdout.log"
@@ -84,7 +88,7 @@ def main() -> None:
         command_args = [str(args.driver), command]
         if pid is not None:
             command_args += ["--pid", str(pid)]
-        return subprocess.check_output(command_args + list(map(str, rest)), env=env, text=True)
+        return subprocess.check_output(command_args + list(map(str, rest)), env=env, text=True, timeout=15)
 
     def key(code: int, *modifiers: str, pid: int | None = None, delay_ms: int = 80) -> None:
         """Press a native chord, holding setup keys reliably unless testing a specific delay."""
@@ -128,6 +132,22 @@ def main() -> None:
                 process.terminate()
             process.wait(timeout=10)
             process = None
+
+    def stop_source() -> None:
+        """Stop only the clipboard fixture process created for this scenario."""
+        nonlocal source
+        if source is not None:
+            if source.poll() is None:
+                source.terminate()
+            source.wait(timeout=10)
+            source = None
+
+    def restore_clipboard() -> None:
+        """Restore the saved representations when the fixture still owns the clipboard."""
+        nonlocal saved_clipboard
+        if saved_clipboard:
+            driver("clipboard-restore", "--path", backup)
+            saved_clipboard = False
 
     def snapshot(*, require_frontmost: bool = False) -> list[dict[str, Any]]:
         """Return the native accessibility snapshot rows of the GUI window."""
@@ -194,23 +214,29 @@ def main() -> None:
         saved_clipboard = True
         switched_away = switched_back = False
         if config["external_copy"]:
-            safari_pid = int(subprocess.check_output(["pgrep", "-x", "Safari"], text=True).strip())
-            driver("activate", pid=safari_pid)
-            key(45, "command", pid=safari_pid)  # Own a new Safari window.
+            source = subprocess.Popen(
+                [str(args.driver), "clipboard-source", "--path", str(backup), "--text", clipboard],
+                env=env,
+            )
+
+            def source_ready() -> bool:
+                if source.poll() is not None:
+                    raise RuntimeError("clipboard fixture process exited")
+                return subprocess.run([str(args.driver), "activate", "--pid", str(source.pid)],
+                                      env=env, capture_output=True).returncode == 0
+
+            wait_for(source_ready, "clipboard fixture window")
             driver("activate", pid=process.pid)
             key(48, "command")  # Cmd+Tab out; verify actual native foreground.
-            driver("frontmost", pid=safari_pid)
+            driver("frontmost", pid=source.pid)
             switched_away = True
-            key(37, "command", pid=safari_pid)
-            native_text(clipboard, pid=safari_pid)
-            key(0, "command", pid=safari_pid)
-            key(8, "command", pid=safari_pid)
-            driver("clipboard-check", "--text", clipboard)
-            key(48, "command", pid=safari_pid)
+            key(8, "command", pid=source.pid)
+            driver("clipboard-check", "--path", backup, "--text", clipboard)
+            key(48, "command", pid=source.pid)
             driver("frontmost", pid=process.pid)
             switched_back = True
         else:
-            driver("clipboard-set", "--text", clipboard)
+            driver("clipboard-set", "--path", backup, "--text", clipboard)
 
         before = latest()
         precondition = None
@@ -255,12 +281,8 @@ def main() -> None:
             "key_delay_ms": args.key_delay_ms, "api_rows": rows, "native_ui": ui,
         }
         capture_result(result)
-        if safari_pid is not None:
-            key(53, pid=safari_pid)
-            key(13, "command", pid=safari_pid)  # Close only the window created above.
-            safari_pid = None
-        driver("clipboard-restore", "--path", backup, "--text", clipboard)
-        saved_clipboard = False
+        restore_clipboard()
+        stop_source()
         result["clipboard_restored"] = True
         stop()
         start(restart=True)
@@ -272,13 +294,17 @@ def main() -> None:
         print(f"paste probe: {args.scenario}; count={len(rows)}; restart_equal={result['restart_equal']}"
               + (f"; precondition_failure={precondition}" if precondition else ""), flush=True)
     finally:
-        stop()
-        if safari_pid is not None:
-            key(53, pid=safari_pid)
-            key(13, "command", pid=safari_pid)
-        if saved_clipboard:
-            driver("clipboard-restore", "--path", backup, "--text", clipboard)
-        shutil.rmtree(scratch)
+        try:
+            restore_clipboard()
+        finally:
+            if saved_clipboard:
+                print(f"Private clipboard backup retained at {backup}", file=sys.stderr)
+            try:
+                stop_source()
+            finally:
+                stop()
+                if not saved_clipboard:
+                    shutil.rmtree(scratch)
 
 
 if __name__ == "__main__":

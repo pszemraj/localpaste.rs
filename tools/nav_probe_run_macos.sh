@@ -15,6 +15,7 @@ after_scenario_ms=900
 after_close_ms=500
 key_delay_ms=80
 capture=0
+paste_only=0
 only=()
 
 usage() {
@@ -29,6 +30,7 @@ Options:
   --spec PATH                 Navigation contract JSON path
   --log PATH                  Probe NDJSON path; defaults to a unique target/ file
   --only SCENARIO             Run one scenario; may be repeated
+  --paste-only                Run clipboard scenarios (which use the system pasteboard)
   --list                      List selected macOS scenarios and exit
   --summary                   Print compact per-scenario evidence after assertions
   --build                     Build localpaste-gui before running
@@ -61,6 +63,10 @@ while [[ $# -gt 0 ]]; do
         --only)
             only+=("${2:?missing --only value}")
             shift 2
+            ;;
+        --paste-only)
+            paste_only=1
+            shift
             ;;
         --build)
             build=1
@@ -233,7 +239,7 @@ exe="$(assert_repo_path "target/debug/localpaste-gui" "Executable")"
 driver_src="$(assert_repo_path "tools/nav_probe_macos_driver.swift" "Driver source")"
 driver="$(assert_repo_path "target/nav-probe-macos-driver" "Driver")"
 
-scenario_output="$(run_python tools/nav_probe_common.py scenarios "$spec_path" macos 0 0 ${only[@]+"${only[@]}"})"
+scenario_output="$(run_python tools/nav_probe_common.py scenarios "$spec_path" macos 0 "$paste_only" ${only[@]+"${only[@]}"})"
 scenarios=()
 while IFS= read -r scenario_json; do
     if [[ -n "$scenario_json" ]]; then scenarios+=("$scenario_json"); fi
@@ -391,7 +397,13 @@ close_app() {
 
 current_pid=""
 current_db=""
+current_paste_pid=""
 cleanup_running_app() {
+    if [[ -n "$current_paste_pid" ]]; then
+        kill "$current_paste_pid" >/dev/null 2>&1 || true
+        wait "$current_paste_pid" || true
+        current_paste_pid=""
+    fi
     if [[ -n "$current_pid" ]]; then
         if ! close_app "$current_pid"; then return 1; fi
         current_pid=""
@@ -418,7 +430,10 @@ for scenario_json in "${scenarios[@]}"; do
             --exe "$bundle/MacOS/LocalPasteReview" --driver "$driver"
             --key-delay-ms "$key_delay_ms")
         if [[ "$capture" -eq 1 ]]; then paste_args+=(--capture); fi
-        run_python tools/nav_probe_paste_macos.py "${paste_args[@]}"
+        "${python_cmd[@]}" tools/nav_probe_paste_macos.py "${paste_args[@]}" &
+        current_paste_pid="$!"
+        wait "$current_paste_pid"
+        current_paste_pid=""
         continue
     fi
     seed_text_raw="$(run_python tools/nav_probe_common.py seed "$scenario_json")"
@@ -454,7 +469,7 @@ PY
     if [[ -n "$seed_cursor" ]]; then
         env_args+=("LOCALPASTE_NAV_PROBE_SEED_CURSOR=$seed_cursor")
     fi
-    env "${env_args[@]}" "$exe" &
+    env "${env_args[@]}" "$bundle/MacOS/LocalPasteReview" &
     pid="$!"
     current_pid="$pid"
 

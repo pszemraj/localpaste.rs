@@ -41,8 +41,9 @@ func usage() -> Never {
           nav_probe_macos_driver snapshot --pid PID
           nav_probe_macos_driver click --pid PID --label LABEL [--role AXTextField]
           nav_probe_macos_driver clipboard-save --path PRIVATE_FILE
-          nav_probe_macos_driver clipboard-set|clipboard-check --text TEXT
-          nav_probe_macos_driver clipboard-restore --path PRIVATE_FILE --text EXPECTED_CURRENT_TEXT
+          nav_probe_macos_driver clipboard-set|clipboard-check|clipboard-source --path PRIVATE_FILE --text TEXT
+          nav_probe_macos_driver clipboard-restore --path PRIVATE_FILE
+          nav_probe_macos_driver clipboard-self-test
         """
     )
     exit(2)
@@ -331,10 +332,19 @@ struct ClipboardRepresentation: Codable, Equatable {
 }
 typealias ClipboardSnapshot = [[ClipboardRepresentation]]
 
-func clipboardSnapshot() -> ClipboardSnapshot {
-    (NSPasteboard.general.pasteboardItems ?? []).map { item in
-        item.types.compactMap { type in
-            item.data(forType: type).map { ClipboardRepresentation(type: type.rawValue, data: $0) }
+struct ClipboardBackup: Codable {
+    let originalChange: Int
+    let items: ClipboardSnapshot
+    var fixtureChange: Int?
+}
+
+func clipboardSnapshot(_ board: NSPasteboard) throws -> ClipboardSnapshot {
+    try (board.pasteboardItems ?? []).map { item in
+        try item.types.map { type in
+            guard let data = item.data(forType: type) else {
+                throw DriverError(description: "cannot back up a clipboard representation")
+            }
+            return ClipboardRepresentation(type: type.rawValue, data: data)
         }
     }
 }
@@ -342,6 +352,135 @@ func clipboardSnapshot() -> ClipboardSnapshot {
 func clipboardFile(_ parsed: ParsedArgs) throws -> URL {
     guard !parsed.path.isEmpty else { throw DriverError(description: "--path is required") }
     return URL(fileURLWithPath: parsed.path)
+}
+
+func saveClipboard(_ backup: ClipboardBackup, to url: URL) throws {
+    try JSONEncoder().encode(backup).write(to: url, options: .atomic)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+}
+
+func loadClipboard(from url: URL) throws -> ClipboardBackup {
+    try JSONDecoder().decode(ClipboardBackup.self, from: Data(contentsOf: url))
+}
+
+func backupClipboard(_ board: NSPasteboard, to url: URL) throws {
+    let original = board.changeCount
+    let items = try clipboardSnapshot(board)
+    guard board.changeCount == original else {
+        throw DriverError(description: "clipboard changed while backing it up")
+    }
+    try saveClipboard(ClipboardBackup(originalChange: original, items: items), to: url)
+}
+
+func installFixture(_ text: String, on board: NSPasteboard, backup url: URL) throws {
+    var backup = try loadClipboard(from: url)
+    guard board.changeCount == backup.originalChange else {
+        throw DriverError(description: "clipboard changed before test copy")
+    }
+    let owned = board.clearContents()
+    backup.fixtureChange = owned
+    do {
+        try saveClipboard(backup, to: url)
+    } catch {
+        // The clipboard has already been cleared. Recover using the in-memory backup.
+        try restoreClipboard(backup, to: board)
+        throw error
+    }
+    guard board.changeCount == owned, board.setString(text, forType: .string) else {
+        throw DriverError(description: "failed to set clipboard fixture")
+    }
+}
+
+func restoreClipboard(_ backup: ClipboardBackup, to board: NSPasteboard) throws {
+    guard let owned = backup.fixtureChange else { return }
+    guard board.changeCount == owned else {
+        throw DriverError(description: "clipboard changed outside the test; original backup retained")
+    }
+    let items = backup.items.map { representations -> NSPasteboardItem in
+        let item = NSPasteboardItem()
+        for entry in representations {
+            item.setData(entry.data, forType: NSPasteboard.PasteboardType(entry.type))
+        }
+        return item
+    }
+    board.clearContents()
+    if !items.isEmpty { board.writeObjects(items) }
+    guard try clipboardSnapshot(board) == backup.items else {
+        throw DriverError(description: "clipboard restoration verification failed")
+    }
+}
+
+// A disposable second app provides a native Cmd+Tab/Cmd+C path on the pasteboard.
+@MainActor
+final class ClipboardSource: NSObject {
+    let text: String
+    let backup: URL
+
+    init(text: String, backup: URL) {
+        self.text = text
+        self.backup = backup
+    }
+
+    @objc func copyFixture(_ sender: Any?) {
+        do {
+            try installFixture(text, on: .general, backup: backup)
+        } catch {
+            writeStderr(String(describing: error))
+        }
+    }
+
+    func run() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let mainMenu = NSMenu()
+        let menuItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: "Edit")
+        let copy = NSMenuItem(title: "Copy", action: #selector(copyFixture(_:)), keyEquivalent: "c")
+        copy.target = self
+        menu.addItem(copy)
+        menuItem.submenu = menu
+        mainMenu.addItem(menuItem)
+        app.mainMenu = mainMenu
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.title = "LocalPaste Clipboard Fixture"
+        window.contentView = NSTextField(labelWithString: text)
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        withExtendedLifetime(window) { app.run() }
+    }
+}
+
+func clipboardSelfTest() throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("backup.json")
+    let item = NSPasteboardItem()
+    item.setString("original", forType: .string)
+    item.setData(Data([1, 2, 3]), forType: NSPasteboard.PasteboardType("localpaste.fixture"))
+    board.writeObjects([item])
+    let original = try clipboardSnapshot(board)
+    try backupClipboard(board, to: url)
+    try installFixture("fixture", on: board, backup: url)
+    try restoreClipboard(loadClipboard(from: url), to: board)
+    guard try clipboardSnapshot(board) == original else {
+        throw DriverError(description: "clipboard self-test lost a representation")
+    }
+    try backupClipboard(board, to: url)
+    try installFixture("fixture", on: board, backup: url)
+    board.clearContents()
+    board.setString("fixture", forType: .string)
+    let current = board.changeCount
+    do {
+        try restoreClipboard(loadClipboard(from: url), to: board)
+    } catch where board.changeCount == current {
+        return
+    }
+    throw DriverError(description: "clipboard self-test overwrote an outside copy")
 }
 
 func axValue(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
@@ -462,39 +601,29 @@ do {
     case "snapshot": try snapshotAX(try requirePid(parsed))
     case "click": try clickAX(try requirePid(parsed), label: parsed.label, role: parsed.role)
     case "clipboard-save":
-        let url = try clipboardFile(parsed)
-        try JSONEncoder().encode(clipboardSnapshot()).write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try backupClipboard(.general, to: clipboardFile(parsed))
     case "clipboard-set":
-        NSPasteboard.general.clearContents()
-        guard NSPasteboard.general.setString(parsed.text, forType: .string) else {
-            throw DriverError(description: "failed to set clipboard")
-        }
+        try installFixture(parsed.text, on: .general, backup: clipboardFile(parsed))
     case "clipboard-check":
-        guard NSPasteboard.general.string(forType: .string) == parsed.text else {
+        let backup = try loadClipboard(from: clipboardFile(parsed))
+        let board = NSPasteboard.general
+        guard board.changeCount == backup.fixtureChange, board.string(forType: .string) == parsed.text else {
             throw DriverError(description: "clipboard does not match the synthetic fixture")
         }
+    case "clipboard-source":
+        let backup = try clipboardFile(parsed)
+        // Driver command dispatch runs synchronously on the process's main thread.
+        MainActor.assumeIsolated {
+            let source = ClipboardSource(text: parsed.text, backup: backup)
+            withExtendedLifetime(source) { source.run() }
+        }
     case "clipboard-restore":
-        // Never replace clipboard activity that occurred outside the test.
-        guard NSPasteboard.general.string(forType: .string) == parsed.text else {
-            throw DriverError(description: "clipboard changed outside the test; original backup retained")
-        }
         let url = try clipboardFile(parsed)
-        let saved = try JSONDecoder().decode(ClipboardSnapshot.self, from: Data(contentsOf: url))
-        let items = saved.map { representations -> NSPasteboardItem in
-            let item = NSPasteboardItem()
-            for entry in representations {
-                item.setData(entry.data, forType: NSPasteboard.PasteboardType(entry.type))
-            }
-            return item
-        }
-        NSPasteboard.general.clearContents()
-        if !items.isEmpty { NSPasteboard.general.writeObjects(items) }
-        guard clipboardSnapshot() == saved else {
-            throw DriverError(description: "clipboard restoration verification failed")
-        }
+        try restoreClipboard(loadClipboard(from: url), to: .general)
         try FileManager.default.removeItem(at: url)
         print("clipboard_restored=true")
+    case "clipboard-self-test":
+        try clipboardSelfTest()
     case "-h", "--help":
         usage()
     default:

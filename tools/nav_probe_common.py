@@ -114,8 +114,9 @@ def select_scenarios(
         paste = driver.get("paste")
         if (only and scenario_id not in only
                 or ctrl_only and not scenario_id.startswith("ctrl_")
-                or platform == "linux" and (paste_only and not paste
-                                            or paste and not (paste_only or only))):
+                or platform in ("linux", "macos") and (
+                    paste_only and not paste or paste and not (paste_only or only)
+                )):
             continue
         seed = scenario.get("seed", {})
         text = seed.get("text", "alpha beta\ngamma delta\nepsilon zeta\n")
