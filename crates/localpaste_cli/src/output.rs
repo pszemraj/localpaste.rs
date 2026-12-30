@@ -196,14 +196,6 @@ pub(super) fn format_versions_output(items: &[Value], json: bool) -> Result<Stri
     Ok(rows.join("\n"))
 }
 
-fn format_cli_diff_lines(lines: &[String]) -> String {
-    lines
-        .iter()
-        .map(|line| line.trim_end_matches(['\r', '\n']))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// Formats a diff response as JSON, a no-op message, or unified diff text.
 ///
 /// # Arguments
@@ -215,15 +207,15 @@ fn format_cli_diff_lines(lines: &[String]) -> String {
 ///
 /// # Errors
 /// Returns an error when JSON encoding fails.
-pub(super) fn format_diff_output(diff: &DiffResponse, json: bool) -> Result<String, String> {
+pub(super) fn format_diff_output(diff: DiffResponse, json: bool) -> Result<String, String> {
     if json {
-        return serde_json::to_string_pretty(diff)
+        return serde_json::to_string_pretty(&diff)
             .map_err(|err| format!("response encoding error: {}", err));
     }
     if diff.equal {
         return Ok("No changes.".to_string());
     }
-    Ok(format_cli_diff_lines(&diff.unified))
+    Ok(diff.into_display_lines().join("\n"))
 }
 
 /// Formats an equality response as JSON or a stable human-readable token.

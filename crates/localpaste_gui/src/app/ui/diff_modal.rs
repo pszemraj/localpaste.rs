@@ -25,25 +25,6 @@ pub(crate) enum InlineDiffPreview {
     Lines(Arc<[String]>),
 }
 
-fn normalize_gui_diff_lines(mut lines: Vec<String>) -> Vec<String> {
-    for line in &mut lines {
-        let ending = if line.ends_with("\r\n") {
-            "CRLF"
-        } else if line.ends_with('\r') {
-            "CR"
-        } else if line.ends_with('\n') {
-            "LF"
-        } else {
-            "no newline"
-        };
-        line.truncate(line.trim_end_matches(['\r', '\n']).len());
-        if ending != "LF" && line.starts_with(['+', '-']) {
-            line.push_str(&format!("  [{ending}]"));
-        }
-    }
-    lines
-}
-
 /// Builds an inline diff preview classification from a worker-produced diff response.
 ///
 /// # Arguments
@@ -57,14 +38,13 @@ pub(crate) fn inline_diff_preview_from_response(diff: DiffResponse) -> InlineDif
         return InlineDiffPreview::NoChanges;
     }
 
-    let lines = normalize_gui_diff_lines(diff.unified);
-    if lines.len() > MAX_INLINE_DIFF_LINES {
+    if diff.unified.len() > MAX_INLINE_DIFF_LINES {
         return InlineDiffPreview::TooManyLines {
-            line_count: lines.len(),
+            line_count: diff.unified.len(),
         };
     }
 
-    InlineDiffPreview::Lines(lines.into())
+    InlineDiffPreview::Lines(diff.into_display_lines().into())
 }
 
 impl LocalPasteApp {

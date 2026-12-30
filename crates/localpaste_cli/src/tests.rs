@@ -289,16 +289,30 @@ fn json_output_helpers_preserve_payload_shape() {
 fn cli_diff_output_stays_line_oriented_without_trailing_newlines() {
     let diff = DiffResponse::from_text("old", "new");
     assert_eq!(
-        format_diff_output(&diff, false).expect("diff output"),
-        "-old\n+new"
+        format_diff_output(diff, false).expect("diff output"),
+        "-old  [no newline]\n+new  [no newline]"
     );
+}
+
+#[test]
+fn cli_diff_surfaces_line_ending_changes_and_preserves_json() {
+    for (before, after, expected) in [
+        ("old", "old\n", "-old  [no newline]\n+old"),
+        ("old\r\n", "old\n", "-old  [CRLF]\n+old"),
+        ("old\n", "old\r", "-old\n+old  [CR]"),
+    ] {
+        let diff = DiffResponse::from_text(before, after);
+        let json = format_diff_output(diff.clone(), true).unwrap();
+        assert_eq!(serde_json::from_str::<DiffResponse>(&json).unwrap(), diff);
+        assert_eq!(format_diff_output(diff, false).unwrap(), expected);
+    }
 }
 
 #[test]
 fn cli_diff_output_normalizes_embedded_line_endings() {
     let diff = DiffResponse::from_text("old\n", "new\n");
     assert_eq!(
-        format_diff_output(&diff, false).expect("diff output"),
+        format_diff_output(diff, false).expect("diff output"),
         "-old\n+new"
     );
 }

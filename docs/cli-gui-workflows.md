@@ -85,6 +85,8 @@ lpaste diff "<left-id>" "<right-id>"
 lpaste diff "<paste-id>" "<paste-id>" --left-version "<older-version-id-ms>" --right-version "<newer-version-id-ms>"
 ```
 
+In plain text, `lpaste diff` uses the [GUI's line ending markers](dev/gui-notes.md#diff) on changed lines. With `--json`, each string in `unified` retains its original line ending.
+
 ### Restore or duplicate
 
 If the target paste is open in the GUI, select another paste to release the [edit lock](dev/locking-model.md#error-surface-contract) before [restoring a snapshot in place](storage.md#version-history-storage) or applying a hard reset.

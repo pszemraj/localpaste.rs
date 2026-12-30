@@ -74,6 +74,31 @@ pub fn ensure_diff_input_within_limit(
 }
 
 impl DiffResponse {
+    /// Prepare one display row per diff line, preserving the distinction
+    /// between changed lines ending in LF, CRLF, CR or no terminator.
+    ///
+    /// # Returns
+    /// Lines without their original terminators. Only non-LF additions and
+    /// removals carry a marker. Use `unified` directly for JSON output.
+    pub fn into_display_lines(mut self) -> Vec<String> {
+        for line in &mut self.unified {
+            let marker = if line.ends_with("\r\n") {
+                "  [CRLF]"
+            } else if line.ends_with('\r') {
+                "  [CR]"
+            } else if line.ends_with('\n') {
+                ""
+            } else {
+                "  [no newline]"
+            };
+            line.truncate(line.trim_end_matches(['\r', '\n']).len());
+            if line.starts_with(['+', '-']) {
+                line.push_str(marker);
+            }
+        }
+        self.unified
+    }
+
     /// Build a compact unified line diff.
     ///
     /// Computing the diff is bounded by a wall-clock budget of about one second.

@@ -658,7 +658,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let parse_elapsed = parse_start.elapsed();
             log_timing_parts(timing, "diff", request_elapsed, Some(parse_elapsed));
 
-            let output = match format_diff_output(&diff, json) {
+            let output = match format_diff_output(diff, json) {
                 Ok(output) => output,
                 Err(message) => {
                     eprintln!("Diff failed: {}", message);
