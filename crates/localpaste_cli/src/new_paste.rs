@@ -2,8 +2,7 @@
 
 use super::discovery::{api_url, request_error, send, Connection};
 use super::output::{ensure_success, paste_id_and_name};
-use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tempfile::NamedTempFile;
@@ -31,8 +30,8 @@ pub(super) async fn create(
     timing: bool,
     connect: impl FnOnce() -> Result<Connection, String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut recovery = None;
     let mut stdin = Vec::new();
+    let mut recovery = None;
     let result = async {
         let file_content;
         let content = match file {
@@ -42,11 +41,14 @@ pub(super) async fn create(
                 file_content.as_str()
             }
             None => {
-                // The request needs the entire body in memory. Keep the original bytes so
-                // recovery write errors cannot truncate an in-flight submission.
-                let captured = io::stdin().lock().read_to_end(&mut stdin);
+                let mut capture = Capture {
+                    bytes: &mut stdin,
+                    staged: open_recovery_file(recovery_dir),
+                };
+                let captured = io::copy(&mut io::stdin().lock(), &mut capture);
+                let staged = capture.staged;
                 if !stdin.is_empty() {
-                    recovery = Some(stage_input(recovery_dir, |file| file.write_all(&stdin)));
+                    recovery = Some(staged);
                 }
                 captured.map_err(|err| format!("Could not capture all of stdin: {err}"))?;
                 std::str::from_utf8(&stdin)
@@ -79,19 +81,37 @@ pub(super) async fn create(
     Ok(())
 }
 
-/// Write a complete private recovery file or remove the incomplete file on error.
-fn stage_input(
-    directory: Option<&Path>,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
-) -> io::Result<NamedTempFile> {
+/// Stage each chunk before reading more of a pipe. The request needs the
+/// complete body in memory even if recovery storage fills up mid-stream.
+struct Capture<'a> {
+    bytes: &'a mut Vec<u8>,
+    staged: io::Result<NamedTempFile>,
+}
+
+impl Write for Capture<'_> {
+    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+        if let Ok(file) = &mut self.staged {
+            if let Err(error) = file.write_all(chunk) {
+                self.staged = Err(error);
+            }
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(chunk.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Create the private spool before consuming any input.
+fn open_recovery_file(directory: Option<&Path>) -> io::Result<NamedTempFile> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".lpaste-stdin-");
-    let mut staged = match directory {
-        Some(directory) => builder.tempfile_in(directory)?,
-        None => builder.tempfile()?,
-    };
-    write(staged.as_file_mut())?;
-    Ok(staged)
+    match directory {
+        Some(directory) => builder.tempfile_in(directory),
+        None => builder.tempfile(),
+    }
 }
 
 /// Keep the original capture in a private file after an unconfirmed submission.
@@ -104,9 +124,10 @@ fn retain_input(
         Ok(path) => format!("\nCaptured stdin kept at {}", path.display()),
         Err(err) => {
             let reason = if let Some(directory) = fallback {
-                match stage_input(Some(directory), |file| file.write_all(bytes))
-                    .and_then(keep_input)
-                {
+                match open_recovery_file(Some(directory)).and_then(|mut file| {
+                    file.write_all(bytes)?;
+                    keep_input(file)
+                }) {
                     Ok(path) => return format!("\nCaptured stdin kept at {}", path.display()),
                     Err(fallback_err) => {
                         format!("{err}. Home directory fallback failed: {fallback_err}")
@@ -165,7 +186,7 @@ async fn submit(
 
 #[cfg(test)]
 mod tests {
-    use super::{retain_input, stage_input};
+    use super::{open_recovery_file, retain_input, Capture};
     use std::io::{self, Write};
     use std::path::Path;
 
@@ -174,13 +195,23 @@ mod tests {
         let primary = tempfile::tempdir().unwrap();
         let fallback = tempfile::tempdir().unwrap();
         let bytes = b"prefix\r\nmore text and a raw byte \xFF";
-        let staged = stage_input(Some(primary.path()), |file| {
-            file.write_all(&bytes[..8])?;
-            Err(io::Error::from(io::ErrorKind::StorageFull))
-        });
+        let mut input = Vec::new();
+        let mut capture = Capture {
+            bytes: &mut input,
+            staged: open_recovery_file(Some(primary.path())),
+        };
+        capture.write_all(&bytes[..8]).unwrap();
+        // While the writer still holds its pipe open, interruption must leave
+        // the already-consumed prefix on disk.
+        assert_eq!(
+            std::fs::read(capture.staged.as_ref().unwrap().path()).unwrap(),
+            &bytes[..8]
+        );
+        capture.staged = Err(io::Error::from(io::ErrorKind::StorageFull));
+        capture.write_all(&bytes[8..]).unwrap();
         assert!(std::fs::read_dir(primary.path()).unwrap().next().is_none());
 
-        let hint = retain_input(staged, bytes, Some(fallback.path()));
+        let hint = retain_input(capture.staged, &input, Some(fallback.path()));
         let saved = Path::new(hint.strip_prefix("\nCaptured stdin kept at ").unwrap());
         assert!(saved.starts_with(fallback.path()));
         assert_eq!(std::fs::read(saved).unwrap(), bytes);
