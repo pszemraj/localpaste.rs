@@ -76,10 +76,10 @@ impl LocalPasteApp {
                 ui.horizontal(|ui| {
                     let mut has_primary_item = false;
                     if self.creating_editor() {
-                        let label = if self.repair_has_queued_input() {
-                            "Unsaved new paste. Save to retry or Escape to discard."
-                        } else {
+                        let label = if self.creation_in_flight() {
                             "Creating paste…"
+                        } else {
+                            "New paste failed. Save to retry or Escape to discard."
                         };
                         ui.label(egui::RichText::new(label).color(egui::Color32::YELLOW));
                         has_primary_item = true;

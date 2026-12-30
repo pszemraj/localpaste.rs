@@ -425,6 +425,45 @@ fn native_close_cannot_outlive_a_failed_transition() {
 }
 
 #[test]
+fn failed_blank_new_allows_close_until_typing_starts() {
+    for typed in [false, true] {
+        let (mut harness, events) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        app.create_new_paste();
+        let CoreCmd::CreatePaste {
+            request_id,
+            content,
+        } = recv_cmd(&harness.cmd_rx)
+        else {
+            panic!("missing create");
+        };
+        events
+            .send(CoreEvent::PasteCreateFailed {
+                request_id,
+                content,
+                message: "disk full".into(),
+            })
+            .unwrap();
+        run_discovery_frame_once(app, &ctx, vec![egui::Event::WindowFocused(false)]);
+        run_discovery_frame_once(app, &ctx, vec![egui::Event::WindowFocused(true)]);
+        let input = typed
+            .then(|| egui::Event::Text("new draft".into()))
+            .into_iter()
+            .collect();
+        let output = run_full_update_with_input(app, &ctx, native_close_input(input));
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert_eq!(
+            commands.contains(&egui::ViewportCommand::CancelClose),
+            typed
+        );
+        assert_eq!(app.has_queued_editor_input(), typed);
+        assert!(app.deferred_close_started_at.is_none());
+        assert_eq!(app.active_snapshot(), "content");
+    }
+}
+
+#[test]
 fn minimized_close_honors_pending_work_without_a_ui_pass() {
     for work in ["backup", "restore", "input"] {
         let (mut harness, _events) = make_app_with_event_tx();

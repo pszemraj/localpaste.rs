@@ -491,14 +491,26 @@ fn new_editor_replays_edits_before_a_click_or_search_shortcut() {
 
 #[test]
 fn canceled_failed_and_superseded_creates_never_redirect_input() {
-    for outcome in ["escape", "failed", "superseded"] {
+    for outcome in ["escape", "failed", "early failure", "superseded"] {
         let (mut harness, _tx) = make_app_with_event_tx();
         let app = &mut harness.app;
         let ctx = egui::Context::default();
-        app.create_new_paste();
+        app.focus_editor_next = true;
+        run_discovery_frame_once(app, &ctx, vec![]);
+        run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::A)]);
+        assert_eq!(app.virtual_selected_text().as_deref(), Some("content"));
+        run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::N)]);
         let CoreCmd::CreatePaste { request_id, .. } = recv_cmd(&harness.cmd_rx) else {
             unreachable!()
         };
+        if outcome == "early failure" {
+            app.apply_event(CoreEvent::PasteCreateFailed {
+                request_id,
+                content: String::new(),
+                message: "Create failed".into(),
+            });
+            assert!(!app.has_queued_editor_input());
+        }
         run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("obsolete".into())]);
         match outcome {
             "escape" => {
@@ -513,6 +525,7 @@ fn canceled_failed_and_superseded_creates_never_redirect_input() {
                 content: "clipboard ".into(),
                 message: "Create failed".into(),
             }),
+            "early failure" => {}
             _ => {
                 app.create_new_paste();
                 run_discovery_frame_once(app, &ctx, vec![egui::Event::Paste("latest".into())]);
@@ -524,7 +537,7 @@ fn canceled_failed_and_superseded_creates_never_redirect_input() {
         });
         assert_eq!(app.selected_id.as_deref(), Some("alpha"));
         assert_eq!(app.active_snapshot(), "content");
-        if outcome == "failed" {
+        if matches!(outcome, "failed" | "early failure") {
             assert!(app.repair_has_queued_input());
             run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::S)]);
             let CoreCmd::CreatePaste {
@@ -543,9 +556,14 @@ fn canceled_failed_and_superseded_creates_never_redirect_input() {
                 Some(retry),
             );
             run_frames(4, || run_discovery_frame_once(app, &ctx, vec![]));
-            assert_eq!(app.active_snapshot(), "clipboard obsolete");
+            let expected = if outcome == "failed" {
+                "clipboard obsolete"
+            } else {
+                "obsolete"
+            };
+            assert_eq!(app.active_snapshot(), expected);
             assert!(
-                matches!(recv_cmd(&harness.cmd_rx), CoreCmd::UpdatePasteVirtual { content, .. } if content == "clipboard obsolete")
+                matches!(recv_cmd(&harness.cmd_rx), CoreCmd::UpdatePasteVirtual { id, content } if Some(&id) == app.selected_id.as_ref() && content == expected)
             );
         }
         if outcome == "superseded" {

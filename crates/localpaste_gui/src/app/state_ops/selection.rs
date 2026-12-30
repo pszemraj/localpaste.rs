@@ -62,19 +62,18 @@ impl LocalPasteApp {
             .as_mut()
             .filter(|opening| opening.target == EditorOpenTarget::Creating(request_id))
         {
-            self.deferred_close_started_at = None;
             if !content.is_empty() {
                 opening
                     .input_batches
                     .push_front(EditorInputBatch::Native(vec![egui::Event::Paste(content)]));
             }
+            // A blank New can fail before the first keystroke. Keep ownership
+            // so that typing cannot replace the outgoing editor's selection.
+            opening.target = EditorOpenTarget::FailedCreation;
+            opening.phase = EditorOpenPhase::AwaitingRetry;
             if !opening.input_batches.is_empty() {
-                opening.target = EditorOpenTarget::FailedCreation;
-                opening.phase = EditorOpenPhase::AwaitingRetry;
-                self.notify(message, None);
-                return;
+                self.deferred_close_started_at = None;
             }
-            self.pending_editor_open = None;
         }
         self.notify(message, None);
     }
@@ -156,14 +155,20 @@ impl LocalPasteApp {
         self.notify(message, None);
     }
 
-    /// Checks whether a new editor is awaiting its id.
-    ///
     /// # Returns
-    /// True while a creation request owns the next editor.
+    /// True while New owns the next editor, including a failed request awaiting retry.
     pub(in crate::app) fn creating_editor(&self) -> bool {
         self.pending_editor_open
             .as_ref()
             .is_some_and(|open| open.id().is_none())
+    }
+
+    /// # Returns
+    /// True only while a creation reply is outstanding.
+    pub(in crate::app) fn creation_in_flight(&self) -> bool {
+        self.pending_editor_open
+            .as_ref()
+            .is_some_and(|open| matches!(open.target, EditorOpenTarget::Creating(_)))
     }
 
     /// Publish every created row, but only open the one that owns editor input.

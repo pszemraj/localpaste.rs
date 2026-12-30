@@ -451,8 +451,11 @@ impl LocalPasteApp {
             if input != PendingInput::Other {
                 retained.push(event);
             } else {
-                // Apply native focus immediately and preserve its position in the replay.
-                if matches!(event, egui::Event::WindowFocused(_)) {
+                // Replay a blur after earlier input, e.g. to cancel composition.
+                // A focus change alone must not count as unsaved input.
+                if matches!(event, egui::Event::WindowFocused(_))
+                    && (!opening.input_batches.is_empty() || !retained.is_empty())
+                {
                     retained.push(event.clone());
                 }
                 events.push(event);
