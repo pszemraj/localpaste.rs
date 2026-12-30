@@ -55,7 +55,7 @@ The [HTTP handlers](../crates/localpaste_server/src/handlers/paste.rs), GUI back
 | `GET /api/pastes` or `GET /api/pastes/meta` | List [metadata](storage.md#tables-and-projections), newest update first. |
 | `GET /api/search?q=...` or `GET /api/search/meta?q=...` | [Search](language-detection.md#search-matching-and-ranking) using `q` and optional `language` and `case_sensitive`. Only the first route searches bodies. Both return metadata. |
 
-List and search accept `limit` (default 50, maximum 100) without pagination. The routes without `/meta` also return `x-localpaste-response-shape: meta-only`. Folder routes, folder filters and writes that supply `folder_id` emit deprecation headers.
+List and search accept `limit` (default 50, maximum 100) without pagination. The routes without `/meta` also return `x-localpaste-response-shape: meta-only`. Successful responses include deprecation headers for folder routes, nonblank folder filters and paste writes that supply a `folder_id` value.
 
 ### Versions and comparisons
 
@@ -78,9 +78,9 @@ The sidebar and picker each have a read-only worker with room for one pending qu
 
 For a [manual backup](deployment.md#backups), the backend captures a read transaction in command order. A separate thread writes and publishes that snapshot while the backend continues to open and save pastes. Later edits stay out of the snapshot. Shutdown waits for publication before releasing the database lock.
 
-[Committed API writes](../crates/localpaste_gui/src/app/api_refresh.rs) invalidate query caches, wake the UI and refresh the sidebar and open picker. Successful GUI writes that change pastes also rerun the open picker query. The GUI requests a sidebar refresh 30 seconds after the last request, or immediately on regaining focus if at least two seconds have passed since that request. It keeps one list request outstanding and discards replies superseded by newer input or local writes.
+[Committed API writes](../crates/localpaste_gui/src/app/api_refresh.rs) invalidate query caches, wake the UI and refresh the sidebar and open picker. Successful GUI writes that change pastes also rerun a nonblank query in the open picker. The GUI requests a sidebar refresh 30 seconds after the last request, or immediately on regaining focus if at least two seconds have passed since that request. Only one list request can be pending at a time. Local writes invalidate older list and search results. Searches also discard results for outdated queries or filters.
 
-[Autosave and manual saves](../crates/localpaste_gui/src/app/state_ops.rs) send separate content and metadata commands. The [backend worker](../crates/localpaste_gui/src/backend/worker.rs) checks the editor rope's byte length against [`MAX_PASTE_SIZE`](config_reference.env) before allocating a string for storage. [Shutdown](../crates/localpaste_gui/src/app/shutdown.rs) drains pending saves for up to two seconds and waits up to five seconds for the worker to acknowledge shutdown. The final save is best effort.
+[Autosave](../crates/localpaste_gui/src/app/state_ops.rs) sends changed content. [Manual Save](../crates/localpaste_gui/src/app/deferred_saves.rs) sends changed content and metadata in separate commands. The [backend worker](../crates/localpaste_gui/src/backend/worker.rs) checks the editor rope's byte length against [`MAX_PASTE_SIZE`](config_reference.env) before allocating a string for storage. [Shutdown](../crates/localpaste_gui/src/app/shutdown.rs) drains pending saves for up to two seconds and waits up to five seconds for the worker to acknowledge shutdown. The final save is best effort.
 
 ```mermaid
 sequenceDiagram

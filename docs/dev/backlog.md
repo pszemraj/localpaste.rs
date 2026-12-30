@@ -31,7 +31,7 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 - [ ] Decide whether legacy process-list diagnostics in `Database::new` should be retained alongside owner-lock probing or retired.
 - [ ] Enforce key/value identity checks for authoritative paste rows (table key must match decoded `Paste.id`) and define repair behavior for mismatches.
 - [ ] Review the remaining redb row format fallbacks against the [storage compatibility policy](../storage.md#compatibility-policy) before a stable release.
-- [ ] Track folder-count decrement failures with a persistent repair marker and run opportunistic `reconcile_folder_invariants` recovery in long-lived processes.
+- [ ] Track folder-count drift with a persistent repair marker and run `reconcile_folder_invariants` in long-lived processes. [Count updates](../../crates/localpaste_core/src/db/transactions.rs) roll back with the paste write on error, but decrementing an already-zero count silently keeps it at zero.
 - [ ] Add an explicit runtime reconcile entrypoint/scheduler for metadata indexes so degraded states are repaired without restart.
 - [ ] Add low-cost semantic drift detection for `pastes_meta` rows (without full content deserialization in list/search hot paths), e.g. metadata hash/version marker validation at write/reconcile time.
 - [ ] Add schema-repair backup retention/rotation so repeated upgrades cannot accumulate unbounded snapshots in the DB directory.

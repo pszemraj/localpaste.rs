@@ -4,14 +4,14 @@
 
 ## Connect to the running GUI
 
-Run `lpaste` with the same [database directory](storage.md#choosing-a-database) as the GUI. For a custom directory, set `DB_PATH` in both processes. [Discovery](architecture.md#discovery-and-trust) follows the GUI even if its port changes.
+Run `lpaste` with the same [database directory](storage.md#choosing-a-database) as the GUI. For a custom directory, set `DB_PATH` in both processes. Use an absolute path if they start in different working directories. [Discovery](architecture.md#discovery-and-trust) follows the GUI’s loopback HTTP listener across port changes. If discovery finds no verified listener, `lpaste` falls back to `http://127.0.0.1:38411`. An ambiguous [store selection](storage.md#choosing-a-database) stops discovery with an error.
 
 ```bash
 lpaste list --limit 20
 lpaste search-meta fsdp2
 ```
 
-For a standalone server on a custom port, use its printed URL. `--server` takes precedence over `LP_SERVER`. Either skips discovery. [`PORT` and `BIND`](config_reference.env) only configure the listener.
+For a non-loopback GUI listener or a standalone server on a custom port, supply a reachable URL with the displayed port. On the same machine, replace `0.0.0.0` with `127.0.0.1` and `[::]` with `[::1]`. `--server` takes precedence over `LP_SERVER`. Either skips discovery. [`PORT` and `BIND`](config_reference.env) only configure the listener.
 
 ```bash
 lpaste --server http://127.0.0.1:3055 list --limit 20
@@ -77,7 +77,7 @@ lpaste diff "<paste-id>" "<paste-id>" --left-version "<older-version-id-ms>" --r
 
 ### Restore or duplicate
 
-To [restore a snapshot in place](storage.md#version-history-storage), first select a different paste in the GUI to release the [edit lock](dev/locking-model.md#error-surface-contract).
+If the target paste is open in the GUI, select another paste to release the [edit lock](dev/locking-model.md#error-surface-contract) before [restoring a snapshot in place](storage.md#version-history-storage) or applying a hard reset.
 
 ```bash
 lpaste restore "<paste-id>" "<version-id-ms>"
@@ -91,13 +91,13 @@ lpaste duplicate-version "<paste-id>" "<version-id-ms>" --name "recovered-snapsh
 
 ### Preview a hard reset
 
-A [hard reset](storage.md#version-history-storage) discards history. Preview it before deciding whether to proceed. The preview leaves the paste unchanged and exits with status 2. With `--json`, read the count in `snapshots_to_remove`.
+A [hard reset](storage.md#version-history-storage) discards history. You can preview it while the paste is open in the GUI. The preview leaves the paste unchanged and exits with status 2. With `--json`, read the count in `snapshots_to_remove`.
 
 ```bash
 lpaste reset-hard "<paste-id>" "<version-id-ms>"
 ```
 
-Only run the next command if you intend to discard those versions. The count can change between preview and execution.
+Release the [edit lock](dev/locking-model.md#error-surface-contract) and run the next command only if you intend to discard those versions. The count can change between preview and execution.
 
 ```bash
 lpaste reset-hard "<paste-id>" "<version-id-ms>" --yes

@@ -2,13 +2,13 @@
 
 ## Default security settings
 
-By default the [API](architecture.md#paste-routes) listens on `127.0.0.1` and accepts cross-origin browser requests from loopback origins on its own port. Responses carry Content-Security-Policy, `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`.
+By default the [API](architecture.md#paste-routes) listens on `127.0.0.1` and accepts cross-origin browser requests from loopback origins on its own port. API handler responses carry Content-Security-Policy, `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`.
 
 CORS governs which web pages may read API responses. Anyone who can connect directly can read, change and delete every paste without credentials.
 
 ## Request size
 
-[`MAX_PASTE_SIZE`](config_reference.env) applies to decoded paste content. For HTTP requests, the limit is six times `MAX_PASTE_SIZE` plus 16 KiB, capped at 256 MiB. The larger limit accommodates JSON escaping. With `MAX_PASTE_SIZE` above about 42 MiB, heavily escaped content can reach the request cap first.
+[`MAX_PASTE_SIZE`](config_reference.env) applies to decoded paste content. For endpoints that read a request body, the body limit is six times `MAX_PASTE_SIZE` plus 16 KiB, capped at 256 MiB. The larger limit accommodates JSON escaping. With `MAX_PASTE_SIZE` above about 42 MiB, heavily escaped content can reach the request cap first.
 
 ## Public exposure (not recommended)
 

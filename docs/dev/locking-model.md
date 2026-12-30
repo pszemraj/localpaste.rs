@@ -24,7 +24,7 @@ Each [GUI instance](../../crates/localpaste_gui/src/app/mod.rs) uses one owner I
 
 ## Error surface contract
 
-An API write blocked by an edit lock returns `423 Locked`. Switch to another paste in the GUI to release the lock before retrying. Unexpected failures, including typed errors from poisoned locks, become storage or internal errors. See `map_mutation_lock_error` in [`locks.rs`](../../crates/localpaste_server/src/locks.rs).
+An API write returns `423 Locked` if an editor holds the paste or another mutation is in progress. For an edit lock, switch to another paste in the GUI before retrying. For an in-flight mutation, wait for it to finish and retry. Unexpected failures, including typed errors from poisoned locks, become storage or internal errors. See `map_mutation_lock_error` in [`locks.rs`](../../crates/localpaste_server/src/locks.rs).
 
 ## Regression coverage
 

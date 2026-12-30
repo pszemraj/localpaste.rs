@@ -14,7 +14,7 @@ nohup "$HOME/.cargo/bin/localpaste" >> ~/.cache/localpaste/server.log 2>&1 &
 echo $! > ~/.cache/localpaste/localpaste.pid
 ```
 
-Run `lpaste --no-discovery list` to check the default server endpoint. See [CLI connection options](cli-gui-workflows.md#connect-to-the-running-gui) if another instance is running or you changed the address.
+Run `lpaste --server http://127.0.0.1:38411 list` to check the default server endpoint even if `LP_SERVER` is set. See [CLI connection options](cli-gui-workflows.md#connect-to-the-running-gui) if another instance is running or you changed the address.
 
 ## Process management
 
@@ -144,7 +144,8 @@ Register-ScheduledTask -TaskName "LocalPaste" -Action $Action -Trigger $Trigger
 Backups capture pastes, folders and version history. Choose how to take one.
 
 - In the GUI, save any draft, then press Ctrl+K (Cmd+K on macOS), choose **Backup database** and press Enter. **Open backup location** opens the destination in the file manager.
-- From the terminal, stop the GUI or server using the store and run `DB_PATH="/path/to/store" localpaste --backup`. The command opens the database, including any [startup repair](storage.md#startup-repair), and ignores `BIND` and `ALLOW_PUBLIC_ACCESS`. For a missing store, it reports `No existing database to backup` and exits successfully. A legacy sled directory without `data.redb` fails with an error. If `DB_PATH` is unset and the active store is still in the old cache directory, the backup uses that store in place.
+- From the terminal, stop the GUI or server using the store and run `DB_PATH="/path/to/store" localpaste --backup`. The command opens the database, including any [startup repair](storage.md#startup-repair), and ignores `BIND` and `ALLOW_PUBLIC_ACCESS`. For an empty directory or a missing store, it reports `No existing database to backup` and exits successfully. A legacy sled directory without `data.redb` fails with an error.
+  - With `DB_PATH` unset, `--backup` backs up an active store in the old cache directory without moving it. If an interrupted [migration](storage.md#choosing-a-database) has retired that store but left the new copy unpublished, the command stops with an error. Start LocalPaste normally to finish the migration, then stop it and retry the backup.
 - Set `AUTO_BACKUP=true` to back up an existing database at standalone server startup, including when startup finishes an interrupted migration. If the backup fails, the server logs a warning and continues.
 
 By default, snapshots accumulate beside `data.redb`. Configuring a [backup directory or retention limit](config_reference.env) starts a managed series under `localpaste-<hash>`. The hash identifies the canonical store path, so moving the store starts a separate series. If `DB_PATH` is a symlink, both GUI backup commands use the directory it pointed to when the database opened. With retention enabled, the managed subdirectory must be a real directory. Pruning leaves previous adjacent backups, startup repair copies and other stores' snapshots alone.
@@ -157,10 +158,18 @@ To restore, stop the GUI or server that will use the restored database. Copy the
 restored_db="$HOME/localpaste-restored"
 mkdir "$restored_db" &&
     cp path/to/snapshot.redb "$restored_db/data.redb" &&
-    DB_PATH="$restored_db" localpaste
+    DB_PATH="$restored_db" BIND=127.0.0.1:0 localpaste
 ```
 
-Check the expected pastes and version history with [`lpaste`](cli-gui-workflows.md#search-and-retrieve-pastes). To inspect the copy in the GUI, stop the restored server first, then launch the GUI with the same `DB_PATH`. Keep the original directory until you have verified the copy. A snapshot from an older build may require [startup repair](storage.md#startup-repair).
+In another terminal, use the URL printed by the restored server so [discovery](cli-gui-workflows.md#connect-to-the-running-gui) cannot point the check at a different store. Verify a known paste and its history.
+
+```bash
+lpaste --server "<restored-server-url>" list
+lpaste --server "<restored-server-url>" get "<paste-id>"
+lpaste --server "<restored-server-url>" versions "<paste-id>"
+```
+
+To inspect the copy in the GUI, stop the restored server first, then launch the GUI with the same `DB_PATH`. Keep the original directory until you have verified the copy. A snapshot from an older build may require [startup repair](storage.md#startup-repair).
 
 ### Auto-restart on crash
 

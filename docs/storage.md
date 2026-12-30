@@ -10,9 +10,9 @@ Set [`DB_PATH`](config_reference.env) to a nonblank directory path to disable au
 | --- | --- |
 | Linux | `$XDG_DATA_HOME/localpaste/db` when absolute, otherwise `~/.local/share/localpaste/db` |
 | macOS | `~/Library/Application Support/io.github.pszemraj.localpaste/db` |
-| Windows | `%LOCALAPPDATA%\localpaste\db` |
+| Windows | `%LOCALAPPDATA%\localpaste\db`, or `~\.cache\localpaste\db` if `LOCALAPPDATA` is unset or blank |
 
-On Linux and macOS, the GUI or standalone server migrates a lone redb store from `~/.cache/localpaste/db` on startup. It locks both locations, stages a copy in the destination and completes startup repair on that copy. It then renames the original to `data.redb.before-migration` in the old directory and publishes the copy as `data.redb` in the destination. Copy the recovery file and any existing backups out of the cache before clearing it.
+On Linux and macOS, the GUI or standalone server migrates a lone redb store from `~/.cache/localpaste/db` on startup. It locks both locations, stages a copy in the destination and runs [startup repair](#startup-repair) on that copy. It then renames the original to `data.redb.before-migration` in the old directory and publishes the copy as `data.redb` in the destination. Copy the recovery file and any existing backups out of the cache before clearing it.
 
 - A busy source or destination blocks migration. Close the other writer and retry. If staging fails while the destination is empty, LocalPaste logs a warning and uses the original.
 - If a move is interrupted, start the GUI or standalone server again. A temporary hard link named `.data.redb.migration-source` identifies the original cache database, so a retry includes later edits to that file. If the original was already retired, startup finishes publishing the prepared copy.
@@ -31,7 +31,7 @@ The GUI shows a dialog if startup cannot select, migrate or open the database.
 
 ## Tables and projections
 
-The `pastes` and `folders` tables hold the complete rows. A marker in `folders_deleting` blocks assignment to that folder until [startup repair](#startup-repair) clears it. [Folder tree deletion](dev/locking-model.md#write-order) commits in one transaction without creating markers.
+The `pastes` and `folders` tables hold the complete rows. A marker in `folders_deleting` blocks assignment to that folder until [startup repair](#startup-repair) clears it. [Folder tree deletion](dev/locking-model.md#write-order) creates and clears its markers in the same transaction, leaving none behind at commit.
 
 - `pastes_meta` projects paste rows for listing, searching and filtering, including `kind`, a compact `handle`, and top `terms`.
 - `pastes_meta_state` holds the projection schema marker used by [startup repair](#startup-repair).
@@ -47,7 +47,7 @@ History and delete undo depend on separate stored rows.
 
 ## Version history storage
 
-A normal content edit archives the outgoing body in the same transaction when it has content and differs from the latest nonempty snapshot. The first nonempty snapshot is immediate. Later snapshots require at least `LOCALPASTE_VERSION_INTERVAL_SECS` since the latest nonempty snapshot. An empty paste's first save leaves its history empty, so replacing the first saved body can archive it immediately. Retention pruning removes the oldest snapshot metadata and content rows in the same transaction. A write also prunes a history that exceeds a lowered `LOCALPASTE_VERSION_RETENTION_LIMIT`, even when it records no new snapshot. See the [defaults and valid ranges](config_reference.env).
+A normal content edit archives the outgoing body in the same transaction when it has content and differs from the latest nonempty snapshot. The first nonempty snapshot is immediate. Later snapshots require at least `LOCALPASTE_VERSION_INTERVAL_SECS` since the latest nonempty snapshot. An empty paste's first save leaves its history empty, so replacing the first saved body can archive it immediately. Retention pruning removes the oldest snapshot metadata and content rows in the same transaction. After you lower `LOCALPASTE_VERSION_RETENTION_LIMIT`, the next update to each paste prunes its history even if only its metadata changes. Bulk reassignment during folder deletion skips this step. See the [defaults and valid ranges](config_reference.env).
 
 [Restore](cli-gui-workflows.md#restore-or-duplicate) replaces the body and language settings on the existing paste. The GUI also saves pending title and tag edits in that transaction. Restore archives the outgoing saved state and any distinct editor draft, even within the snapshot interval. It skips recovery snapshots that match the target or duplicate the most recent snapshot. Retention then keeps the newest snapshots across the old history and the new recovery snapshots. With a limit of one, only the newest snapshot survives.
 
@@ -73,7 +73,7 @@ LocalPaste can reject older databases or leave individual pastes unreadable. Mov
 
 If a required table is missing or the projection schema marker is missing or stale, startup backs up the existing database beside `data.redb` before repairing it. The backup uses the [normal filename format](deployment.md#backups) and bypasses configured backup destinations and retention. Startup aborts if the backup fails. Rebuilding `pastes_meta` leaves its source rows intact and uses the [detection and retrieval rules](language-detection.md#filter-and-search-semantics).
 
-On every startup, LocalPaste clears folder delete markers and repairs orphaned folder references. Folder repair runs directly on the database. If it fails, LocalPaste logs the error and continues.
+LocalPaste clears folder delete markers at startup and stops if that fails. Once the markers are clear, it checks for missing parents, folder cycles, orphaned paste assignments and incorrect paste counts. These repairs run directly on the database. If folder reconciliation fails, LocalPaste logs the error and continues.
 
 ### For contributors
 
