@@ -108,6 +108,10 @@ fn launch_file_manager(path: &Path) -> std::io::Result<()> {
             ))
         }
     };
+    #[cfg(windows)]
+    let shell_path = explorer_path(path);
+    #[cfg(windows)]
+    let path = shell_path.as_ref();
     let status = Command::new(launcher)
         .arg(path)
         .stdin(Stdio::null())
@@ -119,5 +123,54 @@ fn launch_file_manager(path: &Path) -> std::io::Result<()> {
         Err(std::io::Error::other(format!(
             "{launcher} returned {status}"
         )))
+    }
+}
+
+/// Convert filesystem-form drive and UNC paths to the forms Explorer accepts.
+#[cfg(windows)]
+fn explorer_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    use std::{
+        borrow::Cow,
+        ffi::OsString,
+        path::{Component, PathBuf, Prefix},
+    };
+
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return Cow::Borrowed(path);
+    };
+    let prefix = match prefix.kind() {
+        Prefix::VerbatimDisk(disk) => OsString::from(format!("{}:", char::from(disk))),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut unc = OsString::from(r"\\");
+            unc.push(server);
+            unc.push(r"\");
+            unc.push(share);
+            unc
+        }
+        _ => return Cow::Borrowed(path),
+    };
+    Cow::Owned(PathBuf::from(prefix).join(components.as_path()))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explorer_receives_standard_drive_and_unc_paths() {
+        for (database_path, expected) in [
+            (
+                r"\\?\C:\dir with spaces\backup",
+                r"C:\dir with spaces\backup",
+            ),
+            (r"\\?\UNC\server\share\backup", r"\\server\share\backup"),
+            (r"C:\backups", r"C:\backups"),
+        ] {
+            assert_eq!(
+                explorer_path(Path::new(database_path)).as_ref(),
+                Path::new(expected)
+            );
+        }
     }
 }

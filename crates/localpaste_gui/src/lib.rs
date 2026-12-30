@@ -134,36 +134,12 @@ fn desktop_entry_is_managed(contents: &str) -> bool {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn target_build_profile_index(path: &Path) -> Option<usize> {
-    let components: Vec<_> = path.components().collect();
-    components
-        .windows(2)
-        .position(|window| {
-            window[0].as_os_str() == "target"
-                && (window[1].as_os_str() == "debug" || window[1].as_os_str() == "release")
-        })
-        .map(|idx| idx + 1)
-}
-
-#[cfg(any(target_os = "linux", test))]
 fn has_target_build_segment(path: &Path) -> bool {
-    target_build_profile_index(path).is_some()
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn is_target_deps_binary(path: &Path) -> bool {
     let components: Vec<_> = path.components().collect();
-    target_build_profile_index(path)
-        .and_then(|profile_index| components.get(profile_index.saturating_add(1)))
-        .is_some_and(|component| component.as_os_str() == "deps")
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn linux_dev_desktop_entry_allowed(exe_path: &Path) -> bool {
-    // Dev launches from workspace `target/{debug,release}` should still receive a
-    // managed user-level desktop entry so the Wayland app_id can resolve to the
-    // correct icon. Only skip the hashed `deps/` helper binaries.
-    has_target_build_segment(exe_path) && !is_target_deps_binary(exe_path)
+    components.windows(2).any(|window| {
+        window[0].as_os_str() == "target"
+            && (window[1].as_os_str() == "debug" || window[1].as_os_str() == "release")
+    })
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -222,10 +198,11 @@ enum LinuxDesktopEntryDecision {
 #[cfg(any(target_os = "linux", test))]
 fn decide_linux_desktop_entry_write(
     exe_path_is_stable: bool,
+    force: bool,
     user_desktop_entry_contents: Option<&str>,
     system_desktop_entry_exists: bool,
 ) -> LinuxDesktopEntryDecision {
-    if !exe_path_is_stable {
+    if !exe_path_is_stable && !force {
         return LinuxDesktopEntryDecision::SkipTransientExecutable;
     }
 
@@ -264,13 +241,7 @@ fn ensure_linux_desktop_integration() -> std::io::Result<()> {
     })?;
     let exe_path = std::env::current_exe()?;
 
-    let icon_dir = data_home.join("icons/hicolor/256x256/apps");
-    std::fs::create_dir_all(&icon_dir)?;
-    let icon_path = icon_dir.join(format!("{APP_ID}.png"));
-    write_if_different(icon_path.as_path(), DESKTOP_ICON_PNG)?;
-
     let app_dir = data_home.join("applications");
-    std::fs::create_dir_all(&app_dir)?;
     let desktop_path = app_dir.join(format!("{APP_ID}.desktop"));
     let user_desktop_entry_contents = if desktop_path.exists() {
         Some(std::fs::read_to_string(desktop_path.as_path())?)
@@ -279,9 +250,8 @@ fn ensure_linux_desktop_integration() -> std::io::Result<()> {
     };
 
     match decide_linux_desktop_entry_write(
-        linux_exe_path_looks_stable(exe_path.as_path())
-            || linux_dev_desktop_entry_allowed(exe_path.as_path())
-            || linux_force_desktop_entry_write_enabled(),
+        linux_exe_path_looks_stable(exe_path.as_path()),
+        linux_force_desktop_entry_write_enabled(),
         user_desktop_entry_contents.as_deref(),
         linux_system_desktop_entry_exists(),
     ) {
@@ -308,6 +278,12 @@ fn ensure_linux_desktop_integration() -> std::io::Result<()> {
             return Ok(());
         }
     }
+
+    let icon_dir = data_home.join("icons/hicolor/256x256/apps");
+    std::fs::create_dir_all(&icon_dir)?;
+    let icon_path = icon_dir.join(format!("{APP_ID}.png"));
+    write_if_different(icon_path.as_path(), DESKTOP_ICON_PNG)?;
+    std::fs::create_dir_all(&app_dir)?;
 
     let desktop_entry = format!(
         "[Desktop Entry]\n\
@@ -414,9 +390,8 @@ fn native_options(app: &LocalPasteApp) -> eframe::NativeOptions {
 mod tests {
     use super::{
         decide_linux_desktop_entry_write, desktop_entry_is_managed,
-        linux_desktop_entry_write_disabled, linux_dev_desktop_entry_allowed,
-        linux_exe_path_looks_stable_with_home, linux_force_desktop_entry_write_enabled,
-        LinuxDesktopEntryDecision,
+        linux_desktop_entry_write_disabled, linux_exe_path_looks_stable_with_home,
+        linux_force_desktop_entry_write_enabled, LinuxDesktopEntryDecision,
     };
     use super::{load_desktop_icon, open_log_file, resolve_log_file_path};
     use localpaste_core::env::{env_lock, EnvGuard};
@@ -521,22 +496,6 @@ mod tests {
     }
 
     #[test]
-    fn linux_dev_desktop_entry_allow_matrix() {
-        assert!(linux_dev_desktop_entry_allowed(Path::new(
-            "/work/localpaste/target/debug/localpaste-gui"
-        )));
-        assert!(linux_dev_desktop_entry_allowed(Path::new(
-            "/work/localpaste/target/release/localpaste-gui"
-        )));
-        assert!(!linux_dev_desktop_entry_allowed(Path::new(
-            "/work/localpaste/target/debug/deps/localpaste_gui-1234"
-        )));
-        assert!(!linux_dev_desktop_entry_allowed(Path::new(
-            "/usr/bin/localpaste-gui"
-        )));
-    }
-
-    #[test]
     fn linux_force_desktop_entry_write_flag_matrix() {
         with_cleared_env_var("LOCALPASTE_LINUX_DESKTOP_ENTRY", || {
             assert!(!linux_force_desktop_entry_write_enabled());
@@ -575,19 +534,28 @@ mod tests {
 
     #[test]
     fn linux_desktop_entry_write_decision_matrix() {
+        let dev_exe = Path::new("/opt/localpaste/target/debug/localpaste-gui");
+        let is_stable = linux_exe_path_looks_stable_with_home(dev_exe, None);
+        let installed_entry =
+            Some("[Desktop Entry]\nExec=/usr/bin/localpaste-gui\nX-LocalPaste-Managed=true\n");
         assert_eq!(
-            decide_linux_desktop_entry_write(false, None, false),
+            decide_linux_desktop_entry_write(is_stable, false, installed_entry, false),
             LinuxDesktopEntryDecision::SkipTransientExecutable
+        );
+        assert_eq!(
+            decide_linux_desktop_entry_write(is_stable, true, installed_entry, false),
+            LinuxDesktopEntryDecision::WriteManagedEntry
         );
 
         assert_eq!(
-            decide_linux_desktop_entry_write(true, None, true),
+            decide_linux_desktop_entry_write(true, false, None, true),
             LinuxDesktopEntryDecision::SkipSystemDesktopOverride
         );
 
         assert_eq!(
             decide_linux_desktop_entry_write(
                 true,
+                false,
                 Some("[Desktop Entry]\nName=LocalPaste\nStartupNotify=true\n"),
                 false,
             ),
@@ -597,6 +565,7 @@ mod tests {
         assert_eq!(
             decide_linux_desktop_entry_write(
                 true,
+                false,
                 Some("[Desktop Entry]\nX-LocalPaste-Managed=true\n"),
                 true,
             ),
@@ -604,7 +573,7 @@ mod tests {
         );
 
         assert_eq!(
-            decide_linux_desktop_entry_write(true, None, false),
+            decide_linux_desktop_entry_write(true, false, None, false),
             LinuxDesktopEntryDecision::WriteManagedEntry
         );
     }
