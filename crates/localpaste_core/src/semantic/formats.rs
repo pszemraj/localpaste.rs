@@ -86,7 +86,10 @@ pub(super) fn dotenv_keys(sample: &str, labeled: bool) -> Option<Vec<&str>> {
         let Some((key, value)) = assignment(line) else {
             return labeled.then(Vec::new);
         };
-        if !labeled && !line[key.len()..].starts_with('=') && !sensitive_key(key) {
+        let adjacent_assignment = line
+            .strip_prefix(key)
+            .is_some_and(|tail| tail.starts_with('='));
+        if !labeled && !adjacent_assignment && !sensitive_key(key) {
             return None;
         }
         if !dotenv_value(value, labeled) {
@@ -104,11 +107,15 @@ pub(super) fn dotenv_keys(sample: &str, labeled: bool) -> Option<Vec<&str>> {
 fn assignment(line: &str) -> Option<(&str, &str)> {
     let (key, value) = line.split_once('=')?;
     let key = key.trim_end();
-    (key.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+    is_assignment_key(key).then_some((key, value))
+}
+
+/// Whether a key is a complete environment-variable identifier.
+fn is_assignment_key(key: &str) -> bool {
+    key.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
         && key
             .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_'))
-    .then_some((key, value))
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
 }
 
 /// Names whose assignment values are likely to be credentials.
@@ -172,9 +179,12 @@ pub(super) fn credential_assignment_keys(sample: &str) -> Option<Vec<&str>> {
                 .unwrap_or(line)
                 .trim_start()
                 .trim_start_matches('"');
-            assignment(line)
-                .map(|(key, _)| key)
-                .filter(|key| sensitive_key(key))
+            let key = line
+                .split_once(['=', ':'])?
+                .0
+                .trim_end()
+                .trim_matches(['"', '\'']);
+            (is_assignment_key(key) && sensitive_key(key)).then_some(key)
         })
         .collect();
     (!keys.is_empty()).then_some(keys)

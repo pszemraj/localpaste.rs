@@ -355,7 +355,7 @@ mod model_tests {
                 PasteKind::Document,
             ),
             (
-                "from collections.abc import Iterable\nOPEN = \"<|im_start|>\"\nCLOSE = \"<|im_end|>\"\n\ndef encode_messages(items: Iterable[str]) -> str:\n    return ''.join(OPEN + item + CLOSE for item in items)",
+                "import json\nOPEN = \"<|im_start|>\"\nCLOSE = \"<|im_end|>\"\nprint(json.dumps([OPEN, \"system\", CLOSE]))",
                 Some("python"),
                 PasteKind::Code,
             ),

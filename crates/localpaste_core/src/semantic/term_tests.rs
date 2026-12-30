@@ -395,6 +395,12 @@ fn credential_metadata_excludes_values_from_profiles_and_partial_configs() {
     let derived = derive(unfinished, None);
     assert_eq!(derived.handle.as_deref(), Some("aws_session_token"));
     assert_eq!(derived.terms, ["aws_session_token"]);
+
+    let mapping = "connection:\n  'password': synthetic credential phrase\n  host: example.invalid";
+    let derived = derive(mapping, Some("yaml"));
+    assert_eq!(derived.kind, super::PasteKind::Config);
+    assert_eq!(derived.handle.as_deref(), Some("password"));
+    assert_eq!(derived.terms, ["password"]);
 }
 
 #[test]
