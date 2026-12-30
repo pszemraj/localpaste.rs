@@ -100,9 +100,11 @@ impl LocalPasteApp {
                 pointer_down = Some(*pressed);
                 keyboard_input_seen || paste_payload_seen
             } else {
-                // A button such as Find takes effect on release. Give it a
-                // chance to focus its field before handling subsequent typing.
+                // TextEdit positions the caret on press. Buttons such as Find
+                // transfer focus on release, before subsequent commands.
                 pointer_down == Some(false) && keyboard_input
+                    || pointer_down == Some(true)
+                        && matches!(event, egui::Event::Text(_) | egui::Event::Ime(_))
             };
             // Let a returning window restore focus (or honor its activation click)
             // before choosing an append target. A blur always ends composition,

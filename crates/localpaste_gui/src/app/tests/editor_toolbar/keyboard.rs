@@ -543,3 +543,54 @@ fn a_keyboard_opened_language_popup_keeps_its_type_ahead() {
     assert_eq!(app.edit_language.as_deref(), Some("python"));
     assert_eq!(app.edit_name, "Alpha");
 }
+
+#[test]
+fn metadata_press_and_typing_keep_the_caret_after_the_inserted_text() {
+    let (mut harness, _events) = make_app_with_event_tx();
+    let app = &mut harness.app;
+    let ctx = egui::Context::default();
+    app.properties_drawer_open = true;
+    click_field(app, &ctx, PROPERTIES_TAGS_INPUT_ID, Some("abc"));
+    assert_eq!(app.edit_tags, "abc");
+    let _ = type_keys(app, &ctx, "d", KEYSTROKE_GAP);
+    assert_eq!(app.edit_tags, "abcd");
+}
+
+#[test]
+fn native_close_waits_for_an_ime_commit_batched_with_a_field_press() {
+    let (mut harness, _events) = make_app_with_event_tx();
+    let app = &mut harness.app;
+    let ctx = egui::Context::default();
+    app.properties_drawer_open = true;
+    let _ = render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH);
+    let pos = ctx
+        .read_response(egui::Id::new(PROPERTIES_TAGS_INPUT_ID))
+        .unwrap()
+        .rect
+        .center();
+    let mut input = input_at(LANGUAGE_COMBO_FRAME_WIDTH);
+    input.events = primary_pointer_events(pos, true);
+    input.events.extend([
+        egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "に".into(),
+            active_range_chars: None,
+        }),
+        egui::Event::Ime(egui::ImeEvent::Commit("日".into())),
+    ]);
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let output = run_full_update_with_input(app, &ctx, input);
+    assert!(output.viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .contains(&egui::ViewportCommand::CancelClose));
+    let _ = render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH);
+    assert!(app.deferred_discovery_events.is_empty());
+    assert_eq!(app.edit_tags, "日");
+    assert!(matches!(recv_cmd(&harness.cmd_rx),
+        CoreCmd::UpdatePasteMeta { tags: Some(tags), .. } if tags == ["日"]
+    ));
+}
