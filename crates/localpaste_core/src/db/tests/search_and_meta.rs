@@ -111,6 +111,32 @@ fn paste_search_combines_full_content_and_metadata_derived_matches() {
         .expect("language search");
     assert_eq!(language_results.len(), 1);
     assert_eq!(language_results[0].id, language_only.id);
+
+    let mut tagged = Paste::new("data".into(), "examples".into());
+    tagged.tags.push("Torch".into());
+    let body = Paste::new("import torch".into(), "training".into());
+    let generated = Paste::new("unrelated".into(), "silver-torch".into());
+    for paste in [&tagged, &body, &generated] {
+        db.pastes.create(paste).unwrap();
+    }
+    let ranked = |query, limit, case_sensitive| {
+        db.pastes
+            .search_scoped_with_options(
+                query,
+                limit,
+                None,
+                None,
+                SearchOptions { case_sensitive },
+                SearchScope::All,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|meta| meta.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ranked("torch", 2, false), [tagged.id, body.id.clone()]);
+    assert_eq!(ranked("torch", 1, true), [body.id]);
+    assert_eq!(ranked("SILVER-TORCH", 1, false), [generated.id]);
 }
 
 #[test]

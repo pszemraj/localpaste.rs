@@ -11,6 +11,7 @@ enum MatchQuality {
     Partial,
     BodyPhrase,
     BodyLiteral,
+    ExactTag,
     TitleLiteral,
 }
 
@@ -120,8 +121,16 @@ impl PasteDb {
                     let include_derived = body_quality.is_none() && !query.case_sensitive;
                     let score = score_meta_match(&meta, &query, include_derived)
                         + i32::from(body_quality.is_some());
-                    let quality = if literal_matches(&meta.name) {
+                    let quality = if literal_matches(&meta.name)
+                        && (meta.name == query.literal
+                            || !crate::naming::is_generated_name(&meta.name))
+                    {
                         MatchQuality::TitleLiteral
+                    } else if meta.tags.iter().any(|tag| {
+                        tag == query.literal.as_ref()
+                            || (!query.case_sensitive && tag.to_lowercase() == query.literal)
+                    }) {
+                        MatchQuality::ExactTag
                     } else {
                         body_quality.unwrap_or(MatchQuality::Partial)
                     };
