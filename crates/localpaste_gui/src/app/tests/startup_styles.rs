@@ -44,7 +44,7 @@ fn system_fonts_supply_missing_editor_glyphs() {
     let _ = run_ui(&ctx, egui::RawInput::default(), |ui| {
         let id = egui::TextStyle::Name(EDITOR_TEXT_STYLE.into()).resolve(ui.style());
         ui.fonts_mut(|f| {
-            for ch in "中文日本語かなالعربيةעברית".chars() {
+            for ch in "中文日本語かなالعربيةעברית한글ไทยहिन्दी🙂".chars() {
                 assert!(f.has_glyph(&id, ch), "missing {ch}");
             }
         });

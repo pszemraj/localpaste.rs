@@ -113,9 +113,22 @@ fn add_system_fallbacks(fonts: &mut FontDefinitions) {
         "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
         "/System/Library/Fonts/GeezaPro.ttc",
         "/System/Library/Fonts/SFHebrew.ttf",
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        "/System/Library/Fonts/Kohinoor.ttc",
+        "/System/Library/Fonts/ThonburiUI.ttc",
+        "/System/Library/Fonts/Apple Symbols.ttf",
     ];
     #[cfg(target_os = "windows")]
-    let candidates = ["msyh.ttc", "msgothic.ttc", "segoeui.ttf", "arial.ttf"];
+    let candidates = [
+        "msyh.ttc",
+        "msgothic.ttc",
+        "segoeui.ttf",
+        "arial.ttf",
+        "malgun.ttf",
+        "nirmala.ttf",
+        "leelawui.ttf",
+        "seguisym.ttf",
+    ];
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let candidates = [
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -125,6 +138,10 @@ fn add_system_fallbacks(fonts: &mut FontDefinitions) {
         "/usr/share/fonts/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
         "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansThai-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
     ];
     static FALLBACKS: std::sync::OnceLock<Vec<(&str, std::sync::Arc<FontData>)>> =
         std::sync::OnceLock::new();
@@ -186,6 +203,16 @@ impl LocalPasteApp {
         let editor_font_ready = fonts.font_data.contains_key(FONT_0XPROTO);
         if !editor_font_ready {
             warn!("0xProto font missing; falling back to monospace in editor");
+        }
+        // egui rasterizes outlines. A bitmap-only system emoji font can
+        // provide a character mapping yet leave a blank cell.
+        let emoji = FontData::from_static(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/NotoEmoji/NotoEmoji.ttf"
+        )));
+        fonts.font_data.insert("Noto Emoji".into(), emoji.into());
+        for names in fonts.families.values_mut() {
+            names.push("Noto Emoji".into());
         }
         add_system_fallbacks(&mut fonts);
         ctx.set_fonts(fonts);

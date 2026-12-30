@@ -28,6 +28,9 @@ class ReleaseNoticesTests(unittest.TestCase):
             font = root / "assets/fonts/0xProto"
             font.mkdir(parents=True)
             (font / "LICENSE").write_text("fixture font license")
+            emoji = font.parent / "NotoEmoji"
+            emoji.mkdir()
+            (emoji / "OFL.txt").write_text("emoji font license")
             graph = {
                 "localpaste_gui": [("localpaste_core", None), ("test-only", "dev"), ("build-only", "build")],
                 "localpaste_core": [("library", None)],
@@ -44,7 +47,7 @@ class ReleaseNoticesTests(unittest.TestCase):
             self.assertEqual([package["name"] for package in included], ["leaf", "library"])
             notice = release_notices.build_notices(included, root / "assets", "x86_64-pc-windows-msvc")
             for text in ("library license from manifest", "library standalone notice", "leaf MIT license",
-                         "fixture font license", "Microsoft Visual C++ Runtime DLLs"):
+                         "fixture font license", "emoji font license", "Microsoft Visual C++ Runtime DLLs"):
                 self.assertIn(text, notice)
 
     def test_pinned_onnx_notices_reject_runtime_version_mismatch(self):
