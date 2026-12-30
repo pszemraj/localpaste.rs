@@ -255,6 +255,41 @@ fn clicking_away_from_the_title_still_commits_the_rename() {
 }
 
 #[test]
+fn blank_title_can_be_canceled_after_autosave_without_blocking_other_fields() {
+    for field in [TITLE_INPUT_ID, PROPERTIES_NAME_INPUT_ID] {
+        let (mut harness, _) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        app.properties_drawer_open = true;
+        let original_title = app.edit_name.clone();
+        click_field(app, &ctx, field, None);
+        run_full_update(
+            app,
+            &ctx,
+            vec![
+                command_key_event(egui::Key::A),
+                egui::Event::Text("  ".into()),
+            ],
+        );
+        assert!(app.edit_name.trim().is_empty(), "{field}");
+        app.metadata_edit_at = Instant::now().checked_sub(app.autosave_delay);
+        app.maybe_autosave_metadata(&ctx);
+        assert!(saved_names(&harness.cmd_rx).is_empty(), "{field}");
+        let _ = press_key(app, &ctx, egui::Key::Escape);
+        assert_eq!(app.edit_name, original_title, "{field}");
+
+        app.edit_name = " ".into();
+        app.edit_tags = "retained".into();
+        app.refresh_metadata_dirty();
+        app.save_metadata_now();
+        assert!(matches!(
+            recv_cmd(&harness.cmd_rx),
+            CoreCmd::UpdatePasteMeta { name: None, tags: Some(tags), .. } if tags == ["retained"]
+        ));
+    }
+}
+
+#[test]
 fn escape_in_the_title_keeps_earlier_metadata_edits_staged() {
     // A rename staged before the title gained focus, and a language edit.
     for (name_before, language) in [("Alpha draft", None), ("Alpha", Some("python"))] {

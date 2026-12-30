@@ -37,7 +37,7 @@ impl LocalPasteApp {
             CoreCmd::UpdatePasteMeta {
                 id,
                 content: body.then(|| self.draft_for_storage()),
-                name: Some(self.edit_name.clone()),
+                name: self.draft_title().map(str::to_owned),
                 language: self
                     .edit_language
                     .clone()

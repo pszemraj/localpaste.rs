@@ -114,7 +114,7 @@ impl LocalPasteApp {
             last_buffer_epoch: Some(self.active_buffer_epoch),
             last_buffer_revision: Some(self.active_revision()),
         };
-        self.select_editor_find_match(FindTarget::Index(0));
+        self.reveal_find_match(0, false);
     }
 
     /// Replaces the current-paste find query and selects the first matching range.
@@ -254,7 +254,7 @@ impl LocalPasteApp {
         self.rebuild_editor_find_matches(true);
     }
 
-    /// Rebuilds stale Find matches, selecting the first hit in a newly loaded buffer.
+    /// Rebuilds stale Find matches, revealing a hit in a newly loaded buffer.
     pub(super) fn ensure_editor_find_matches_current(&mut self) {
         if !self.editor_find.open || self.editor_find.query.is_empty() {
             return;
@@ -264,10 +264,11 @@ impl LocalPasteApp {
         {
             return;
         }
-        // A replacement buffer resets selection; select its first active hit so
-        // the displayed index and the next navigation step agree with the editor.
-        let select_match = self.editor_find.last_buffer_epoch != Some(self.active_buffer_epoch);
-        self.rebuild_editor_find_matches(select_match);
+        let reveal_match = self.editor_find.last_buffer_epoch != Some(self.active_buffer_epoch);
+        self.rebuild_editor_find_matches(false);
+        if let Some(index) = self.editor_find.active_match.filter(|_| reveal_match) {
+            self.reveal_find_match(index, false);
+        }
     }
 
     fn rebuild_editor_find_matches(&mut self, select_match: bool) {
@@ -340,6 +341,11 @@ impl LocalPasteApp {
                 }
             }
         };
+        self.reveal_find_match(index, true);
+    }
+
+    /// Places the caret at a match's end. Only an explicit Find action selects its text.
+    fn reveal_find_match(&mut self, index: usize, select: bool) {
         let Some(range) = self.editor_find.matches.get(index).cloned() else {
             return;
         };
@@ -350,8 +356,11 @@ impl LocalPasteApp {
             return;
         }
         self.editor_find.active_match = Some(index);
-        self.virtual_editor_state.set_cursor(start, len);
-        self.virtual_editor_state.move_cursor(end, len, true);
+        self.virtual_editor_state
+            .set_cursor(if select { start } else { end }, len);
+        if select {
+            self.virtual_editor_state.move_cursor(end, len, true);
+        }
         self.virtual_editor_state.clear_preferred_column();
         self.virtual_cursor_reveal = Some(CursorReveal::Center);
         self.reset_virtual_caret_blink();

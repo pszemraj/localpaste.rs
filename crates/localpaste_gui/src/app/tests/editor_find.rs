@@ -87,7 +87,7 @@ fn editor_find_rebuilds_after_buffer_revision_changes() {
 }
 
 #[test]
-fn editor_find_selects_first_match_after_switching_pastes() {
+fn editor_find_reveals_first_match_after_switching_pastes() {
     for scope in [SearchScope::All, SearchScope::Title] {
         let mut harness = make_app();
         harness.app.search_scope = scope;
@@ -100,10 +100,8 @@ fn editor_find_selects_first_match_after_switching_pastes() {
         let ctx = egui::Context::default();
         run_full_update(&mut harness.app, &ctx, vec![]);
         assert_eq!(harness.app.editor_find.active_match, Some(0));
-        assert_eq!(
-            harness.app.virtual_editor_state.selection_range(),
-            Some(4..10)
-        );
+        assert_eq!(harness.app.virtual_editor_state.selection_range(), None);
+        assert_eq!(harness.app.virtual_editor_state.cursor(), 10);
         harness.app.select_editor_find_match(FindTarget::Next);
         assert_eq!(
             harness.app.virtual_editor_state.selection_range(),
@@ -263,16 +261,12 @@ fn sidebar_full_text_query_primes_current_paste_find() {
     harness.app.search_query = "second".into();
     harness.app.prime_editor_find_from_sidebar_query();
     assert_eq!(harness.app.editor_find.query, "second");
-    assert_eq!(
-        harness.app.virtual_editor_state.selection_range(),
-        Some(11..17)
-    );
+    assert_eq!(harness.app.virtual_editor_state.selection_range(), None);
+    assert_eq!(harness.app.virtual_editor_state.cursor(), 17);
     harness.app.search_query = "target".into();
     harness.app.prime_editor_find_from_sidebar_query();
-    assert_eq!(
-        harness.app.virtual_editor_state.selection_range(),
-        Some(18..24)
-    );
+    assert_eq!(harness.app.virtual_editor_state.selection_range(), None);
+    assert_eq!(harness.app.virtual_editor_state.cursor(), 24);
 }
 
 #[test]

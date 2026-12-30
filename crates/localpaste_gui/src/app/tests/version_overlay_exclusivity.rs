@@ -96,7 +96,7 @@ fn version_overlays_block_virtual_editor_fallback_shortcuts() {
 }
 
 #[test]
-fn closing_version_overlays_reconciles_hidden_selection_back_to_visible_projection() {
+fn closing_version_overlays_keeps_the_open_paste_when_search_hides_it() {
     enum OverlayCase {
         History,
         Diff,
@@ -119,13 +119,10 @@ fn closing_version_overlays_reconciles_hidden_selection_back_to_visible_projecti
 
         assert_eq!(
             harness.app.selected_id.as_deref(),
-            Some("beta"),
-            "closing a detached version workflow should restore a visible main-view selection"
+            Some("alpha"),
+            "closing a detached version workflow keeps the current paste"
         );
-        match recv_cmd(&harness.cmd_rx) {
-            CoreCmd::GetPaste { id, .. } => assert_eq!(id, "beta"),
-            other => panic!("expected GetPaste command, got {:?}", other),
-        }
+        assert!(harness.cmd_rx.is_empty());
     }
 }
 

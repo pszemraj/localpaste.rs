@@ -172,12 +172,10 @@ impl LocalPasteApp {
             || self.keyboard_overlay_open()
     }
 
-    /// Reconciles deferred selection and visible selection after version ownership ends.
+    /// Applies an explicit deferred selection after version ownership ends.
     ///
-    /// While History/Diff owns the workflow, selection stays pinned even if
-    /// sidebar projections refresh underneath it. Once ownership is released, the
-    /// main view must first apply any deferred selection switch and then restore
-    /// its normal visible-selection invariant.
+    /// A sidebar refresh may have hidden the open draft while the user was
+    /// in History or Diff. Dismissing the overlay leaves that draft open.
     pub(super) fn on_version_overlay_closed(&mut self) {
         if self.version_overlay_open() || self.restore_transition_active() {
             return;
@@ -187,7 +185,6 @@ impl LocalPasteApp {
         if let Some(id) = self.pending_selection_id.clone() {
             self.select_paste(id);
         }
-        self.ensure_selection_after_list_update();
     }
 
     /// Closes the detached diff modal and restores main-view selection invariants.
@@ -455,7 +452,10 @@ impl LocalPasteApp {
                 content: self.draft_for_storage().to_string(),
                 language: self.edit_language.clone(),
                 language_is_manual: self.edit_language_is_manual,
-                name: self.metadata_dirty.then(|| self.edit_name.clone()),
+                name: self
+                    .draft_title()
+                    .filter(|_| self.metadata_dirty)
+                    .map(str::to_owned),
                 tags: self.edited_tags(),
             });
         if !self.dispatch_backend_cmd(CoreCmd::RestoreVersion {

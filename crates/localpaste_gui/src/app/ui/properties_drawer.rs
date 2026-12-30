@@ -361,10 +361,18 @@ struct FieldDraft {
 }
 
 impl LocalPasteApp {
+    /// A title field may be temporarily blank as the user types a replacement.
+    ///
+    /// # Returns
+    /// The title to include in a write, or `None` to preserve the stored title.
+    pub(in crate::app) fn draft_title(&self) -> Option<&str> {
+        (!self.edit_name.trim().is_empty()).then_some(self.edit_name.as_str())
+    }
+
     /// Recomputes `metadata_dirty` from whether the metadata draft differs from the loaded paste.
     pub(in crate::app) fn refresh_metadata_dirty(&mut self) {
         if let Some(paste) = self.selected_paste.as_ref() {
-            self.metadata_dirty = self.edit_name != paste.name
+            self.metadata_dirty = self.draft_title().is_some_and(|name| name != paste.name)
                 || self.edit_language != paste.language
                 || self.edit_language_is_manual != paste.language_is_manual
                 || self.edited_tags().is_some();
@@ -386,6 +394,22 @@ impl LocalPasteApp {
             MetadataTextField::Name => paste.name.clone(),
             MetadataTextField::Tags => format_tags_csv(&paste.tags),
         })
+    }
+
+    /// The field value from the latest accepted Save, including a queued write.
+    fn metadata_text_save_baseline(&self, field: MetadataTextField) -> Option<String> {
+        self.queued_save
+            .as_ref()
+            .and_then(|write| write.metadata.as_ref())
+            .into_iter()
+            .chain(self.metadata_save_request.as_ref())
+            .find_map(|sent| match field {
+                MetadataTextField::Name => {
+                    (!sent.name.trim().is_empty()).then(|| sent.name.clone())
+                }
+                MetadataTextField::Tags => Some(sent.tags_csv.clone()),
+            })
+            .or_else(|| self.saved_metadata_text(field))
     }
 
     /// Renders a single-line text field bound to a metadata draft string.
@@ -424,17 +448,7 @@ impl LocalPasteApp {
                         && draft.save_generation == self.metadata_save_generation
                 })
                 .map(|draft| draft.value)
-                .or_else(|| {
-                    self.queued_save
-                        .as_ref()
-                        .and_then(|write| write.metadata.as_ref())
-                        .or(self.metadata_save_request.as_ref())
-                        .map(|sent| match field {
-                            MetadataTextField::Name => sent.name.clone(),
-                            MetadataTextField::Tags => sent.tags_csv.clone(),
-                        })
-                })
-                .or_else(|| self.saved_metadata_text(field));
+                .or_else(|| self.metadata_text_save_baseline(field));
             if let Some(value) = restored {
                 *self.metadata_text_mut(field) = value;
                 self.refresh_metadata_dirty();
@@ -475,9 +489,17 @@ impl LocalPasteApp {
             };
             ui.data_mut(|data| data.insert_temp(draft_id, draft));
         }
-        if response.changed() {
-            self.metadata_edit_at = Some(Instant::now());
-            self.metadata_dirty = true;
+        let restore_blank_title = matches!(field, MetadataTextField::Name)
+            && response.lost_focus()
+            && self.draft_title().is_none();
+        if restore_blank_title {
+            if let Some(title) = self.metadata_text_save_baseline(field) {
+                self.edit_name = title;
+            }
+        }
+        if response.changed() || restore_blank_title {
+            self.refresh_metadata_dirty();
+            self.metadata_edit_at = self.metadata_dirty.then(Instant::now);
         }
         (response, cancelled)
     }
