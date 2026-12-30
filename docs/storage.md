@@ -50,9 +50,11 @@ History and delete undo depend on separate stored rows.
 
 History belongs to one paste in the same database. For example, create a paste containing `alpha`, replace it with `beta` and save. The current paste contains `beta` and the newest snapshot contains `alpha`. Each snapshot keeps the body, language and whether it was pinned. The title, tags and folder belong to the current paste. To recover from loss of the whole store, keep a separate [database backup](deployment.md#backups).
 
-A normal edit archives the outgoing body in the same transaction when the text changes. It skips empty bodies and text identical to the latest snapshot. Clearing the editor and saving can therefore archive the text you cleared. Replacing the empty body later adds no empty snapshot.
+A normal edit can archive the outgoing body in the same transaction as the change. It skips empty bodies and text identical to the latest snapshot. Clearing the editor and saving can therefore archive the text you cleared. Replacing the empty body later adds no empty snapshot.
 
-Set a positive `LOCALPASTE_VERSION_INTERVAL_SECS` to limit how often regular edits create snapshots. The interval runs from the latest nonempty snapshot. An empty recovery snapshot leaves that interval unchanged. If the clock moves back, the next edit can archive immediately.
+By default, small edits share a five-minute snapshot interval. After excluding a shared prefix and suffix, the changed span must be at most 64 UTF-8 bytes on each side and shorter than the unchanged text. Replacing multiple whitespace-separated words, making larger edits or clearing the paste can archive immediately. Every save still updates the current paste. Intermediate edits within the interval may have no separate history entry.
+
+Set `LOCALPASTE_VERSION_INTERVAL_SECS=0` to archive every distinct nonempty outgoing body. An explicit positive interval limits all regular edits, including replacements and clears. The interval runs from the latest nonempty snapshot. An empty recovery snapshot leaves that interval unchanged. If the clock moves back, the next edit can archive immediately.
 
 More snapshots use more disk space. Retention keeps up to 1,000 snapshots by default and removes the oldest snapshots first. After you explicitly lower `LOCALPASTE_VERSION_RETENTION_LIMIT`, the next update to each paste prunes its history even if only its metadata changes. Bulk reassignment during folder deletion skips this step. See the [defaults and valid ranges](config_reference.env).
 

@@ -218,11 +218,14 @@ fn example_loads_and_reference_preserves_defaults() {
     );
     // The core loader doesn't consume all GUI and feature-specific switches.
     let mut active = assignments(REFERENCE, false);
+    assert!(
+        !active.contains_key("LOCALPASTE_VERSION_INTERVAL_SECS"),
+        "an explicit zero disables grouping of small edits"
+    );
     for key in [
         "PORT",
         "MAX_PASTE_SIZE",
         "AUTO_SAVE_INTERVAL",
-        "LOCALPASTE_VERSION_INTERVAL_SECS",
         "LOCALPASTE_VERSION_RETENTION_LIMIT",
     ] {
         active.remove(key).expect("missing numeric default");

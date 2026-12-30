@@ -3,7 +3,7 @@
 use anyhow::Context;
 use localpaste_core::{
     constants::MAX_PASTE_VERSION_RETENTION_LIMIT, DEFAULT_MAX_PASTE_SIZE,
-    DEFAULT_PASTE_VERSION_INTERVAL_SECS, DEFAULT_PASTE_VERSION_RETENTION_LIMIT, DEFAULT_PORT,
+    DEFAULT_PASTE_VERSION_RETENTION_LIMIT, DEFAULT_PORT,
 };
 use localpaste_server::{config::Config, serve_router, AppState};
 use std::env::VarError;
@@ -148,7 +148,8 @@ Environment variables:
 
 Version history:
   LOCALPASTE_VERSION_INTERVAL_SECS
-                   Minimum seconds between ordinary snapshots (default: {DEFAULT_PASTE_VERSION_INTERVAL_SECS}).
+                   Minimum seconds between ordinary snapshots. Unset groups small
+                   edits for five minutes and archives larger replacements immediately.
                    Zero archives each distinct nonempty outgoing body.
   LOCALPASTE_PASTE_VERSION_INTERVAL_SECS
                    Legacy fallback when LOCALPASTE_VERSION_INTERVAL_SECS is unset

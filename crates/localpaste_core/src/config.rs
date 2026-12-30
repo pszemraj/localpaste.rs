@@ -278,11 +278,6 @@ fn parse_retention_limit_strict(name: &str, default: usize) -> Result<usize, Str
     parse_env_number_checked(name, default, |value| validate_retention_limit(name, value))
 }
 
-enum IntervalParseMode {
-    Permissive,
-    Strict,
-}
-
 fn selected_paste_version_interval_env_key() -> Option<&'static str> {
     const PRIMARY_KEY: &str = "LOCALPASTE_VERSION_INTERVAL_SECS";
     const LEGACY_KEY: &str = "LOCALPASTE_PASTE_VERSION_INTERVAL_SECS";
@@ -295,18 +290,16 @@ fn selected_paste_version_interval_env_key() -> Option<&'static str> {
     }
 }
 
-fn resolve_paste_version_interval_secs(mode: IntervalParseMode) -> Result<u64, String> {
-    let Some(key) = selected_paste_version_interval_env_key() else {
-        return Ok(DEFAULT_PASTE_VERSION_INTERVAL_SECS);
-    };
-    match mode {
-        IntervalParseMode::Permissive => Ok(parse_env_number_permissive(
-            key,
-            DEFAULT_PASTE_VERSION_INTERVAL_SECS,
-            |_| Ok(()),
-        )),
-        IntervalParseMode::Strict => {
-            parse_env_number_checked(key, DEFAULT_PASTE_VERSION_INTERVAL_SECS, |_| Ok(()))
+/// # Returns
+/// The explicit history policy, including zero. Only the unset policy
+/// groups incremental edits while preserving rapid replacements.
+pub(crate) fn paste_version_interval_override() -> Option<u64> {
+    let key = selected_paste_version_interval_env_key()?;
+    match parse_env_number_checked(key, DEFAULT_PASTE_VERSION_INTERVAL_SECS, |_| Ok(())) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            warn!("{error}. Using the default version history policy");
+            None
         }
     }
 }
@@ -315,7 +308,7 @@ fn resolve_paste_version_interval_secs(mode: IntervalParseMode) -> Result<u64, S
 /// permissive env/default semantics.
 ///
 /// # Returns
-/// Interval in seconds, with `0` to preserve every distinct outgoing body, sourced from
+/// Minimum interval in seconds. An explicit zero also disables grouping of small edits. Sourced from
 /// `LOCALPASTE_VERSION_INTERVAL_SECS` when set, with
 /// `LOCALPASTE_PASTE_VERSION_INTERVAL_SECS` as a legacy fallback.
 ///
@@ -323,23 +316,23 @@ fn resolve_paste_version_interval_secs(mode: IntervalParseMode) -> Result<u64, S
 /// interval instead of failing startup. Strict entrypoints should validate the
 /// same keys via [`paste_version_interval_secs_from_env`].
 pub fn paste_version_interval_secs_from_env_or_default() -> u64 {
-    match resolve_paste_version_interval_secs(IntervalParseMode::Permissive) {
-        Ok(value) => value,
-        Err(_) => DEFAULT_PASTE_VERSION_INTERVAL_SECS,
-    }
+    paste_version_interval_override().unwrap_or(DEFAULT_PASTE_VERSION_INTERVAL_SECS)
 }
 
 /// Resolve the minimum interval between persisted paste-version snapshots.
 ///
 /// # Returns
-/// Interval in seconds, with `0` to preserve every distinct outgoing body, sourced from
+/// Minimum interval in seconds. An explicit zero also disables grouping of small edits. Sourced from
 /// `LOCALPASTE_VERSION_INTERVAL_SECS` when set, with
 /// `LOCALPASTE_PASTE_VERSION_INTERVAL_SECS` as a legacy fallback.
 ///
 /// # Errors
 /// Returns an error when an explicitly provided interval is malformed.
 pub fn paste_version_interval_secs_from_env() -> Result<u64, String> {
-    resolve_paste_version_interval_secs(IntervalParseMode::Strict)
+    let Some(key) = selected_paste_version_interval_env_key() else {
+        return Ok(DEFAULT_PASTE_VERSION_INTERVAL_SECS);
+    };
+    parse_env_number_checked(key, DEFAULT_PASTE_VERSION_INTERVAL_SECS, |_| Ok(()))
 }
 
 /// Resolve the maximum number of persisted snapshots retained per paste.

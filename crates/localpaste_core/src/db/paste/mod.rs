@@ -6,9 +6,7 @@ mod search;
 mod version_reset;
 
 use crate::{
-    config::{
-        paste_version_interval_secs_from_env_or_default, paste_version_retention_limit_from_env,
-    },
+    config::{paste_version_interval_override, paste_version_retention_limit_from_env},
     db::{
         folder::read_assignable_folder,
         tables::*,
@@ -27,12 +25,12 @@ use std::sync::Arc;
 use self::helpers::{apply_update_request, deserialize_meta, PasteVersionHistory};
 
 pub(crate) use self::helpers::{deserialize_paste, reverse_timestamp_key, write_paste_rows};
-#[derive(Clone)]
 
 /// Accessor for paste-related redb tables.
+#[derive(Clone)]
 pub struct PasteDb {
     db: Arc<Connection>,
-    version_interval_secs: u64,
+    version_interval_secs: Option<u64>,
     version_retention_limit: usize,
 }
 
@@ -55,9 +53,8 @@ impl PasteDb {
     /// # Errors
     /// Returns an error when redb transaction/table initialization fails.
     pub fn new(db: Arc<Connection>) -> Result<Self, AppError> {
-        // A malformed interval falls back to keeping every revision. Retention
-        // must be valid because an incorrect limit could permanently prune data.
-        let version_interval_secs = paste_version_interval_secs_from_env_or_default();
+        // Retention must be valid because an incorrect limit could permanently prune data.
+        let version_interval_secs = paste_version_interval_override();
         let version_retention_limit =
             paste_version_retention_limit_from_env().map_err(AppError::StorageMessage)?;
         let write_txn = db.begin_write()?;
@@ -91,12 +88,14 @@ impl PasteDb {
         })
     }
 
-    /// Effective minimum interval between recorded version snapshots.
+    /// Minimum interval for a regular save. Explicit intervals cover every
+    /// edit. By default only short, localized edits share a checkpoint.
     ///
     /// # Returns
     /// Minimum elapsed seconds required between persisted snapshots.
     pub(crate) fn version_interval_secs(&self) -> u64 {
         self.version_interval_secs
+            .unwrap_or(crate::constants::DEFAULT_PASTE_VERSION_INTERVAL_SECS)
     }
 
     /// Effective maximum number of historical snapshots retained per paste.
@@ -329,12 +328,19 @@ impl PasteDb {
         let mut history = PasteVersionHistory::open(txn, id)?;
         let mut dirty = false;
         if let Some((content, language, manual)) = apply_update_request(paste, update) {
+            let interval = if self.version_interval_secs.is_none()
+                && super::versioning::is_incremental_edit(&content, &paste.content)
+            {
+                5 * 60
+            } else {
+                self.version_interval_secs()
+            };
             dirty = history.archive(
                 &content,
                 language.as_deref(),
                 manual,
                 paste.updated_at,
-                Some(self.version_interval_secs()),
+                Some(interval),
             )?;
         }
         if dirty || history.versions.len() > self.version_retention_limit() {

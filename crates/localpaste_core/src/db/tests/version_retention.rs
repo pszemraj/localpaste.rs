@@ -44,6 +44,63 @@ fn default_history_keeps_rapidly_replaced_bodies_across_reopen() {
 }
 
 #[test]
+fn incremental_edits_keep_older_snapshots_and_archive_the_final_overwrite() {
+    let _env = env_lock().lock().unwrap();
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "20");
+    let _interval = EnvGuard::remove("LOCALPASTE_VERSION_INTERVAL_SECS");
+    let _legacy = EnvGuard::remove("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS");
+    let original = Paste::new("old 0".into(), "article".into());
+    let id = &original.id;
+    let edit = |db: &Database, body: &str| {
+        update_existing_paste(db, id, update_request(Some(body), None, None, None), "edit");
+    };
+    let db = with_db_init_test_lock(|| {
+        let _every = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "0");
+        Database::new(path).unwrap()
+    });
+    db.pastes.create(&original).unwrap();
+    for i in 1..=15 {
+        edit(&db, &format!("old {i}"));
+    }
+    let old = db.pastes.list_versions(id, None).unwrap().unwrap();
+    assert_eq!(old.len(), 15);
+    drop(db);
+
+    let db = with_db_init_test_lock(|| Database::new(path).unwrap());
+    let mut body = "café\n".repeat(2048);
+    edit(&db, &body);
+    for _ in 0..25 {
+        body.insert(6, '🙂');
+        edit(&db, &body);
+    }
+    let command = format!("cargo run --example demo\n{body}");
+    edit(&db, &command);
+    let final_body = format!("python train.py\n{body}");
+    edit(&db, &final_body);
+    edit(&db, "oops");
+    drop(db);
+    let db = with_db_init_test_lock(|| Database::new(path).unwrap());
+    let versions = db.pastes.list_versions(id, None).unwrap().unwrap();
+    assert_eq!(versions.len(), 18);
+    assert_eq!(
+        versions.last().unwrap().version_id_ms,
+        old.last().unwrap().version_id_ms
+    );
+    for (version, expected) in versions.iter().zip([final_body, command]) {
+        assert_eq!(
+            db.pastes
+                .get_version(id, version.version_id_ms)
+                .unwrap()
+                .unwrap()
+                .content,
+            expected
+        );
+    }
+}
+
+#[test]
 fn restoring_a_cleared_paste_keeps_the_latest_nonempty_edits() {
     let _env = env_lock().lock().unwrap();
     let (_dir, path) = crate::test_support::setup_temp_db_path("restore");
