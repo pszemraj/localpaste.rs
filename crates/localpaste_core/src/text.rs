@@ -1,6 +1,7 @@
 //! Shared text and host normalization helpers.
 
-use std::{net::IpAddr, ops::Range};
+use std::{borrow::Cow, net::IpAddr, ops::Range};
+use unicode_normalization::char::{decompose_canonical, is_combining_mark};
 
 /// Maximum byte sample used by local text classification/detection paths.
 pub(crate) const TEXT_SAMPLE_MAX_BYTES: usize = 64 * 1024;
@@ -69,7 +70,7 @@ pub fn find_ascii_case_insensitive_range(content: &str, query_lower: &str) -> Op
 /// The fallback applies only to multiword queries after literal matching.
 /// Insensitive callers supply a lowercased query. As with literal matching,
 /// ASCII queries fold ASCII case only. Returns an original-text byte range.
-pub fn find_whitespace_folded_range(
+fn find_whitespace_folded_range(
     content: &str,
     query: &str,
     case_sensitive: bool,
@@ -104,6 +105,87 @@ pub fn find_whitespace_folded_range(
         }
     }
     None
+}
+
+/// Find a body phrase after allowing whitespace and Latin accent variants.
+///
+/// Call after literal matching and pass an already lowercased insensitive
+/// query. Accent matching is limited to canonically accented ASCII letters.
+/// Other scripts and compatibility characters retain their original meaning.
+pub fn find_body_variant_range(
+    content: &str,
+    query: &str,
+    case_sensitive: bool,
+) -> Option<Range<usize>> {
+    if let Some(range) = find_whitespace_folded_range(content, query, case_sensitive) {
+        return Some(range);
+    }
+    let ascii_content = content.is_ascii();
+    if case_sensitive || (query.is_ascii() && ascii_content) {
+        return None;
+    }
+    let folded_query: String = latin_accent_fold(query).map(|(_, ch)| ch).collect();
+    if folded_query.is_empty() || !folded_query.is_ascii() {
+        return None;
+    }
+    let folded_content = if ascii_content {
+        Cow::Borrowed(content)
+    } else {
+        Cow::Owned(latin_accent_fold(content).map(|(_, ch)| ch).collect())
+    };
+    let matched = find_ascii_case_insensitive_range(&folded_content, &folded_query)
+        .or_else(|| find_whitespace_folded_range(&folded_content, &folded_query, false))?;
+    if ascii_content {
+        return Some(matched);
+    }
+    let mut folded_offset = 0;
+    let mut start = None;
+    for (source, ch) in latin_accent_fold(content) {
+        let end = folded_offset + ch.len_utf8();
+        if start.is_none() && matched.start < end {
+            start = Some(source.start);
+        }
+        if matched.end <= end {
+            return Some(start.unwrap_or(source.start)..source.end);
+        }
+        folded_offset = end;
+    }
+    None
+}
+
+/// Iterate scalars while collapsing an ASCII base and its combining accents
+/// into one source range. Unrelated Unicode characters stay byte-for-byte.
+fn latin_accent_fold(content: &str) -> impl Iterator<Item = (Range<usize>, char)> + '_ {
+    let mut chars = content.char_indices().peekable();
+    std::iter::from_fn(move || {
+        let (start, ch) = chars.next()?;
+        let mut end = start + ch.len_utf8();
+        let folded = latin_base_letter(ch);
+        if folded.is_some() {
+            while let Some((index, mark)) = chars.next_if(|(_, mark)| is_combining_mark(*mark)) {
+                end = index + mark.len_utf8();
+            }
+        }
+        Some((start..end, folded.unwrap_or(ch)))
+    })
+}
+
+/// Return a Latin base when the remaining canonical decomposition is accents.
+fn latin_base_letter(ch: char) -> Option<char> {
+    if ch.is_ascii() {
+        return ch.is_ascii_alphabetic().then_some(ch);
+    }
+    let mut parts = 0;
+    let mut base = None;
+    decompose_canonical(ch, |part| {
+        if parts == 0 && part.is_ascii_alphabetic() {
+            base = Some(part);
+        } else if !is_combining_mark(part) {
+            base = None;
+        }
+        parts += 1;
+    });
+    (parts >= 2).then_some(base).flatten()
 }
 
 /// Return a byte-limited prefix without splitting a UTF-8 codepoint.

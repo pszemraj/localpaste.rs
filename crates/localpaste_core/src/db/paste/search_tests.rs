@@ -42,6 +42,17 @@ fn scopes_match_only_their_fields_and_preserve_case_policy() {
     assert_eq!(search("TitleNeedle", SearchScope::Title, true).len(), 1);
     // Metadata deliberately includes the existing body-derived projection.
     assert_eq!(search("bodyneedle", SearchScope::Metadata, false).len(), 1);
+
+    let accent = Paste::new(
+        "Validation results at the Café\n du Port".into(),
+        "results".into(),
+    );
+    db.pastes.create(&accent).unwrap();
+    for scope in [SearchScope::All, SearchScope::Body] {
+        let hits = search("cafe du port", scope, false);
+        assert_eq!(hits[0].id, accent.id);
+        assert!(search("cafe du port", scope, true).is_empty());
+    }
 }
 
 #[test]

@@ -24,6 +24,7 @@ fs2 = "0.4"
 same-file = "1"
 blake3 = "1.5"
 memchr = "2"
+unicode-normalization = "0.1"
 similar = "2.6"
 tempfile.workspace = true
 magika = { workspace = true, optional = true }

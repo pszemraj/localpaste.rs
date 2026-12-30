@@ -162,8 +162,7 @@ fn picker_metadata_scopes_do_not_deserialize_canonical_bodies() {
             other => panic!("unexpected {other:?}"),
         }
     }
-    // Body searches encounter the corrupt canonical row and must echo the
-    // request context so each UI surface can reject stale failures and retry.
+    // Body searches skip the unreadable row and still return a valid response.
     for picker in [false, true] {
         let command = if picker {
             CoreCmd::SearchPalette {
@@ -183,22 +182,30 @@ fn picker_metadata_scopes_do_not_deserialize_canonical_bodies() {
         };
         backend.cmd_tx.send(command).unwrap();
         match recv_event(&backend.evt_rx) {
-            CoreEvent::SearchFailed {
+            CoreEvent::SearchResults {
                 collection,
                 scope,
                 query,
                 folder_id,
                 language,
+                items,
                 ..
             } if !picker => {
                 assert_eq!(collection, SidebarCollection::All);
                 assert_eq!(scope, SearchScope::Body);
                 assert_eq!(query, "needle");
                 assert!(folder_id.is_none() && language.is_none());
+                assert!(items.is_empty());
             }
-            CoreEvent::PaletteSearchFailed { scope, query, .. } if picker => {
+            CoreEvent::PaletteSearchResults {
+                scope,
+                query,
+                items,
+                ..
+            } if picker => {
                 assert_eq!(scope, SearchScope::Body);
                 assert_eq!(query, "needle");
+                assert!(items.is_empty());
             }
             other => panic!("unexpected {other:?}"),
         }

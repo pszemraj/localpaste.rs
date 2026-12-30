@@ -489,7 +489,7 @@ fn body_match_excerpt(content: &str, query: &str, case_sensitive: bool) -> Optio
             } else {
                 std::borrow::Cow::Owned(query.to_lowercase())
             };
-            localpaste_core::text::find_whitespace_folded_range(content, &query, case_sensitive)
+            localpaste_core::text::find_body_variant_range(content, &query, case_sensitive)
         })?;
     let before = &content[..range.start];
     let matched = &content[range.clone()];
@@ -577,7 +577,11 @@ mod excerpt_tests {
 
     #[test]
     fn body_excerpt_keeps_ascii_matching_compatible_with_canonical_search() {
-        assert!(body_match_excerpt("İstanbul", "i", false).is_none());
+        assert!(body_match_excerpt("Kelvin", "kelvin", false).is_none());
+        assert_eq!(
+            body_match_excerpt("Cafe\u{301} sul", "café", false).as_deref(),
+            Some("Cafe\u{301} sul")
+        );
         assert!(body_match_excerpt("Needle", " ", false).is_none());
         assert_eq!(
             search_match_ranges("é NeEdLe needle", "needle", false).next(),

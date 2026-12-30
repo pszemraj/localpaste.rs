@@ -95,12 +95,8 @@ impl PasteDb {
                 if literal_matches(body) {
                     Some(MatchQuality::BodyLiteral)
                 } else {
-                    crate::text::find_whitespace_folded_range(
-                        body,
-                        &query.literal,
-                        query.case_sensitive,
-                    )
-                    .map(|_| MatchQuality::BodyPhrase)
+                    crate::text::find_body_variant_range(body, &query.literal, query.case_sensitive)
+                        .map(|_| MatchQuality::BodyPhrase)
                 }
             };
             let (quality, score) = match scope {
