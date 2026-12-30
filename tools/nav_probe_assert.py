@@ -585,16 +585,23 @@ def self_test_manifest_selection(spec: dict[str, Any]) -> list[str]:
     return failures
 
 
-def self_test_macos_paste_selection(spec_path: Path) -> list[str]:
-    """Verify that using the system clipboard requires explicit selection on macOS."""
-    navigation = list(select_scenarios(spec_path, "macos", False, False, set()))
-    paste = list(select_scenarios(spec_path, "macos", False, True, set()))
+def self_test_unix_selection(spec_path: Path, platform_name: str) -> list[str]:
+    """Check clipboard opt-in and reject incomplete --only selections before launch."""
+    navigation = list(select_scenarios(spec_path, platform_name, False, False, set()))
+    paste = list(select_scenarios(spec_path, platform_name, False, True, set()))
     if not navigation or any(scenario["paste"] for scenario in navigation):
-        return ["default macOS selection must contain only navigation cases"]
+        return [f"default {platform_name} selection must contain only navigation cases"]
     if not paste or any(not scenario["paste"] for scenario in paste):
-        return ["--paste-only must contain only clipboard cases"]
-    selected = list(select_scenarios(spec_path, "macos", False, False, {paste[0]["id"]}))
-    return [] if selected == paste[:1] else ["--only must be able to select one clipboard case"]
+        return [f"{platform_name} --paste-only must contain only clipboard cases"]
+    only = {paste[0]["id"]}
+    if list(select_scenarios(spec_path, platform_name, False, False, only)) != paste[:1]:
+        return [f"{platform_name} --only must be able to select one clipboard case"]
+    try:
+        next(select_scenarios(spec_path, platform_name, False, False, only | {"__missing__"}), None)
+    except ValueError as error:
+        if "__missing__" in str(error):
+            return []
+    return [f"{platform_name} --only must report unknown scenarios before yielding any cases"]
 
 
 def resolve_manifest_path(
@@ -821,7 +828,8 @@ def main() -> int:
         if args.self_test:
             failures.extend(self_test_manifest_selection(spec))
             failures.extend(self_test_paste_results())
-            failures.extend(self_test_macos_paste_selection(spec_path))
+            for platform_name in ("linux", "macos"):
+                failures.extend(self_test_unix_selection(spec_path, platform_name))
         if failures:
             print("navigation probe validation failed:", file=sys.stderr)
             for failure in failures:

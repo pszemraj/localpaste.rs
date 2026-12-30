@@ -105,10 +105,10 @@ def select_scenarios(
         if platform in scenario.get("platforms", [])
         and (driver := scenario.get("driver", {}).get(driver_key))
     ]
-    if platform == "macos":
-        missing = sorted(only - {scenario["id"] for scenario, _ in supported})
-        if missing:
-            raise ValueError(f"unknown macOS scenario(s): {', '.join(missing)}")
+    missing = sorted(only - {scenario["id"] for scenario, _ in supported})
+    if missing:
+        label = "macOS" if platform == "macos" else platform.capitalize()
+        raise ValueError(f"unknown {label} scenario(s): {', '.join(missing)}")
     for scenario, driver in supported:
         scenario_id = scenario["id"]
         paste = driver.get("paste")
