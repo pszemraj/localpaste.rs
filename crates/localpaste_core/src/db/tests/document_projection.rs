@@ -69,7 +69,7 @@ fn documents_rebuild_from_version_two_without_changing_canonical_content() {
 
 #[test]
 fn semantic_kinds_rebuild_from_prior_versions_and_survive_restart() {
-    for schema_version in [14, 15, 16, 17, 18, 19, 29, 30, 33] {
+    for schema_version in [14, 15, 16, 17, 18, 19, 29, 30, 33, 34] {
         assert_semantic_kinds_rebuild_and_survive_restart(schema_version);
     }
 }
@@ -565,7 +565,7 @@ fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
             "These release notes need a careful review before we share them with the team tomorrow.",
             "",
             PasteKind::Document,
-            PasteKind::Short,
+            PasteKind::Document,
         ),
         (
             "fn main() {\n    println!(\"hi\");\n}",
@@ -586,6 +586,12 @@ fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
             "",
             PasteKind::Link,
             PasteKind::Link,
+        ),
+        (
+            "OPENAI_API_KEY=fake-test-secret\nLOCAL_MODE=offline",
+            "",
+            PasteKind::Other,
+            PasteKind::Config,
         ),
     ];
     let pastes: Vec<_> = cases
@@ -610,7 +616,14 @@ fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
             .map(|(paste, (_, _, stale_kind, _))| {
                 let mut stale = PasteMeta::from(paste);
                 stale.derived.kind = *stale_kind;
-                stale.derived.handle = Some("old projection handle".into());
+                stale.derived.handle = Some(
+                    if paste.content.starts_with("OPENAI_API_KEY=") {
+                        "fake-test-secret"
+                    } else {
+                        "old projection handle"
+                    }
+                    .into(),
+                );
                 stale
             }),
         schema_version,
@@ -628,6 +641,13 @@ fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
                 paste.content
             );
             assert_eq!(rebuilt.derived, PasteMeta::from(paste).derived);
+            if paste.content.starts_with("OPENAI_API_KEY=") {
+                assert!(rebuilt
+                    .derived
+                    .handle
+                    .as_deref()
+                    .is_some_and(|handle| !handle.contains("fake-test-secret")));
+            }
             let stored = reopened.pastes.get(&paste.id).unwrap().unwrap();
             assert_eq!(stored.content, paste.content);
             assert_eq!(stored.language, paste.language);
@@ -662,7 +682,7 @@ fn auto_detected_shell_sequence_persists_as_code_projection() {
         "setup".into(),
     );
     assert_eq!(paste.language.as_deref(), Some("shell"));
-    assert!(paste.language_is_manual);
+    assert!(!paste.language_is_manual);
     db.pastes.create(&paste).unwrap();
     assert_eq!(
         db.pastes.list_meta(10, None).unwrap()[0].derived.kind,
@@ -673,7 +693,7 @@ fn auto_detected_shell_sequence_persists_as_code_projection() {
     let reopened = open_test_database(path.to_str().unwrap());
     let stored = reopened.pastes.get(&paste.id).unwrap().unwrap();
     assert_eq!(stored.language.as_deref(), Some("shell"));
-    assert!(stored.language_is_manual);
+    assert!(!stored.language_is_manual);
     assert_eq!(
         reopened.pastes.list_meta(10, None).unwrap()[0].derived.kind,
         PasteKind::Code

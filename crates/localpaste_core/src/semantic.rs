@@ -10,6 +10,9 @@ pub(crate) mod commands;
 /// Definition handles for source in recognized languages.
 mod definitions;
 use definitions::{extract_definition_handle, extract_definition_handle_from_line};
+mod formats;
+pub(crate) use formats::{contains_chat_template_delimiter, has_prose_body, structured_format};
+use formats::{looks_like_delimited_records, looks_like_prose};
 /// Runtime-output recognition shared by detection and semantic kinds.
 pub(crate) mod logs;
 mod makefile;
@@ -76,10 +79,10 @@ pub struct DerivedMeta {
 ///
 /// Content without a language that is too short to classify (see
 /// `detection::too_short_to_classify`) gets the [`PasteKind::Short`] kind
-/// rather than a guess from a few words, except for two shapes that are certain
-/// at any length: a single URL stays a Link, and output that
-/// `logs::looks_like_runtime_log` accepts stays a Log. A short paste with a
-/// language keeps the kind that language gives.
+/// rather than a guess from a few words. A single URL stays a Link,
+/// structured runtime output stays a Log, and dotenv assignments stay
+/// Config even when short. A short paste with a language keeps the kind
+/// that language gives.
 ///
 /// # Arguments
 /// - `content`: Paste body sampled for structural signals and technical terms.
@@ -89,6 +92,17 @@ pub struct DerivedMeta {
 /// Persistable semantic retrieval metadata for metadata-only search and UI.
 pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
     let sample = sample_prefix(content);
+    // Environment assignments frequently hold credentials. Keep names
+    // discoverable without copying their values into tooltips or metadata.
+    if let Some(keys) = formats::dotenv_keys(sample) {
+        let key_text = keys.join(" ");
+        let terms = extract_terms(&key_text, None);
+        return DerivedMeta {
+            kind: PasteKind::Config,
+            handle: synthesize_handle_from_terms(&terms),
+            terms,
+        };
+    }
     let kind = if language.is_none_or(|label| label.trim().is_empty())
         && crate::detection::too_short_to_classify(content)
     {
@@ -169,7 +183,7 @@ pub(crate) fn sample_prefix(content: &str) -> &str {
 pub fn is_document_language(language: Option<&str>) -> bool {
     matches!(
         canonicalize(language.unwrap_or_default()).as_str(),
-        "markdown" | "rst" | "latex"
+        "markdown" | "rst" | "latex" | "bibtex" | "diff"
     )
 }
 
@@ -272,6 +286,9 @@ fn classify_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKi
     if log_header.is_some_and(|header| header.strong_single_line) {
         return PasteKind::Log;
     }
+    if contains_chat_template_delimiter(sample) || has_prose_body(sample) {
+        return PasteKind::Document;
+    }
 
     if matches!(
         lang.as_str(),
@@ -299,13 +316,15 @@ fn classify_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKi
             | "lua"
             | "perl"
             | "elixir"
+            | "r"
+            | "ipynb"
     ) {
         return PasteKind::Code;
     }
 
     if matches!(
         lang.as_str(),
-        "json" | "jsonl" | "yaml" | "toml" | "xml" | "dockerfile" | "makefile"
+        "json" | "jsonl" | "yaml" | "toml" | "xml" | "dockerfile" | "makefile" | "dotenv"
     ) {
         return PasteKind::Config;
     }
@@ -321,7 +340,7 @@ fn classify_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKi
         return PasteKind::Code;
     }
 
-    if extract_config_handle(sample).is_some() {
+    if crate::detection::looks_like_flat_config_yaml(sample) {
         return PasteKind::Config;
     }
 
@@ -500,87 +519,6 @@ pub(crate) fn looks_like_batch_prose(content: &str) -> bool {
     prose_arguments
         && commands::extract_command_handle(sample).is_none()
         && looks_like_prose(sample)
-}
-
-/// Returns whether untyped text resembles prose rather than a compact data blob.
-///
-/// Require several words and mostly letters; compact tokens and symbol-heavy
-/// snippets have too little evidence to become documents without a language hint.
-fn looks_like_prose(sample: &str) -> bool {
-    if looks_like_delimited_records(sample) || looks_like_hex_blob(sample) {
-        return false;
-    }
-    let first_line = sample
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('#'))
-        .unwrap_or_default();
-    if commands::has_unlisted_command_syntax(first_line) {
-        return false;
-    }
-    let words = sample
-        .split_whitespace()
-        .filter(|token| {
-            let word = token.trim_matches(|ch: char| !ch.is_alphabetic());
-            !word.is_empty()
-                && word
-                    .chars()
-                    .all(|ch| ch.is_alphabetic() || matches!(ch, '\'' | '’' | '-'))
-        })
-        .count();
-    let mut letters = 0usize;
-    let mut symbols = 0usize;
-    let mut total = 0usize;
-    for ch in sample.chars().filter(|ch| !ch.is_whitespace()) {
-        total += 1;
-        letters += usize::from(ch.is_alphabetic());
-        symbols += usize::from(!ch.is_alphanumeric());
-    }
-    words >= 3 && letters * 100 >= total * 70 && symbols * 100 <= total * 20
-}
-
-/// Returns whether multiple non-empty rows share a common delimited-record shape.
-fn looks_like_delimited_records(sample: &str) -> bool {
-    let rows: Vec<&str> = sample
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    rows.len() >= 2
-        && [',', '\t', ';'].iter().any(|delimiter| {
-            let count = rows[0].matches(*delimiter).count();
-            if count == 0
-                || rows
-                    .iter()
-                    .any(|row| row.matches(*delimiter).count() != count)
-            {
-                return false;
-            }
-            // Commas and semicolons are common in prose. Compact/quoted fields or
-            // numeric data distinguish record rows from punctuated sentences.
-            *delimiter == '\t'
-                || rows.iter().all(|row| {
-                    row.split(*delimiter).all(|field| {
-                        let field = field.trim();
-                        !field.contains(char::is_whitespace)
-                            || (field.starts_with('"') && field.ends_with('"'))
-                    })
-                })
-                || rows.iter().any(|row| {
-                    row.split(*delimiter)
-                        .any(|field| field.trim().parse::<f64>().is_ok())
-                })
-        })
-}
-
-/// Returns whether text is a long whitespace-separated hexadecimal blob.
-fn looks_like_hex_blob(sample: &str) -> bool {
-    let compact: String = sample
-        .chars()
-        .filter(|ch| !ch.is_ascii_whitespace())
-        .collect();
-    let hex = compact.strip_prefix("0x").unwrap_or(compact.as_str());
-    hex.len() >= 16 && hex.chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
 fn extract_config_handle(sample: &str) -> Option<String> {

@@ -447,6 +447,7 @@ impl LocalPasteApp {
             &[
                 (SidebarCollection::Unfiled, "Unfiled"),
                 (SidebarCollection::Short, "Short"),
+                (SidebarCollection::Other, "Other"),
             ],
         ];
         let mut pending_collection: Option<SidebarCollection> = None;

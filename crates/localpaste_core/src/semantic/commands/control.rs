@@ -10,22 +10,30 @@ const CONTROL_KEYWORDS: &[&str] = &[
     "for", "while", "until", "if", "elif", "then", "else", "do", "done", "fi", "case", "esac",
 ];
 
-/// A complete `for NAME in ...` loop can run unlisted tools. Use the same
+/// A complete loop with a recognizable header can run unlisted tools. Use the same
 /// statement boundaries as the block parser, which still validates the header,
 /// `do` and every nested block before accepting the candidate.
 ///
 /// # Returns
 /// Whether the first and last statements could delimit a single loop.
-pub(super) fn whole_for_candidate(lines: &[&str]) -> bool {
+pub(super) fn whole_loop_candidate(lines: &[&str]) -> bool {
     lines.first().is_some_and(|line| {
         let (keyword, header) = split_word(line);
-        keyword == "for"
-            && statements(header)
-                .first()
-                .is_some_and(|header| for_header_parts(header).1.is_some())
+        statements(header)
+            .first()
+            .is_some_and(|header| match keyword {
+                "for" => for_header_parts(header).1.is_some() || header.starts_with("(("),
+                "while" | "until" => {
+                    let (head, _) = split_word(header);
+                    matches!(head, "true" | "false" | "read" | "test" | "[" | "[[")
+                        || header.starts_with("((")
+                }
+                _ => false,
+            })
     }) && lines
         .last()
-        .is_some_and(|line| statements(line).last() == Some(&"done"))
+        .and_then(|line| statements(line).last().copied())
+        .is_some_and(|closing| split_word(closing).0 == "done")
 }
 
 /// Classify each line as shell control syntax or an ordinary line.

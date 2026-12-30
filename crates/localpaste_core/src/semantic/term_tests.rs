@@ -408,6 +408,14 @@ fn assigned_values_are_not_copied_into_handles() {
         let handle = derive(content, None).handle.expect("handle");
         assert!(!handle.contains("sk-live"), "{content:?} -> {handle:?}");
     }
+
+    let env = derive(
+        "# Development environment\nopenai_api_key=fake-test-secret\nmodel=\"demo with spaces\"",
+        None,
+    );
+    assert_eq!(env.kind, super::PasteKind::Config);
+    assert_eq!(env.terms, ["openai_api_key", "model"]);
+    assert_eq!(env.handle.as_deref(), Some("openai_api_key model"));
 }
 
 #[test]

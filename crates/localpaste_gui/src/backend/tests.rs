@@ -372,13 +372,13 @@ fn backend_creates_updates_and_deletes_paste() {
     for (content, language) in [
         (
             "fn main() { println!(\"this one-line source has more than sixty-four characters\"); }",
-            None,
+            Some("rust"),
         ),
         (
             "def main():\n    import sys\n    print('hello from LocalPaste', sys.version)",
             Some("python"),
         ),
-        ("updated", Some("python")),
+        ("updated", None),
     ] {
         backend
             .cmd_tx
@@ -392,7 +392,7 @@ fn backend_creates_updates_and_deletes_paste() {
                 assert_eq!(paste.id, created_id);
                 assert_eq!(paste.content, content);
                 assert_eq!(paste.language.as_deref(), language);
-                assert_eq!(paste.language_is_manual, language.is_some());
+                assert!(!paste.language_is_manual);
             }
             other => panic!("unexpected event: {:?}", other),
         }

@@ -96,7 +96,7 @@ fn assert_python_ack(event: &CoreEvent) {
     match event {
         CoreEvent::PasteSaved { paste } => {
             assert_eq!(paste.language.as_deref(), Some("python"));
-            assert!(paste.language_is_manual, "detection locks the language");
+            assert!(!paste.language_is_manual, "detection retains auto mode");
         }
         other => panic!("expected PasteSaved, got {other:?}"),
     }
@@ -125,7 +125,7 @@ fn title_commit_after_a_content_ack_keeps_the_detected_language() {
     fixture.harness.app.apply_event(content_ack);
     let app = &fixture.harness.app;
     assert_eq!(app.edit_language.as_deref(), Some("python"));
-    assert!(app.edit_language_is_manual);
+    assert!(!app.edit_language_is_manual);
     assert_eq!(app.edit_name, "Script", "the typed title stays");
     assert!(app.metadata_dirty);
 
@@ -139,7 +139,7 @@ fn title_commit_after_a_content_ack_keeps_the_detected_language() {
     let stored = fixture.persisted();
     assert_eq!(stored.name, "Script");
     assert_eq!(stored.language.as_deref(), Some("python"));
-    assert!(stored.language_is_manual);
+    assert!(!stored.language_is_manual);
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn title_commit_before_a_content_ack_keeps_the_detected_language() {
     assert_eq!(stored.name, "Script");
     assert_eq!(stored.tags, ["python", "cli"]);
     assert_eq!(stored.language.as_deref(), Some("python"));
-    assert!(stored.language_is_manual);
+    assert!(!stored.language_is_manual);
 }
 
 #[test]
@@ -269,12 +269,19 @@ fn a_language_chosen_before_the_content_ack_still_saves() {
 }
 
 #[test]
-fn switching_a_detected_language_back_to_auto_still_clears_it() {
+fn switching_a_pinned_language_back_to_auto_still_clears_it() {
     let mut fixture = LanguageSyncFixture::new();
     fixture.save_python_content();
     let content_ack = fixture.forward();
     fixture.harness.app.apply_event(content_ack);
     assert_eq!(fixture.harness.app.edit_language.as_deref(), Some("python"));
+
+    fixture.harness.app.edit_language_is_manual = true;
+    fixture.harness.app.metadata_dirty = true;
+    fixture.harness.app.save_metadata_now();
+    let pinned = fixture.forward();
+    assert!(matches!(&pinned, CoreEvent::PasteMetaSaved { paste } if paste.language_is_manual));
+    fixture.harness.app.apply_event(pinned);
 
     let app = &mut fixture.harness.app;
     app.edit_language = None;

@@ -61,13 +61,13 @@ mod model_tests {
     }
 
     #[test]
-    fn test_paste_new_stores_detected_language_as_locked() {
+    fn test_paste_new_stores_detected_language_in_auto_mode() {
         let paste = paste::Paste::new(
             "fn main() {\n    let greeting = \"hello from LocalPaste\";\n    println!(\"{greeting}\");\n}".to_string(),
             "rust".to_string(),
         );
         assert_eq!(paste.language.as_deref(), Some("rust"));
-        assert!(paste.language_is_manual);
+        assert!(!paste.language_is_manual);
     }
 
     #[test]
@@ -83,7 +83,7 @@ mod model_tests {
     }
 
     #[test]
-    fn test_auto_detect_language_requires_64_chars_and_3_non_blank_lines() {
+    fn test_auto_detect_language_requires_64_trimmed_chars() {
         use crate::detection::{auto_detect_language, detect_language};
         // A one-line Rust item whose string literal pads it to `len` characters.
         let rust_line = |len: usize, pad: char| {
@@ -98,12 +98,9 @@ mod model_tests {
         };
         for unresolved in [
             rust_line(63, 'x'),
-            rust_line(64, 'x'),
-            rust_line(128, 'x'),
             rust_block(63, 'x'),
             format!("\n  {}\t\n", rust_block(63, 'x')),
             rust_block(63, 'é'),
-            format!("{}\n\n  \n// second nonblank line", rust_line(64, 'x')),
             "fn main() {\n\n  \n    println!(\"hi\"); }".to_string(),
             "fn main() {\n    println!(\"hi\");\n}".to_string(),
         ] {
@@ -115,6 +112,9 @@ mod model_tests {
             assert_eq!(auto_detect_language(&unresolved), None, "{unresolved:?}");
         }
         for detected in [
+            rust_line(64, 'x'),
+            rust_line(128, 'x'),
+            format!("{}\n\n  \n// second nonblank line", rust_line(64, 'x')),
             rust_block(64, 'x'),
             rust_block(64, 'é'),
             format!("\n  {}\t\n", rust_block(64, 'x')),
@@ -282,6 +282,84 @@ mod model_tests {
         assert_eq!(manual_note.language.as_deref(), Some("markdown"));
         assert!(manual_note.language_is_manual);
         assert!(manual_note.is_markdown);
+    }
+
+    #[test]
+    fn auto_detection_distinguishes_research_notes_and_technical_formats() {
+        use crate::semantic::PasteKind;
+
+        for (content, language, kind) in [
+            (
+                "We implement a simple baseline first.\nThen we compare the variables across the final runs.\nPlease send me the validation results.",
+                None,
+                PasteKind::Document,
+            ),
+            (
+                "Hi Jordan, please change anything that reads oddly.\nIf we go ahead with your plan we can publish the interface this week.\nThanks again for the review.",
+                None,
+                PasteKind::Document,
+            ),
+            (
+                "<|im_start|>system\nRespond with a summary of the discussion.<|im_end|>\n<|im_start|>user\nWhat should we do next?<|im_end|>",
+                None,
+                PasteKind::Document,
+            ),
+            (
+                "step 100 | loss 2.345 | lr 3.0e-4\nstep 101 | loss 2.225 | lr 3.0e-4",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "{'loss': 0.3638, 'grad_norm': 1.861, 'learning_rate': 0.000191, 'epoch': 1.02}\n{'loss': 0.2995, 'learning_rate': 0.000189, 'epoch': 1.04}",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "python3 -m venv .venv\npython3 train.py --config optim.yaml\nnvidia-smi",
+                Some("shell"),
+                PasteKind::Code,
+            ),
+            (
+                "# Visualize the training curves\nimport pandas as pd\nframe = pd.read_csv(\"history.csv\")\nframe.plot()",
+                Some("python"),
+                PasteKind::Code,
+            ),
+            (
+                "[rank0]: Traceback (most recent call last):\n[rank0]:   File \"train.py\", line 34, in <module>\n[rank0]: ValueError: missing model",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Model: the downstream system will be different\nI want to record what we learned during the run.",
+                None,
+                PasteKind::Document,
+            ),
+            (
+                "library(ggplot2)\nvalues <- data.frame(x = c(2, 3), y = c(5, 8))\nplot(values)",
+                Some("r"),
+                PasteKind::Code,
+            ),
+            (
+                "diff --git a/train.py b/train.py\n--- a/train.py\n+++ b/train.py\n@@ -1 +1 @@\n-print(1)\n+print(2)",
+                Some("diff"),
+                PasteKind::Document,
+            ),
+            (
+                "@article{smith2025,\n  title = {A comparative study of optimization},\n  author = {Smith},\n  year = {2025}\n}",
+                Some("bibtex"),
+                PasteKind::Document,
+            ),
+            (
+                "{\"cells\":[{\"cell_type\":\"code\",\"source\":[\"import pandas\"]}],\"nbformat\":4,\"metadata\":{}}",
+                Some("ipynb"),
+                PasteKind::Code,
+            ),
+        ] {
+            let paste = paste::Paste::new(content.into(), "fixture".into());
+            assert_eq!(paste.language.as_deref(), language, "{content}");
+            assert!(!paste.language_is_manual, "{content}");
+            assert_eq!(paste::PasteMeta::from(&paste).derived.kind, kind, "{content}");
+        }
     }
 
     #[test]

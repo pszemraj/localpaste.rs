@@ -18,6 +18,7 @@ pub enum SidebarCollection {
     Logs,
     Links,
     Short,
+    Other,
 }
 
 impl SidebarCollection {
@@ -38,6 +39,7 @@ impl SidebarCollection {
             Self::Logs => "logs",
             Self::Links => "links",
             Self::Short => "short",
+            Self::Other => "other",
         }
     }
 
@@ -58,6 +60,7 @@ impl SidebarCollection {
             "logs" => Some(Self::Logs),
             "links" => Some(Self::Links),
             "short" => Some(Self::Short),
+            "other" => Some(Self::Other),
             _ => None,
         }
     }
@@ -343,6 +346,7 @@ fn matches_semantic_collection(item: &PasteSummary, collection: SidebarCollectio
                     .any(|(_, pattern)| summary_matches(item, pattern, true))
         }
         SidebarCollection::Short => item.derived.kind == PasteKind::Short,
+        SidebarCollection::Other => item.derived.kind == PasteKind::Other,
         _ => SUMMARY_PATTERNS
             .iter()
             .find(|(candidate, _)| *candidate == collection)
@@ -382,7 +386,8 @@ pub(crate) fn matches_active_filters(
         | SidebarCollection::Config
         | SidebarCollection::Logs
         | SidebarCollection::Links
-        | SidebarCollection::Short => matches_semantic_collection(item, active_collection.clone()),
+        | SidebarCollection::Short
+        | SidebarCollection::Other => matches_semantic_collection(item, active_collection.clone()),
     };
     if !collection_match {
         return false;
@@ -655,6 +660,11 @@ mod tests {
                     );
                 }
             }
+            assert_eq!(
+                matches_semantic_collection(&item, SidebarCollection::Other),
+                kind == PasteKind::Other,
+                "{content}"
+            );
             if kind == PasteKind::Log {
                 assert!(
                     !matches_semantic_collection(&item, SidebarCollection::Config),
@@ -682,6 +692,7 @@ mod tests {
             SidebarCollection::Logs,
             SidebarCollection::Links,
             SidebarCollection::Short,
+            SidebarCollection::Other,
         ] {
             assert_eq!(
                 SidebarCollection::from_storage_value(collection.storage_value()),

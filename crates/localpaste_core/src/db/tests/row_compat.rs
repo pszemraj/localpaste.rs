@@ -104,7 +104,7 @@ fn get_and_update_decode_legacy_paste_rows_without_manual_language_flag() {
         "update legacy paste",
     );
     assert_eq!(updated.language.as_deref(), Some("rust"));
-    assert!(updated.language_is_manual);
+    assert!(!updated.language_is_manual);
 }
 
 #[test]

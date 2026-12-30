@@ -92,8 +92,8 @@ fn short_uses_the_auto_detection_minimum() {
     for (content, short) in [
         (prose(63), true),
         (format!("\n  {}\t\n", prose(63)), true),
-        (prose(64), true),
-        (format!("{}\n\n  \ncall the bank", prose(64)), true),
+        (prose(64), false),
+        (format!("{}\n\n  \ncall the bank", prose(64)), false),
         ("buy milk today\n\n  \ncall the bank".to_owned(), true),
         (
             "buy milk today\ncall the bank\nwalk the dog".to_owned(),

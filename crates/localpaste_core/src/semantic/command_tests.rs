@@ -274,6 +274,16 @@ fn scripts_with_status_messages_ranges_and_control_flow_stay_commands() {
             true,
         ),
         (
+            "for ((i = 0; i < 8; i++)); do\n  train-model --config \"config-$i.yaml\"\ndone",
+            None,
+            true,
+        ),
+        (
+            "while read -r experiment; do\n  train-model \"$experiment\"\ndone < experiments.txt",
+            None,
+            true,
+        ),
+        (
             "case \"$1\" in\n  start) systemctl start app ;;\n  stop) systemctl stop app ;;\nesac",
             None,
             true,

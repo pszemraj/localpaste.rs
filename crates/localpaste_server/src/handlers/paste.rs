@@ -116,9 +116,8 @@ fn metadata_response(
 /// - `language_is_manual: Some(false)` without `language` is an API opt-in to
 ///   start unresolved auto mode (`language = None`), deferring detection until a
 ///   later content edit.
-/// - omitted `language_is_manual` follows default create behavior: detect now
-///   and lock when detection resolves a concrete language. Content below the
-///   auto-detection minimum stays unresolved until a later content edit.
+/// - omitted `language_is_manual` detects now and retains auto mode so
+///   subsequent content edits can refine the classification.
 fn build_paste_for_create(
     content: String,
     name: String,
@@ -160,12 +159,7 @@ where
     }
 
     let detected = detect(content.as_str());
-    let mut inferred =
-        Paste::new_with_language(content, name, detected.clone(), detected.is_some());
-    if let Some(is_manual) = language_is_manual {
-        inferred.language_is_manual = is_manual;
-    }
-    inferred
+    Paste::new_with_language(content, name, detected, language_is_manual.unwrap_or(false))
 }
 
 fn compare_pastes_json<T, F>(

@@ -350,7 +350,7 @@ fn makefile_constructs_and_lowercase_notes_keep_their_meaning() {
             assert_eq!(PasteMeta::from(&paste).derived.kind, PasteKind::Config);
             assert_eq!(preferred_extension(paste.language.as_deref()), "makefile");
             assert_eq!(paste.content, body);
-            assert!(paste.language_is_manual);
+            assert!(!paste.language_is_manual);
             assert_eq!(derive(&body, Some("markdown")).kind, PasteKind::Code);
         }
     }

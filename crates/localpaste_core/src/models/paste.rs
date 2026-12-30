@@ -236,10 +236,7 @@ impl Paste {
     /// A new [`Paste`] instance.
     pub fn new(content: String, name: String) -> Self {
         let language = auto_detect_language(&content);
-        // When creation-time detection resolves a concrete language, persist it
-        // as a locked choice to avoid repeated re-detect churn on subsequent edits.
-        let language_is_manual = language.is_some();
-        Self::new_with_language(content, name, language, language_is_manual)
+        Self::new_with_language(content, name, language, false)
     }
 }
 

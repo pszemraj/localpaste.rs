@@ -19,6 +19,9 @@ pub(crate) const COMMANDS: &[&str] = &[
     "docker",
     "kubectl",
     "python",
+    "python2",
+    "python3",
+    "nvidia-smi",
     "pytest",
     "uv",
     "pip",
@@ -758,11 +761,11 @@ pub(crate) fn looks_like_shell_command_sequence(content: &str) -> bool {
         .filter(|line| !line.starts_with('#'))
         .collect();
     let script = script_anchor(lines.iter().copied());
-    let whole_for = control::whole_for_candidate(&lines);
-    let Some(control) = shell_control_lines(&lines, script, whole_for) else {
+    let whole_loop = control::whole_loop_candidate(&lines);
+    let Some(control) = shell_control_lines(&lines, script, whole_loop) else {
         return false;
     };
-    if whole_for {
+    if whole_loop {
         return true;
     }
     let mut commands = 0usize;

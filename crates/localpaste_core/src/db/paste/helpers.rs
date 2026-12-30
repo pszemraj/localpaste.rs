@@ -194,9 +194,11 @@ pub(crate) fn apply_update_request(paste: &mut Paste, update: &UpdatePasteReques
     let was_manual_before_update = paste.language_is_manual;
 
     if let Some(content) = &update.content {
-        paste.content = content.clone();
-        paste.is_markdown = is_markdown_content(&paste.content);
-        content_changed = true;
+        if *content != paste.content {
+            paste.content.clone_from(content);
+            paste.is_markdown = is_markdown_content(content);
+            content_changed = true;
+        }
     }
     if let Some(name) = &update.name {
         paste.name = name.clone();
@@ -210,26 +212,13 @@ pub(crate) fn apply_update_request(paste: &mut Paste, update: &UpdatePasteReques
     if let Some(is_manual) = update.language_is_manual {
         paste.language_is_manual = is_manual;
     }
-    // Explicit manual->auto toggle clears previously locked classification so
-    // auto state only reflects "unresolved/pending detection".
-    //
-    // When the row is already auto-managed (`language_is_manual == false`),
-    // metadata-only updates intentionally preserve an existing resolved
-    // language value (legacy compatibility and no-surprise saves).
     let switched_manual_to_auto =
         was_manual_before_update && update.language_is_manual == Some(false);
-    if switched_manual_to_auto && update.language.is_none() && !content_changed {
-        paste.language = None;
-    }
-    let should_auto_detect =
-        update.language.is_none() && !paste.language_is_manual && content_changed;
-    if should_auto_detect {
-        let detected = auto_detect_language(&paste.content);
-        paste.language = detected;
-        if paste.language.is_some() {
-            // Auto mode is one-shot: once we classify a concrete language, lock
-            // it until the user explicitly switches back to auto.
-            paste.language_is_manual = true;
+    if update.language.is_none() && !paste.language_is_manual {
+        if content_changed || (switched_manual_to_auto && update.content.is_some()) {
+            paste.language = auto_detect_language(&paste.content);
+        } else if switched_manual_to_auto {
+            paste.language = None;
         }
     }
 

@@ -47,11 +47,80 @@ const MONTHS: &[&str] = &[
 pub(crate) fn looks_like_runtime_log(content: &str) -> bool {
     let sample = super::sample_prefix(content);
     looks_like_multiline_log(sample)
+        || looks_like_training_metrics(sample)
         || looks_like_timestamped_log(sample)
         || looks_like_rust_panic(sample)
         || looks_like_crash_output(sample)
         || looks_like_java_stack_trace(sample)
         || looks_like_rustc_diagnostic(sample)
+}
+
+/// Identify output rows composed of numeric metrics and a training counter.
+///
+/// Text like `step 100 | loss 2.345 | lr 3e-4` and Trainer dictionaries have
+/// at least two numeric fields including a counter and a reported metric.
+/// Requiring every nonempty line to use that shape protects notes and config
+/// files that merely mention the same fields.
+fn looks_like_training_metrics(sample: &str) -> bool {
+    let mut any = false;
+    for line in sample
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        let line = strip_rank_prefix(line);
+        let fields = if let Some(body) = line
+            .strip_prefix('{')
+            .and_then(|line| line.strip_suffix('}'))
+        {
+            body.split(',')
+        } else {
+            line.split('|')
+        };
+        let mut counter = false;
+        let mut metric = false;
+        for field in fields {
+            let field = field.trim();
+            let Some((name, value)) = field
+                .split_once([':', '='])
+                .or_else(|| field.split_once(char::is_whitespace))
+            else {
+                return false;
+            };
+            let name = name.trim().trim_matches(['"', '\'']);
+            let value = value.trim();
+            if !name
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'/' | b'-'))
+                || (value.parse::<f64>().is_err()
+                    && !value
+                        .split_once('/')
+                        .is_some_and(|(a, b)| a.parse::<u64>().is_ok() && b.parse::<u64>().is_ok()))
+            {
+                return false;
+            }
+            counter |= matches!(
+                name,
+                "step" | "epoch" | "global_step" | "iteration" | "iter"
+            );
+            metric |= name == "loss"
+                || name.ends_with("_loss")
+                || matches!(name, "lr" | "learning_rate" | "accuracy" | "grad_norm");
+        }
+        if !(counter && metric) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// Remove a distributed worker prefix such as PyTorch's `[rank0]:`.
+fn strip_rank_prefix(line: &str) -> &str {
+    line.strip_prefix("[rank")
+        .and_then(|line| line.split_once("]:"))
+        .filter(|(rank, _)| !rank.is_empty() && rank.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(line, |(_, body)| body.trim_start())
 }
 
 /// Parse a leading log header while excluding record, TSV, and list shapes.
@@ -460,7 +529,7 @@ pub(crate) fn looks_like_crash_output(content: &str) -> bool {
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .map(|line| line.strip_prefix("> ").unwrap_or(line).trim_start())
+        .map(|line| strip_rank_prefix(line.strip_prefix("> ").unwrap_or(line).trim_start()))
         .collect();
     let blocks = [traceback_block(&lines), panic_block(&lines)];
     if blocks.iter().all(Option::is_none) && !lines.iter().any(|line| is_termination_line(line)) {

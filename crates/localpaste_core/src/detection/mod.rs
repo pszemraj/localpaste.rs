@@ -17,18 +17,12 @@ mod magika;
 #[cfg(test)]
 mod tests;
 
-/// Trimmed length, in Unicode characters, required alongside
-/// [`AUTO_DETECT_MIN_LINES`] before a paste holds enough text to classify.
+/// Minimum trimmed length, in Unicode characters, for automatic detection.
 const AUTO_DETECT_MIN_CHARS: usize = 64;
-/// Non-blank line count required alongside [`AUTO_DETECT_MIN_CHARS`] before
-/// a paste holds enough text to classify.
-const AUTO_DETECT_MIN_LINES: usize = 3;
 
 /// Whether content holds too little text to classify.
 ///
-/// This is the single definition of the minimum: classification requires both
-/// [`AUTO_DETECT_MIN_CHARS`] trimmed characters and
-/// [`AUTO_DETECT_MIN_LINES`] non-blank lines. A few words are too little
+/// A few words are too little
 /// evidence to tell code from prose, so auto mode leaves such content without a
 /// language ([`auto_detect_language`]) and retrieval files unlabeled content
 /// this short under the Short kind instead of guessing one
@@ -39,18 +33,12 @@ const AUTO_DETECT_MIN_LINES: usize = 3;
 pub(crate) fn too_short_to_classify(content: &str) -> bool {
     let trimmed = content.trim();
     trimmed.chars().take(AUTO_DETECT_MIN_CHARS).count() < AUTO_DETECT_MIN_CHARS
-        || trimmed
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .count()
-            < AUTO_DETECT_MIN_LINES
 }
 
-/// Detect the language that auto mode locks onto a paste.
+/// Detect the language to use while a paste remains in auto mode.
 ///
-/// Auto mode locks whatever it resolves, so content that is too short to
-/// classify (see `too_short_to_classify`) stays unresolved. Larger content is
-/// classified by [`detect_language`].
+/// Content below the minimum stays unresolved. Larger content is classified
+/// by [`detect_language`].
 ///
 /// # Returns
 /// Canonicalized language label when the content is large enough and detection
@@ -73,7 +61,10 @@ pub fn detect_language(content: &str) -> Option<String> {
     if let Some(language) = heuristic::shebang_language(content) {
         return Some(language.to_string());
     }
-    if heuristic::looks_like_python_source(content, true) {
+    if heuristic::looks_like_python_source(content, true)
+        || (content.trim_start().starts_with('#')
+            && heuristic::looks_like_python_source(content, false))
+    {
         return Some("python".to_string());
     }
     // Magika reports many short Rust functions as generic text, and some (a
@@ -92,6 +83,16 @@ pub fn detect_language(content: &str) -> Option<String> {
     }
     if crate::semantic::logs::looks_like_runtime_log(content) {
         return Some("log".to_string());
+    }
+    if let Some(language) = crate::semantic::structured_format(content) {
+        return Some(language.to_string());
+    }
+    if crate::semantic::contains_chat_template_delimiter(content) {
+        return None;
+    }
+    if crate::semantic::has_prose_body(content) {
+        return crate::models::paste::is_markdown_content(crate::semantic::sample_prefix(content))
+            .then(|| "markdown".to_string());
     }
 
     #[cfg(test)]

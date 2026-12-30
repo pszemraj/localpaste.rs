@@ -141,6 +141,7 @@ pub const MANUAL_LANGUAGE_OPTIONS: &[ManualLanguageOption] = &[
 pub fn canonicalize(language: &str) -> String {
     let lowered = language.trim().to_ascii_lowercase();
     match lowered.as_str() {
+        "bib" | "bibtex" => "bibtex".to_string(),
         "csharp" | "c#" => "cs".to_string(),
         "c++" => "cpp".to_string(),
         "bash" | "sh" | "zsh" => "shell".to_string(),

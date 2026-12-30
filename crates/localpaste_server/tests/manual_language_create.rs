@@ -59,7 +59,7 @@ async fn test_create_paste_manual_language_mode_matrix() {
                 "content": "fn main() { println!(\"this one-line source has more than sixty-four characters\"); }",
                 "name": "long-one-line-default-create"
             }),
-            expected_language: None,
+            expected_language: Some("rust"),
             expected_manual: false,
         },
     ];
@@ -86,7 +86,7 @@ async fn test_auto_language_update_transitions_cover_redetect_and_legacy_preserv
         )
         .await;
         let paste_id = created_json["id"].as_str().expect("create response id");
-        assert_language_mode(&created_json, Some("rust"), true);
+        assert_language_mode(&created_json, Some("rust"), false);
 
         let switched_auto_json = send_json(
             server.put(&format!("/api/paste/{paste_id}")),
@@ -95,7 +95,7 @@ async fn test_auto_language_update_transitions_cover_redetect_and_legacy_preserv
             }),
         )
         .await;
-        assert_language_mode(&switched_auto_json, None, false);
+        assert_language_mode(&switched_auto_json, Some("rust"), false);
 
         let redetected_json = send_json(
             server.put(&format!("/api/paste/{paste_id}")),
@@ -104,7 +104,7 @@ async fn test_auto_language_update_transitions_cover_redetect_and_legacy_preserv
             }),
         )
         .await;
-        assert_language_mode(&redetected_json, Some("python"), true);
+        assert_language_mode(&redetected_json, Some("python"), false);
     }
 
     {

@@ -211,8 +211,12 @@ pub(crate) fn detect(content: &str, overrides_checked: bool) -> Option<String> {
         }
     }
 
-    let keyword_hits =
-        |keywords: &[&str]| -> usize { keywords.iter().filter(|kw| lower.contains(*kw)).count() };
+    let keyword_hits = |keywords: &[&str]| -> usize {
+        keywords
+            .iter()
+            .filter(|keyword| keyword_occurs(&lower, keyword))
+            .count()
+    };
 
     // Specialized checks for languages with distinctive constructs.
     let cs_has_using_system = lower.contains("using system");
@@ -448,6 +452,17 @@ pub(crate) fn detect(content: &str, overrides_checked: bool) -> Option<String> {
     }
 
     None
+}
+
+/// Match an identifier-like keyword at token boundaries, while retaining the
+/// punctuation and spaces that are part of distinctive constructs.
+fn keyword_occurs(sample: &str, keyword: &str) -> bool {
+    let is_identifier_char = |ch: char| ch.is_alphanumeric() || ch == '_';
+    sample.match_indices(keyword).any(|(start, text)| {
+        (!text.starts_with(is_identifier_char) || !sample[..start].ends_with(is_identifier_char))
+            && (!text.ends_with(is_identifier_char)
+                || !sample[start + text.len()..].starts_with(is_identifier_char))
+    })
 }
 
 /// Accept JSON Lines only with at least two valid object/array records in the
