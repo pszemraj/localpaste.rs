@@ -735,7 +735,7 @@ fn a_keyboard_opened_language_popup_keeps_its_type_ahead() {
 }
 
 #[test]
-fn metadata_press_and_typing_keep_the_caret_after_the_inserted_text() {
+fn metadata_press_and_keys_apply_at_the_clicked_caret() {
     let (mut harness, _events) = make_app_with_event_tx();
     let app = &mut harness.app;
     let ctx = egui::Context::default();
@@ -744,6 +744,82 @@ fn metadata_press_and_typing_keep_the_caret_after_the_inserted_text() {
     assert_eq!(app.edit_tags, "abc");
     let _ = type_keys(app, &ctx, "d", KEYSTROKE_GAP);
     assert_eq!(app.edit_tags, "abcd");
+
+    click_field(app, &ctx, TITLE_INPUT_ID, None);
+    let frame_with = |app: &mut LocalPasteApp, events| {
+        run_full_update_with_input(
+            app,
+            &ctx,
+            egui::RawInput {
+                events,
+                ..input_at(LANGUAGE_COMBO_FRAME_WIDTH)
+            },
+        )
+    };
+    let output = frame_with(
+        app,
+        vec![key_event(egui::Key::ArrowLeft, egui::Modifiers::NONE); 3],
+    );
+    let pos = output
+        .platform_output
+        .ime
+        .expect("title caret")
+        .cursor_rect
+        .center();
+    let _ = frame_with(
+        app,
+        vec![key_event(egui::Key::ArrowRight, egui::Modifiers::NONE); 3],
+    );
+    click_toolbar(
+        app,
+        &ctx,
+        LANGUAGE_COMBO_FRAME_WIDTH,
+        pos,
+        Some(key_event(egui::Key::Backspace, egui::Modifiers::NONE)),
+    );
+    assert_eq!(app.edit_name, "Apha");
+
+    // Keep this press outside the preceding click's multi-click interval.
+    let _ = run_full_update_with_input(
+        app,
+        &ctx,
+        egui::RawInput {
+            time: Some(ctx.input(|input| input.time) + 1.0),
+            events: vec![key_event(egui::Key::ArrowLeft, egui::Modifiers::NONE); 5],
+            ..input_at(LANGUAGE_COMBO_FRAME_WIDTH)
+        },
+    );
+    let output = frame_with(
+        app,
+        vec![key_event(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+    );
+    let after_a = output.platform_output.ime.unwrap().cursor_rect.center();
+    let _ = frame_with(
+        app,
+        vec![key_event(egui::Key::ArrowRight, egui::Modifiers::NONE); 4],
+    );
+    let mut click_then_shift = primary_pointer_events(after_a, true);
+    click_then_shift.extend([
+        egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+        key_event(egui::Key::ArrowRight, egui::Modifiers::SHIFT),
+        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+    ]);
+    let _ = frame_with(app, click_then_shift);
+    let _ = frame_with(app, primary_pointer_events(after_a, false));
+    let _ = render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH);
+    let _ = type_keys(app, &ctx, "X", KEYSTROKE_GAP);
+    assert_eq!(app.edit_name, "AXha");
+
+    // egui defers backward focus traversal until the next pass. Check that
+    // the pre-render close guard agrees with the edit on that next pass.
+    let _ = press_key(app, &ctx, egui::Key::Tab);
+    let _ = frame_with(app, vec![key_event(egui::Key::Tab, egui::Modifiers::SHIFT)]);
+    let events = vec![key_event(egui::Key::H, egui::Modifiers::CTRL)];
+    let guarded = app.has_editor_input(&ctx, &events);
+    let _ = frame_with(app, events);
+    assert!(field_focused(&ctx, TITLE_INPUT_ID));
+    assert_ne!(app.edit_name, "AXha");
+    assert!(guarded, "the pending deletion must prevent a hidden close");
 }
 
 #[test]

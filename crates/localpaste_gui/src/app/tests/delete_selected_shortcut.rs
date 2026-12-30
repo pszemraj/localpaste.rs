@@ -91,6 +91,10 @@ fn editor_click_away_and_delete_in_one_frame_cannot_target_the_paste() {
             events.extend(primary_pointer_events(pos, false));
             run_discovery_frame_once(&mut harness.app, &ctx, events);
             assert!(!ctx.memory(|m| m.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID))));
+            run_frames(2, || {
+                run_discovery_frame_once(&mut harness.app, &ctx, vec![])
+            });
+            assert!(harness.app.deferred_discovery_events.is_empty());
             assert!(harness.app.confirmation.is_none());
             assert!(!sent_delete(&harness));
         });

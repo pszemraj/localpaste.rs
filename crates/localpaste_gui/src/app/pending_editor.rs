@@ -1,6 +1,6 @@
 //! Retain and replay input while ownership moves to a new editor.
 
-use super::ui::shortcut_help::{discovery_escape, opens_input_owner};
+use super::ui::shortcut_help::{discovery_escape, opens_input_owner, SHORTCUT_HELP_QUERY_ID};
 use super::*;
 
 /// The editor target and its initial caret placement after loading.
@@ -171,19 +171,19 @@ impl PendingInput {
     }
 }
 
-/// These fields consume Escape to revert an edit or close Find.
-const CANCELABLE_FIELDS: [&str; 4] = [
+/// The title and Properties fields edit the saved draft through egui TextEdit.
+const METADATA_FIELDS: [&str; 3] = [
     TITLE_INPUT_ID,
     PROPERTIES_NAME_INPUT_ID,
     PROPERTIES_TAGS_INPUT_ID,
-    EDITOR_FIND_INPUT_ID,
 ];
 
 /// Check before egui clears focus on Escape.
 fn field_owns_escape(ctx: &egui::Context) -> bool {
     ctx.memory(|memory| {
-        CANCELABLE_FIELDS
-            .iter()
+        METADATA_FIELDS
+            .into_iter()
+            .chain([EDITOR_FIND_INPUT_ID])
             .any(|id| memory.has_focus(egui::Id::new(id)))
     })
 }
@@ -262,17 +262,60 @@ pub(super) fn repair_control_boundary<'a>(
 
 /// A click can claim typing for the outgoing UI through the body or a text field.
 fn targets_draft_input(ctx: &egui::Context, pos: egui::Pos2) -> bool {
-    [VIRTUAL_EDITOR_ID, SEARCH_INPUT_ID]
+    [VIRTUAL_EDITOR_ID, SEARCH_INPUT_ID, EDITOR_FIND_INPUT_ID]
         .into_iter()
-        .chain(CANCELABLE_FIELDS)
-        .any(|input| {
-            ctx.read_response(egui::Id::new(input))
-                .is_some_and(|response| {
-                    response.enabled()
-                        && response.interact_rect.contains(pos)
-                        && ctx.layer_id_at(pos) == Some(response.layer_id)
-                })
+        .chain(METADATA_FIELDS)
+        .any(|id| input_hit(ctx, pos, id))
+}
+
+/// Identify a press on a TextEdit before egui updates its caret.
+/// # Arguments
+/// - `ctx`: Context with the previous frame's widget responses.
+/// - `pos`: Position of the primary press.
+/// # Returns
+/// Whether the press targets an enabled text field in the foreground layer.
+pub(super) fn targets_text_edit(ctx: &egui::Context, pos: egui::Pos2) -> bool {
+    [
+        SEARCH_INPUT_ID,
+        EDITOR_FIND_INPUT_ID,
+        COMMAND_PALETTE_INPUT_ID,
+        PASTE_PICKER_INPUT_ID,
+        SHORTCUT_HELP_QUERY_ID,
+        DIFF_QUERY_INPUT_ID,
+    ]
+    .into_iter()
+    .chain(METADATA_FIELDS)
+    .any(|id| input_hit(ctx, pos, id))
+}
+
+/// Check the last rendered input for an enabled hit in the foreground layer.
+fn input_hit(ctx: &egui::Context, pos: egui::Pos2, id: &str) -> bool {
+    ctx.read_response(egui::Id::new(id))
+        .is_some_and(|response| {
+            response.enabled()
+                && response.interact_rect.contains(pos)
+                && ctx.layer_id_at(pos) == Some(response.layer_id)
         })
+}
+
+/// Recognize egui TextEdit's Ctrl deletion keys without assigning them to the body.
+fn text_edit_ctrl_delete(event: &egui::Event) -> bool {
+    let egui::Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    modifiers.ctrl
+        && match key {
+            egui::Key::H | egui::Key::U | egui::Key::W => true,
+            // The app consumes command-modified K for its discovery shortcuts.
+            egui::Key::K => !modifiers.command,
+            _ => false,
+        }
 }
 
 impl LocalPasteApp {
@@ -290,8 +333,38 @@ impl LocalPasteApp {
         let mut field_focused = ctx.egui_wants_keyboard_input()
             && !self.editor_owns_paste(ctx)
             && self.pending_editor_open.is_none();
+        // A hidden pass can't resolve focus. Include both sides of a pending
+        // discovery dismissal, whether triggered by a click or a shortcut.
+        let metadata = METADATA_FIELDS.map(egui::Id::new);
+        let mut may_edit_metadata = [
+            ctx.memory(|memory| memory.focused()),
+            self.discovery_return_focus,
+            self.discovery_focus_restore.map(|(id, _)| id),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|id| metadata.contains(&id));
+        // egui commits backward Tab traversal at the start of the next pass,
+        // after this close check. Its previous focus is still visible here.
+        may_edit_metadata |= ctx.input(|input| input.raw.events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if modifiers.shift)
+        }));
         events.iter().any(|event| {
             let input = PendingInput::from_event(ctx, event);
+            if let egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } = event
+            {
+                may_edit_metadata |= METADATA_FIELDS
+                    .into_iter()
+                    .any(|id| input_hit(ctx, *pos, id));
+            }
+            if may_edit_metadata && text_edit_ctrl_delete(event) {
+                return true;
+            }
             if field_focused
                 && matches!(
                     event,
@@ -303,6 +376,7 @@ impl LocalPasteApp {
                 )
             {
                 field_focused = false;
+                may_edit_metadata = true;
                 return false;
             }
             match input {

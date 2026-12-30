@@ -146,6 +146,8 @@ The Properties fields become editable when the selected paste loads. Separate ta
 
 Title changes commit on `Enter` or blur. A blank title keeps the saved name and leaves body and tag saves available. Leaving the blank field restores the saved name. The save indicator includes title, language and tags, which also autosave after the editing delay. `Escape` in the title, Properties Name, or Tags cancels changes since focus or the most recent Save in that field, including a Save waiting for an earlier write. Edits elsewhere stay dirty. Metadata saves include [the language](../language-detection.md#normalization-contract) only when it was edited, preserving a language detected while editing titles or tags.
 
+A click in a text field places its caret before subsequent keystrokes take effect, even when they arrive together. Closing a hidden window waits for pending title and tag edits, including keyboard deletions.
+
 In the toolbar and Properties language menus, type a label prefix to reveal and select a match. Matching ignores case and whitespace and accepts symbols such as `c#` or `c+`. Repeat a character to cycle through matches. For example, `p` cycles through Perl, Plain text and PowerShell, and `a` selects Auto.
 
 An unmatched prefix leaves the choice alone. The prefix clears after a second of inactivity or when the menu closes. Press `Enter`, click outside or move focus to accept the choice. Press `Escape` to restore the choice at opening without saving the change.

@@ -552,6 +552,16 @@ fn minimized_close_honors_pending_work_without_a_ui_pass() {
         "native text",
         "native paste",
         "native IME",
+        "title Ctrl+H",
+        "return from help then Ctrl+H",
+        "pending title focus then Ctrl+H",
+        "title press then Ctrl+H",
+        "tags Ctrl+U",
+        "tags Ctrl+W",
+        "title Ctrl+K",
+        "palette command",
+        "search Ctrl+H",
+        "body Ctrl+H",
         "armed",
         "navigation",
         "tab",
@@ -602,6 +612,50 @@ fn minimized_close_honors_pending_work_without_a_ui_pass() {
             "native IME" => input
                 .events
                 .push(egui::Event::Ime(egui::ImeEvent::Commit("字".into()))),
+            "pending title focus then Ctrl+H" => {
+                app.discovery_focus_restore =
+                    Some((egui::Id::new(TITLE_INPUT_ID), ctx.cumulative_pass_nr()));
+                input
+                    .events
+                    .push(key_event(egui::Key::H, egui::Modifiers::CTRL));
+            }
+            "return from help then Ctrl+H" => {
+                app.shortcut_help_open = true;
+                app.discovery_return_focus = Some(egui::Id::new(TITLE_INPUT_ID));
+                input.events = vec![
+                    key_event(egui::Key::F1, egui::Modifiers::NONE),
+                    key_event(egui::Key::H, egui::Modifiers::CTRL),
+                ];
+            }
+            "title press then Ctrl+H" => {
+                run_discovery_frame_once(app, &ctx, vec![]);
+                let pos = ctx
+                    .read_response(egui::Id::new(TITLE_INPUT_ID))
+                    .expect("title is rendered")
+                    .rect
+                    .center();
+                input.events = primary_pointer_events(pos, true);
+                input
+                    .events
+                    .push(key_event(egui::Key::H, egui::Modifiers::CTRL));
+            }
+            "title Ctrl+H" | "tags Ctrl+U" | "tags Ctrl+W" | "title Ctrl+K" | "palette command"
+            | "search Ctrl+H" | "body Ctrl+H" => {
+                let (id, key) = match work {
+                    "tags Ctrl+U" => (PROPERTIES_TAGS_INPUT_ID, egui::Key::U),
+                    "tags Ctrl+W" => (PROPERTIES_TAGS_INPUT_ID, egui::Key::W),
+                    "title Ctrl+K" | "palette command" => (TITLE_INPUT_ID, egui::Key::K),
+                    "search Ctrl+H" => (SEARCH_INPUT_ID, egui::Key::H),
+                    "body Ctrl+H" => (VIRTUAL_EDITOR_ID, egui::Key::H),
+                    _ => (TITLE_INPUT_ID, egui::Key::H),
+                };
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(id)));
+                input.events.push(if work == "palette command" {
+                    command_key_event(key)
+                } else {
+                    key_event(key, egui::Modifiers::CTRL)
+                });
+            }
             "clean" => input.events.push(egui::Event::WindowFocused(false)),
             _ => {
                 app.create_new_paste();
@@ -617,7 +671,16 @@ fn minimized_close_honors_pending_work_without_a_ui_pass() {
                 .viewport_commands
                 .get(&egui::ViewportId::ROOT)
                 .is_some_and(|commands| commands.contains(&egui::ViewportCommand::CancelClose)),
-            !matches!(work, "clean" | "navigation" | "tab" | "shift-tab"),
+            !matches!(
+                work,
+                "clean"
+                    | "navigation"
+                    | "tab"
+                    | "shift-tab"
+                    | "palette command"
+                    | "search Ctrl+H"
+                    | "body Ctrl+H"
+            ),
             "{work}"
         );
         assert!(app.deferred_close_started_at.is_none());

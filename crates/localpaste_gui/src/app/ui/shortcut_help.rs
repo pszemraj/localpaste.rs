@@ -8,6 +8,9 @@ use super::super::*;
 use super::ModalWindowExt as _;
 use eframe::egui;
 
+/// Stable widget id for the shortcut help query.
+pub(in crate::app) const SHORTCUT_HELP_QUERY_ID: &str = "shortcut_help_query";
+
 impl LocalPasteApp {
     /// Render ordered native event slices on either side of discovery focus changes.
     ///
@@ -58,6 +61,7 @@ impl LocalPasteApp {
         let mut completed_paste_action = None;
         let mut current_paste_action = None;
         let mut pointer_down = None;
+        let mut text_press_seen = false;
         let mut keyboard_input_seen = false;
         let mut paste_payload_seen = false;
         let mut activated = false;
@@ -98,13 +102,25 @@ impl LocalPasteApp {
                 );
             // The editor hit-tests before applying commands. Finish prior edits
             // at their original caret before a click can change it or switch rows.
-            let pointer_boundary = if let egui::Event::PointerButton { pressed, .. } = event {
+            let pointer_boundary = if let egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                ..
+            } = event
+            {
                 pointer_down = Some(*pressed);
+                text_press_seen |= *pressed
+                    && *button == egui::PointerButton::Primary
+                    && pending_editor::targets_text_edit(ctx, *pos);
                 keyboard_input_seen || paste_payload_seen
             } else {
-                // TextEdit positions the caret on press. Buttons such as Find
-                // transfer focus on release, before subsequent commands.
-                pointer_down == Some(false) && keyboard_input
+                // TextEdit uses the pass's final Shift state for the click,
+                // then positions its caret after processing keyboard input.
+                // Keep modifier transitions with the following keystroke.
+                text_press_seen
+                    && (keyboard_input || matches!(event, egui::Event::ModifiersChanged(_)))
+                    || pointer_down == Some(false) && keyboard_input
                     || pointer_down == Some(true)
                         && matches!(event, egui::Event::Text(_) | egui::Event::Ime(_))
             };
@@ -231,7 +247,7 @@ impl LocalPasteApp {
         } else if self.paste_picker_open {
             PASTE_PICKER_INPUT_ID
         } else if self.shortcut_help_open {
-            "shortcut_help_query"
+            SHORTCUT_HELP_QUERY_ID
         } else {
             return;
         };
@@ -412,11 +428,11 @@ impl LocalPasteApp {
                 let previous_query = self.shortcut_help_query.clone();
                 ui.horizontal(|ui| {
                     let focus_requested = self.shortcut_help_focus_requested
-                        && super::focus_visible_query(ui, egui::Id::new("shortcut_help_query"));
+                        && super::focus_visible_query(ui, egui::Id::new(SHORTCUT_HELP_QUERY_ID));
                     let response = ui.add_sized(
                         [ui.available_width() - 84.0, ui.spacing().interact_size.y],
                         egui::TextEdit::singleline(&mut self.shortcut_help_query)
-                            .id(egui::Id::new("shortcut_help_query"))
+                            .id(egui::Id::new(SHORTCUT_HELP_QUERY_ID))
                             .muted_hint("Search shortcuts...")
                             .return_key(None),
                     );
