@@ -270,6 +270,19 @@ fn native_close_keeps_failed_body_or_metadata_available_for_repair() {
         } else {
             assert_eq!(app.active_snapshot(), "oversize");
         }
+        let saved = app.selected_paste.clone().unwrap();
+        for label in ["Discard edits…", "Discard unsaved edits"] {
+            let output = run_discovery_frame_once(app, &ctx, vec![]);
+            assert_eq!(app.draft_status(), SaveStatus::Dirty);
+            let position = rendered_label_center(&output, label);
+            click_primary(position, None, |events| {
+                run_discovery_frame_once(app, &ctx, events)
+            });
+        }
+        assert_eq!(app.active_snapshot(), saved.content);
+        assert_eq!(app.edit_tags, saved.tags.join(", "));
+        assert_eq!(app.draft_status(), SaveStatus::Saved);
+        assert!(!app.save_failed);
     }
 }
 
