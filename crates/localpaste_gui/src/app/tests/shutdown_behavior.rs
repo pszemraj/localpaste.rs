@@ -281,6 +281,96 @@ fn native_close_drains_ordered_discovery_input_before_persisting() {
 }
 
 #[test]
+fn native_close_cannot_outlive_a_failed_transition() {
+    for failure in ["restore", "disconnect", "outgoing save"] {
+        let (mut harness, events) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        if failure == "outgoing save" {
+            app.mark_dirty();
+            app.create_new_paste();
+            let CoreCmd::CreatePaste { request_id, .. } = recv_cmd(&harness.cmd_rx) else {
+                panic!("missing create");
+            };
+            app.apply_event(CoreEvent::PasteCreated {
+                request_id: Some(request_id),
+                paste: Paste::new(String::new(), "New".into()),
+            });
+            events
+                .send(CoreEvent::Error {
+                    source: crate::backend::CoreErrorSource::SaveContent,
+                    message: "save failed".into(),
+                })
+                .unwrap();
+        } else {
+            app.version_ui.history_restore_in_flight_paste_id = Some("alpha".into());
+            if failure == "disconnect" {
+                drop(events);
+            } else {
+                events
+                    .send(CoreEvent::PasteVersionRestoreFailed {
+                        id: "alpha".into(),
+                        message: "restore failed".into(),
+                    })
+                    .unwrap();
+            }
+        }
+        let input = native_close_input(if failure == "outgoing save" {
+            vec![egui::Event::Text("keep me".into())]
+        } else {
+            Vec::new()
+        });
+        let output = run_full_update_with_input(app, &ctx, input);
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(
+            commands.contains(&egui::ViewportCommand::CancelClose),
+            "{failure}"
+        );
+        assert!(
+            !commands.contains(&egui::ViewportCommand::Close),
+            "{failure}"
+        );
+        assert!(app.deferred_close_started_at.is_none(), "{failure}");
+        assert_eq!(app.has_queued_editor_input(), failure == "outgoing save");
+    }
+}
+
+#[test]
+fn minimized_close_honors_pending_work_without_a_ui_pass() {
+    for work in ["backup", "restore", "input"] {
+        let (mut harness, _events) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        let mut input = native_close_input(Vec::new());
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .minimized = Some(true);
+        match work {
+            "backup" => app.backup_pending = true,
+            "restore" => app.version_ui.history_restore_in_flight_paste_id = Some("alpha".into()),
+            _ => {
+                app.create_new_paste();
+                input.events.push(egui::Event::Text("queued".into()));
+            }
+        }
+        app.raw_input_hook(&ctx, &mut input);
+        let output = ctx.run_logic(&input, |ctx| {
+            app.logic(ctx, &mut eframe::Frame::_new_kittest());
+        });
+        assert!(
+            output
+                .viewport_commands
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|commands| commands.contains(&egui::ViewportCommand::CancelClose)),
+            "{work}"
+        );
+        assert!(app.deferred_close_started_at.is_none());
+    }
+}
+
+#[test]
 fn native_close_is_canceled_when_a_queued_editor_fails() {
     for failure in ["content", "metadata", "load", "missing", "disconnect"] {
         for same_frame in [false, true] {

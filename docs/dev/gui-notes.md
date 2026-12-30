@@ -183,7 +183,7 @@ The palette offers Duplicate once the selected paste body has loaded. It copies 
 
 The palette, picker, and help are mutually exclusive. Their query owns the keyboard. `Escape` or the toggle shortcut returns focus to the originating input if it still exists. Input batched around transitions keeps arrival order. `Enter` applies the preceding query before routing later input, and commands that open another workflow keep that workflow's focus.
 
-Closing the window waits for retained input or an active restore before [saving on exit](../architecture.md#gui-save-pipeline). If a prerequisite save or load fails, the wait exceeds two seconds, or a backup is in progress, the window stays open. Close it again after checking the draft. A Cut must reach the clipboard before the app saves its deletion. If input is still queued when the app saves on exit, it applies only the edits before the first pending Cut.
+Closing the window waits for retained input or an active restore before [saving on exit](../architecture.md#gui-save-pipeline). The window stays open if a prerequisite save, load or restore fails, the wait exceeds two seconds, or a backup is in progress. If the window is minimized or occluded, closing is canceled while any of that work is pending. Close it again after checking the draft. A Cut must reach the clipboard before the app saves its deletion. If input is still queued when the app saves on exit, it applies only the edits before the first pending Cut.
 
 Discovery blocks background New, Paste into Editor, Save, Delete, sidebar focus, and Properties shortcuts. It also cancels delayed **Paste as new paste** replies. Commands chosen in the palette remain available. See [Diff and History restrictions](#diff-and-history-workflows).
 

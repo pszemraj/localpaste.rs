@@ -74,8 +74,10 @@ impl LocalPasteApp {
             self.status = None;
         }
         self.prune_expired_toasts(now);
-        let closing_with_input =
-            self.has_queued_editor_input() && ctx.input(|i| i.viewport().close_requested());
+        // A reply can release the restore fence or discard queued input. Arm
+        // the close first so a matching failure can cancel this request too.
+        self.defer_native_close(ctx);
+        let closing = self.deferred_close_started_at.is_some();
         loop {
             match self.backend.evt_rx.try_recv() {
                 Ok(event) => self.apply_event(event),
@@ -86,9 +88,7 @@ impl LocalPasteApp {
                 }
             }
         }
-        // Successful loads retain input until the UI pass. A failure in
-        // this same frame can discard it before close deferral even starts.
-        if closing_with_input && !self.has_queued_editor_input() {
+        if closing && self.deferred_close_started_at.is_none() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.poll_export_result();

@@ -18,34 +18,70 @@ impl LocalPasteApp {
             .is_some_and(|opening| !opening.input_batches.is_empty())
     }
 
-    /// Defers a native close until accepted input finishes in the live UI.
+    fn close_awaits_editor(&self) -> bool {
+        self.restore_transition_active()
+            || !self.deferred_discovery_events.is_empty()
+            || self.has_queued_editor_input()
+    }
+
+    /// Handle a native close before draining replies, even on logic-only frames.
     ///
     /// eframe exits after the close-request frame unless it emits `CancelClose`;
     /// requesting a repaint alone cannot preserve input queued for later frames.
     /// Live replay preserves widget ownership and delivers clipboard output before
     /// saving a cut. A stalled load cancels closing without discarding its input.
-    pub(super) fn finish_deferred_close(&mut self, ctx: &egui::Context) {
-        if self.backup_pending && ctx.input(|input| input.viewport().close_requested()) {
+    pub(super) fn defer_native_close(&mut self, ctx: &egui::Context) {
+        if !self.backup_pending && !self.close_awaits_editor() {
+            return;
+        }
+        // Consume this request once. A UI action can also start work later
+        // in the frame, but must not rearm a close canceled by an error.
+        let Some(visible) = ctx.input_mut(|input| {
+            let viewport = input.raw.viewports.get_mut(&egui::ViewportId::ROOT)?;
+            if !viewport.close_requested() {
+                return None;
+            }
+            viewport
+                .events
+                .retain(|event| *event != egui::ViewportEvent::Close);
+            Some(viewport.visible() != Some(false))
+        }) else {
+            return;
+        };
+        if self.backup_pending {
+            self.deferred_close_started_at = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.notify(
                 "Database backup in progress. Close again once it finishes.",
                 None,
             );
-            return;
-        }
-        let pending_input = self.restore_transition_active()
-            || !self.deferred_discovery_events.is_empty()
-            || self.has_queued_editor_input();
-        if !pending_input {
-            if self.deferred_close_started_at.take().is_some() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        } else if self.deferred_close_started_at.is_some()
-            || ctx.input(|input| input.viewport().close_requested())
-        {
-            let started = self
-                .deferred_close_started_at
+        } else if !visible || self.repair_has_queued_input() {
+            // Without a UI pass we cannot replay edits or publish a Cut.
+            self.deferred_close_started_at = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.notify(
+                "Close canceled. Check the pending edits before closing.",
+                None,
+            );
+        } else {
+            self.deferred_close_started_at
                 .get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// Complete a deferred close only after the last live editor pass.
+    pub(super) fn finish_deferred_close(&mut self, ctx: &egui::Context) {
+        self.defer_native_close(ctx);
+        let Some(started) = self.deferred_close_started_at else {
+            return;
+        };
+        if self.backup_pending || self.repair_has_queued_input() {
+            self.deferred_close_started_at = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        } else if !self.close_awaits_editor() {
+            self.deferred_close_started_at = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
             if started.elapsed() >= SHUTDOWN_SAVE_FLUSH_TIMEOUT {
                 self.deferred_close_started_at = None;
                 self.notify(if self.restore_transition_active() {
