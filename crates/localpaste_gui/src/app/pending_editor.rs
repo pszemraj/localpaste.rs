@@ -36,12 +36,12 @@ pub(super) struct PendingEditorOpen {
     pub(super) phase: EditorOpenPhase,
 }
 
-/// Input belongs to the target until the outgoing save needs a repair.
+/// Input belongs to the target unless the user returns to the outgoing draft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EditorOpenPhase {
     Opening,
-    /// A Save immediately following queued edits still covers those edits.
-    SaveFailed,
+    /// Save retries a failed outgoing save or target lock and covers queued edits.
+    AwaitingRetry,
     /// Interaction with the outgoing draft keeps subsequent retries on it.
     Repairing,
     /// Only this loaded editor epoch may consume the queued input.
@@ -54,7 +54,7 @@ impl PendingEditorOpen {
     pub(super) fn waiting_for_retry(&self) -> bool {
         matches!(
             self.phase,
-            EditorOpenPhase::SaveFailed | EditorOpenPhase::Repairing
+            EditorOpenPhase::AwaitingRetry | EditorOpenPhase::Repairing
         )
     }
 

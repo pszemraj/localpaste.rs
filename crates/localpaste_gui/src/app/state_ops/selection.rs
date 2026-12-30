@@ -2,6 +2,8 @@
 
 use super::*;
 
+const LOCK_FAILED: &str = "Lock acquire failed; close and reopen the paste.";
+
 impl LocalPasteApp {
     /// Creates a new empty paste.
     pub(in crate::app) fn create_new_paste(&mut self) {
@@ -91,7 +93,7 @@ impl LocalPasteApp {
                 }
                 EditorOpenTarget::Created(_) | EditorOpenTarget::Append(_) => {
                     if opening.phase == EditorOpenPhase::Opening {
-                        opening.phase = EditorOpenPhase::SaveFailed;
+                        opening.phase = EditorOpenPhase::AwaitingRetry;
                     }
                     // Wait for another edit or explicit Save before retrying.
                     self.last_edit_at = None;
@@ -265,6 +267,7 @@ impl LocalPasteApp {
         if self.selected_id.as_deref() != Some(id.as_str()) {
             if !self.acquire_paste_lock(id.as_str()) {
                 self.pending_editor_open = None;
+                self.notify(LOCK_FAILED, None);
                 return;
             }
             if let Some(prev) = self.selected_id.replace(id.clone()) {
@@ -310,23 +313,37 @@ impl LocalPasteApp {
     /// Switches the selection to `id` and requests its body, transferring a matching pending pin.
     ///
     /// # Returns
-    /// `true` when the target lock was acquired and its load was dispatched.
+    /// `true` when the load was dispatched or the editor open is waiting for a retry.
     pub(super) fn apply_selection_now(&mut self, id: String) -> bool {
         // Acquire target lock before releasing current selection lock so failed
         // switches never drop the currently editable paste unexpectedly.
         if !self.acquire_paste_lock(id.as_str()) {
+            if let Some(opening) = self
+                .pending_editor_open
+                .as_mut()
+                .filter(|opening| opening.id() == Some(id.as_str()))
+            {
+                self.deferred_close_started_at = None;
+                // An API write can still own the target after the outgoing
+                // save succeeds. Retry the locked read before replaying edits.
+                if matches!(
+                    opening.target,
+                    EditorOpenTarget::Created(_) | EditorOpenTarget::Append(_)
+                ) {
+                    opening.phase = EditorOpenPhase::AwaitingRetry;
+                    self.queue_pending_selection(id);
+                    self.notify(
+                        "Could not lock the target paste. Save to retry or Escape to discard queued input.",
+                        None,
+                    );
+                    return true;
+                }
+                self.pending_editor_open = None;
+            }
             if self.pending_picker_selection_pin.as_deref() == Some(id.as_str()) {
                 self.pending_picker_selection_pin = None;
             }
-            if self
-                .pending_editor_open
-                .as_ref()
-                .is_some_and(|opening| opening.id() == Some(id.as_str()))
-            {
-                // A failed target must not keep capturing editor input.
-                self.deferred_close_started_at = None;
-                self.pending_editor_open = None;
-            }
+            self.notify(LOCK_FAILED, None);
             return false;
         }
         self.cancel_pending_delete();

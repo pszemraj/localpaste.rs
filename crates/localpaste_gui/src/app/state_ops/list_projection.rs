@@ -127,13 +127,13 @@ impl LocalPasteApp {
             return;
         }
         if self.pending_editor_open.as_ref().is_some_and(|opening| {
-            !opening.input_batches.is_empty()
+            (opening.waiting_for_retry() || !opening.input_batches.is_empty())
                 && opening.id().is_some_and(|id| {
                     self.selected_id.as_deref() == Some(id)
                         || self.pending_selection_id.as_deref() == Some(id)
                 })
         }) {
-            // A projection can omit a paste that still exists and owns accepted input.
+            // A refresh must not discard queued input or trigger an implicit retry.
             return;
         }
         if let Some(pending) = self.pending_selection_id.clone() {

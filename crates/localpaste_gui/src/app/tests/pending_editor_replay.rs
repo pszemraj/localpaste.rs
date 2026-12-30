@@ -57,6 +57,141 @@ fn finish_switch_after_retry(h: &mut TestHarness, ctx: &egui::Context) {
 }
 
 #[test]
+fn busy_new_paste_keeps_typing_that_starts_after_lock_refusal_until_escape() {
+    let (mut h, _events) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    let app = &mut h.app;
+    app.focus_editor_next = true;
+    one_frame(app, &ctx, vec![]);
+    app.create_new_paste();
+    let CoreCmd::CreatePaste { request_id, .. } = recv_cmd(&h.cmd_rx) else {
+        panic!("missing create");
+    };
+    let paste = Paste::new(String::new(), "New".into());
+    let locks = app.locks.clone();
+    let mutation = locks.begin_mutation([paste.id.as_str()], None).unwrap();
+    app.apply_event(CoreEvent::PasteCreated {
+        request_id: Some(request_id),
+        paste,
+    });
+    drop(mutation);
+    // The API refresh can arrive before the first keystroke. Only the
+    // user's retry should transfer the editor and release the original lock.
+    app.apply_event(CoreEvent::PasteList { items: vec![] });
+    assert_eq!(app.selected_id.as_deref(), Some("alpha"));
+    one_frame(app, &ctx, vec![egui::Event::Text("target".into())]);
+    assert!(app.repair_has_queued_input());
+    assert_eq!(app.active_snapshot(), "content");
+    one_frame(
+        app,
+        &ctx,
+        vec![key_event(egui::Key::Escape, egui::Modifiers::NONE)],
+    );
+    assert!(app.pending_editor_open.is_none());
+    assert!(app.pending_selection_id.is_none());
+    assert!(h.cmd_rx.is_empty());
+}
+
+#[test]
+fn busy_target_retries_queued_edits_against_the_committed_body() {
+    for (append, dirty) in [(false, true), (false, false), (true, true)] {
+        let (mut h, _events) = make_app_with_event_tx();
+        let app = &mut h.app;
+        let ctx = egui::Context::default();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("db");
+        let db = Database::new(path.to_str().unwrap()).unwrap();
+        db.pastes
+            .create(app.selected_paste.as_ref().unwrap())
+            .unwrap();
+        let locks = app.locks.clone();
+        let mut backend = crate::backend::spawn_backend_with_locks_and_owner(
+            db.share().unwrap(),
+            10 * 1024 * 1024,
+            locks.clone(),
+            app.lock_owner_id.clone(),
+        );
+        // Forward each command separately to hold the API reservation across
+        // exactly the reply that attempts to transfer the editor lock.
+        let forward = || {
+            backend.cmd_tx.send(recv_cmd(&h.cmd_rx)).unwrap();
+            backend.evt_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        };
+        assert!(app.acquire_paste_lock("alpha"));
+        if dirty {
+            set_active_content(app, "outgoing");
+            app.mark_dirty();
+        }
+        let (target, reply) = if append {
+            let other = Paste::new("old".into(), "Other".into());
+            db.pastes.create(&other).unwrap();
+            app.upsert_cached_paste_summary(&other);
+            assert!(app.select_paste(other.id.clone()));
+            app.paste_into_editor(&ctx, vec!["queued".into()]);
+            (other.id, forward())
+        } else {
+            app.create_new_paste();
+            one_frame(app, &ctx, vec![egui::Event::Text("queued".into())]);
+            let created = forward();
+            let CoreEvent::PasteCreated { paste, .. } = &created else {
+                panic!("missing created paste");
+            };
+            let id = paste.id.clone();
+            if dirty {
+                app.apply_event(created);
+                (id, forward())
+            } else {
+                (id, created)
+            }
+        };
+        let mutation = locks.begin_mutation([target.as_str()], None).unwrap();
+        app.apply_event(reply);
+        assert!(
+            app.has_queued_editor_input(),
+            "append={append}, dirty={dirty}"
+        );
+        assert_eq!(app.pending_selection_id.as_ref(), Some(&target));
+        assert!(locks.is_locked("alpha").unwrap());
+        one_frame(app, &ctx, vec![egui::Event::Text("!".into())]);
+        assert_eq!(
+            app.active_snapshot(),
+            if dirty { "outgoing" } else { "content" }
+        );
+        assert!(h.cmd_rx.is_empty());
+        let update = serde_json::from_value(serde_json::json!({"content": "API"})).unwrap();
+        db.pastes.update(&target, update, None).unwrap().unwrap();
+        drop(mutation);
+
+        one_frame(app, &ctx, vec![command_key_event(egui::Key::S)]);
+        assert!(locks.is_locked(&target).unwrap());
+        assert!(!locks.is_locked("alpha").unwrap());
+        app.apply_event(forward());
+        for _ in 0..3 {
+            one_frame(app, &ctx, vec![]);
+        }
+        let expected = if append { "API\nqueued!" } else { "APIqueued!" };
+        assert_eq!(app.active_snapshot(), expected);
+        app.apply_event(forward());
+        assert_eq!(app.save_status, SaveStatus::Saved);
+        assert!(h.cmd_rx.is_empty());
+        backend
+            .shutdown_and_join(true, Duration::from_secs(5))
+            .unwrap();
+        drop(backend);
+        drop(db);
+        let reopened = Database::new(path.to_str().unwrap()).unwrap();
+        assert_eq!(
+            reopened.pastes.get(&target).unwrap().unwrap().content,
+            expected
+        );
+        assert_eq!(
+            reopened.pastes.get("alpha").unwrap().unwrap().content,
+            if dirty { "outgoing" } else { "content" }
+        );
+    }
+}
+
+#[test]
 fn a_save_error_cannot_split_typing_across_two_pastes() {
     for prefix in ["", "newno"] {
         let (mut h, _events) = make_app_with_event_tx();

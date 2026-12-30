@@ -411,7 +411,7 @@ struct InputTraceFrame<'a> {
 }
 
 impl LocalPasteApp {
-    fn acquire_paste_lock(&mut self, id: &str) -> bool {
+    fn acquire_paste_lock(&self, id: &str) -> bool {
         match self.locks.acquire(id, &self.lock_owner_id) {
             Ok(()) => true,
             Err(err) => {
@@ -419,7 +419,6 @@ impl LocalPasteApp {
                     "failed to acquire paste lock '{}' for GUI owner: {}",
                     id, err
                 );
-                self.notify("Lock acquire failed; close and reopen the paste.", None);
                 false
             }
         }
