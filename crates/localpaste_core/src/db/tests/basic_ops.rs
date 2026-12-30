@@ -148,9 +148,22 @@ fn content_update_respects_version_interval_and_hash_dedupe() {
         (db, temp_dir)
     });
 
-    let paste = Paste::new("v1".to_string(), "interval-gate".to_string());
+    let paste = Paste::new(String::new(), "interval-gate".to_string());
     let paste_id = paste.id.clone();
     db.pastes.create(&paste).expect("create");
+
+    update_existing_paste(
+        &db,
+        &paste_id,
+        update_request(Some("v1"), None, None, None),
+        "first save from an empty paste",
+    );
+    assert!(db
+        .pastes
+        .list_versions(&paste_id, None)
+        .expect("list versions")
+        .expect("paste exists")
+        .is_empty());
 
     let updated = update_existing_paste(
         &db,
@@ -168,13 +181,26 @@ fn content_update_respects_version_interval_and_hash_dedupe() {
     assert_eq!(
         versions_after_fast_update.len(),
         1,
-        "first content update should persist exactly one pre-update snapshot"
+        "first replacement of a nonempty body should archive that body"
+    );
+    let snapshot = db
+        .pastes
+        .get_version(&paste_id, versions_after_fast_update[0].version_id_ms)
+        .expect("load snapshot")
+        .expect("snapshot exists");
+    assert_eq!(snapshot.content, "v1");
+
+    update_existing_paste(
+        &db,
+        &paste_id,
+        update_request(Some("v3"), None, None, None),
+        "second replacement within the interval",
     );
 
     let _same_content = update_existing_paste(
         &db,
         &paste_id,
-        update_request(Some("v2"), None, None, None),
+        update_request(Some("v3"), None, None, None),
         "same-content update",
     );
     let versions_after_same_content = db
@@ -183,9 +209,8 @@ fn content_update_respects_version_interval_and_hash_dedupe() {
         .expect("list versions")
         .expect("paste exists");
     assert_eq!(
-        versions_after_same_content.len(),
-        1,
-        "hash-equal updates must not create snapshots"
+        versions_after_same_content, versions_after_fast_update,
+        "fast and hash-equal updates must not create snapshots"
     );
 }
 

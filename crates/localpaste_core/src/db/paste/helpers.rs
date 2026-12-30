@@ -128,10 +128,19 @@ impl<'txn, 'id> PasteVersionHistory<'txn, 'id> {
         now: DateTime<Utc>,
         interval: Option<u64>,
     ) -> Result<bool, AppError> {
+        if interval.is_some() && content.is_empty() {
+            return Ok(false);
+        }
         let latest = self.versions.first();
         let next = next_version_meta_for_content(content, language, manual, now, latest);
         let record = match interval {
-            Some(min_secs) => should_record_version(latest, &next, min_secs),
+            // Keep any existing empty snapshots readable without letting them
+            // use up the time window for recording a real body.
+            Some(min_secs) => should_record_version(
+                self.versions.iter().find(|version| version.len != 0),
+                &next,
+                min_secs,
+            ),
             None => !latest.is_some_and(|last| {
                 last.content_hash == next.content_hash
                     && last.language == next.language
