@@ -44,6 +44,38 @@ fn default_history_keeps_rapidly_replaced_bodies_across_reopen() {
 }
 
 #[test]
+fn restoring_a_cleared_paste_keeps_the_latest_nonempty_edits() {
+    let _env = env_lock().lock().unwrap();
+    let (_dir, path) = crate::test_support::setup_temp_db_path("restore");
+    let db = with_db_init_test_lock(|| {
+        let _interval = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "0");
+        let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "2");
+        Database::new(&path).unwrap()
+    });
+    let paste = Paste::new("A".into(), "restore after clear".into());
+    let id = &paste.id;
+    db.pastes.create(&paste).unwrap();
+    let edit = |body| {
+        let request = update_request(Some(body), None, None, None);
+        update_existing_paste(&db, id, request, "edit")
+    };
+    edit("");
+    let target = db.pastes.list_versions(id, None).unwrap().unwrap()[0].version_id_ms;
+    let restored = db.pastes.restore_version(id, target, 10, None).unwrap();
+    assert_eq!(restored.unwrap().content, "A");
+    edit("B");
+    edit("C");
+    drop(db);
+    let db = open_test_database(&path);
+    let versions = db.pastes.list_versions(id, None).unwrap().unwrap();
+    assert_eq!(versions.len(), 2);
+    for (v, expected) in versions.iter().zip(["B", "A"]) {
+        let record = db.pastes.get_version(id, v.version_id_ms).unwrap().unwrap();
+        assert_eq!(record.content, expected);
+    }
+}
+
+#[test]
 fn create_starts_without_stored_version_snapshots() {
     let (db, _temp) = setup_test_db();
     let paste = Paste::new("hello".to_string(), "initial-version".to_string());

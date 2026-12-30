@@ -113,30 +113,32 @@ pub(crate) fn encode_version_meta_list(items: &[VersionMeta]) -> Result<Vec<u8>,
 /// Returns whether a new version should be persisted.
 ///
 /// # Arguments
-/// - `latest`: Most recent persisted version metadata.
+/// - `history`: Persisted versions in newest-first order.
 /// - `next`: Candidate next metadata row.
 /// - `min_interval_secs`: Minimum elapsed seconds required between snapshots.
 ///
 /// # Returns
 /// `true` when `next` should be persisted.
 pub(crate) fn should_record_version(
-    latest: Option<&VersionMeta>,
+    history: &[VersionMeta],
     next: &VersionMeta,
     min_interval_secs: u64,
 ) -> bool {
-    let Some(latest) = latest else {
-        return true;
-    };
-    if latest.content_hash == next.content_hash {
+    // An empty recovery snapshot counts as a distinct revision for retention,
+    // but it must not consume the interval for archiving a nonempty body.
+    if history
+        .first()
+        .is_some_and(|last| last.content_hash == next.content_hash)
+    {
         return false;
     }
+    let Some(latest) = history.iter().find(|version| version.len != 0) else {
+        return true;
+    };
 
-    let elapsed_secs = next
-        .created_at
-        .signed_duration_since(latest.created_at)
-        .num_seconds();
-    // A clock correction must not suspend history until the wall clock catches up.
-    elapsed_secs < 0 || elapsed_secs as u64 >= min_interval_secs
+    // Check the sign before rounding a subsecond clock correction to zero.
+    let elapsed = next.created_at.signed_duration_since(latest.created_at);
+    elapsed < chrono::Duration::zero() || elapsed.num_seconds() as u64 >= min_interval_secs
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -169,10 +171,14 @@ mod tests {
         let future = DateTime::from_timestamp(3_600, 0).unwrap();
         let corrected = DateTime::from_timestamp(42, 0).unwrap();
         let last = next_version_meta_for_content("one", None, false, future, None);
+        let subsecond = future - chrono::Duration::milliseconds(500);
+        let earlier = next_version_meta_for_content("two", None, false, subsecond, Some(&last));
+        let history = std::slice::from_ref(&last);
+        assert!(should_record_version(history, &earlier, 300));
         let next = next_version_meta_for_content("two", None, false, corrected, Some(&last));
-        assert!(should_record_version(Some(&last), &next, 300));
+        assert!(should_record_version(history, &next, 300));
         assert!(next.version_id_ms > last.version_id_ms);
         let identical = next_version_meta_for_content("one", None, false, corrected, Some(&last));
-        assert!(!should_record_version(Some(&last), &identical, 300));
+        assert!(!should_record_version(history, &identical, 300));
     }
 }
