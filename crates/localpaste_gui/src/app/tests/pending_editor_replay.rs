@@ -452,35 +452,98 @@ fn escape_during_a_failed_switch_never_types_the_canceled_prefix_into_the_old_dr
     assert!(h.app.pending_selection_id.is_none());
 }
 
+/// Start an autosave on the repaired draft and withhold the worker's reply.
+fn autosaving_repair(h: &mut TestHarness, ctx: &egui::Context) -> Paste {
+    switch_waiting_for_save(h, ctx, "queued");
+    let app = &mut h.app;
+    fail_outgoing_save(app);
+    click_primary(
+        virtual_editor_focus_support::editor_body_click_pos(),
+        None,
+        |events| one_frame(app, ctx, events),
+    );
+    one_frame(
+        app,
+        ctx,
+        vec![
+            command_key_event(egui::Key::A),
+            egui::Event::Text("fixed".into()),
+        ],
+    );
+    assert_eq!(app.active_snapshot(), "fixed");
+    app.last_edit_at = Some(Instant::now() - app.autosave_delay);
+    app.maybe_autosave();
+    assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual { id, .. } if id == "alpha"));
+    let mut saved = app.selected_paste.clone().unwrap();
+    saved.content = "fixed".into();
+    saved
+}
+
+/// Deliver the requested paste and verify the two ordered input batches.
+fn assert_replacement_after_retry(h: &mut TestHarness, ctx: &egui::Context) {
+    let CoreCmd::GetPaste {
+        id,
+        selection_epoch,
+    } = recv_cmd(&h.cmd_rx)
+    else {
+        panic!("missing load after retry");
+    };
+    assert_eq!(id, "new");
+    let mut paste = Paste::new(String::new(), "New".into());
+    paste.id = id;
+    h.app.apply_event(CoreEvent::PasteLoaded {
+        paste,
+        selection_epoch,
+    });
+    one_frame(&mut h.app, ctx, vec![]);
+    assert_eq!(h.app.active_snapshot(), "queued");
+    one_frame(&mut h.app, ctx, vec![]);
+    assert_eq!(h.app.active_snapshot(), "replacement");
+}
+
 #[test]
-fn repairing_the_outgoing_draft_waits_for_explicit_save_or_escape_after_autosave() {
-    for (cancel, from_palette) in [(false, false), (false, true), (true, false)] {
+fn retry_during_autosave_transfers_later_typing_before_the_reply() {
+    for failed in [false, true] {
         let (mut h, _events) = make_app_with_event_tx();
         let ctx = egui::Context::default();
-        switch_waiting_for_save(&mut h, &ctx, "queued");
+        let mut saved = autosaving_repair(&mut h, &ctx);
         let app = &mut h.app;
-        fail_outgoing_save(app);
-        click_primary(
-            virtual_editor_focus_support::editor_body_click_pos(),
-            None,
-            |events| one_frame(app, &ctx, events),
-        );
+        one_frame(app, &ctx, vec![egui::Event::Text("!".into())]);
+        one_frame(app, &ctx, vec![command_key_event(egui::Key::S)]);
+        assert!(h.cmd_rx.is_empty());
         one_frame(
             app,
             &ctx,
             vec![
                 command_key_event(egui::Key::A),
-                egui::Event::Text("fixed".into()),
+                egui::Event::Text("replacement".into()),
             ],
         );
-        assert_eq!(app.active_snapshot(), "fixed");
-        app.last_edit_at = Some(Instant::now() - app.autosave_delay);
-        app.maybe_autosave();
+        assert_eq!(app.active_snapshot(), "fixed!");
+        if failed {
+            fail_outgoing_save(app);
+        } else {
+            app.apply_event(CoreEvent::PasteSaved {
+                paste: saved.clone(),
+            });
+        }
         assert!(
-            matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual { id, .. } if id == "alpha")
+            matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual { id, content }
+            if id == "alpha" && content == "fixed!")
         );
-        let mut saved = app.selected_paste.clone().unwrap();
-        saved.content = "fixed".into();
+        saved.content = "fixed!".into();
+        app.apply_event(CoreEvent::PasteSaved { paste: saved });
+        assert_replacement_after_retry(&mut h, &ctx);
+    }
+}
+
+#[test]
+fn repairing_the_outgoing_draft_waits_for_explicit_save_or_escape_after_autosave() {
+    for (cancel, from_palette) in [(false, false), (false, true), (true, false)] {
+        let (mut h, _events) = make_app_with_event_tx();
+        let ctx = egui::Context::default();
+        let saved = autosaving_repair(&mut h, &ctx);
+        let app = &mut h.app;
         app.apply_event(CoreEvent::PasteSaved { paste: saved });
         assert_eq!(app.selected_id.as_deref(), Some("alpha"));
         assert!(h.cmd_rx.is_empty());
@@ -527,17 +590,7 @@ fn repairing_the_outgoing_draft_waits_for_explicit_save_or_escape_after_autosave
                 assert_eq!(app.active_snapshot(), "fixed");
                 one_frame(app, &ctx, vec![]);
             }
-            assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::GetPaste { id, .. } if id == "new"));
-            let mut paste = Paste::new(String::new(), "New".into());
-            paste.id = "new".into();
-            app.apply_event(CoreEvent::PasteLoaded {
-                paste,
-                selection_epoch: app.active_buffer_epoch,
-            });
-            one_frame(app, &ctx, vec![]);
-            assert_eq!(app.active_snapshot(), "queued");
-            one_frame(app, &ctx, vec![]);
-            assert_eq!(app.active_snapshot(), "replacement");
+            assert_replacement_after_retry(&mut h, &ctx);
         }
     }
 }

@@ -11,10 +11,12 @@ impl LocalPasteApp {
                 && (self.metadata_request_changed() || self.language_and_body_changed()))
         {
             self.queued_save_epoch = Some(self.active_buffer_epoch);
-            return;
+        } else {
+            self.save_now();
+            self.save_metadata_now();
         }
-        self.save_now();
-        self.save_metadata_now();
+        // Only the write waits for the previous reply. Input after a retry
+        // already belongs to the target, even on the next native frame.
         self.resume_failed_switch();
     }
 
