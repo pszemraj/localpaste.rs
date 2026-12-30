@@ -242,6 +242,8 @@ impl LocalPasteApp {
     }
 
     fn force_enqueue_dirty_shutdown_snapshots(&mut self) {
+        // A draft that matches the loaded row can still undo a queued write.
+        self.metadata_dirty |= self.metadata_request_changed();
         if self.language_and_body_changed() {
             // Queue the final choice explicitly even if it reverses a pending pin.
             self.metadata_dirty = true;

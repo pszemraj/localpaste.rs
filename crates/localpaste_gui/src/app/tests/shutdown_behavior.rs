@@ -10,6 +10,7 @@ fn on_exit_flushes_dirty_content_and_metadata() {
         Diff,
         StaleAcks,
         MissingAcks,
+        RevertedTags,
     }
 
     for (case, body, title) in [
@@ -18,6 +19,7 @@ fn on_exit_flushes_dirty_content_and_metadata() {
         (Exit::Diff, "overlay-exit-content", "overlay-exit-name"),
         (Exit::StaleAcks, "exit-newer-content", "new-name"),
         (Exit::MissingAcks, "shutdown-final-content", "shutdown-name"),
+        (Exit::RevertedTags, "shutdown-cleared-tags", "shutdown-name"),
     ] {
         let (mut harness, evt_tx) = make_app_with_event_tx();
         let app = &mut harness.app;
@@ -38,18 +40,28 @@ fn on_exit_flushes_dirty_content_and_metadata() {
             }
             Exit::History => app.version_ui.history_modal_open = true,
             Exit::Diff => app.version_ui.diff_modal_open = true,
-            Exit::StaleAcks | Exit::MissingAcks => {
+            Exit::StaleAcks | Exit::MissingAcks | Exit::RevertedTags => {
+                if matches!(case, Exit::RevertedTags) {
+                    app.edit_tags.clear();
+                }
                 app.save_request_revision = None;
                 app.metadata_save_request = Some(MetadataDraftSnapshot {
                     includes_body: false,
                     name: "old-name".into(),
                     language: None,
                     language_is_manual: false,
-                    tags_csv: String::new(),
+                    tags_csv: if matches!(case, Exit::RevertedTags) {
+                        "removed".into()
+                    } else {
+                        String::new()
+                    },
                 });
             }
         }
-        app.save_in_flight = matches!(case, Exit::StaleAcks | Exit::MissingAcks);
+        app.save_in_flight = matches!(
+            case,
+            Exit::StaleAcks | Exit::MissingAcks | Exit::RevertedTags
+        );
         app.metadata_save_in_flight = app.save_in_flight;
         if matches!(case, Exit::StaleAcks) {
             std::thread::spawn(move || {
@@ -90,7 +102,11 @@ fn on_exit_flushes_dirty_content_and_metadata() {
         assert_eq!(language.as_deref(), Some("rust"));
         assert_eq!(language_is_manual, Some(true));
         assert!(folder_id.is_none());
-        assert_eq!(tags, Some(vec!["one".to_string(), "two".to_string()]));
+        if matches!(case, Exit::RevertedTags) {
+            assert_eq!(tags, Some(Vec::new()));
+        } else {
+            assert_eq!(tags, Some(vec!["one".to_string(), "two".to_string()]));
+        }
         drop(harness);
         if matches!(case, Exit::Ordinary) {
             assert!(

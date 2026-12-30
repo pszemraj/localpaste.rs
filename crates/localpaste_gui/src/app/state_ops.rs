@@ -688,10 +688,17 @@ impl LocalPasteApp {
     /// Replacement tags, including an empty list for an explicit clear.
     pub(super) fn edited_tags(&self) -> Option<Vec<String>> {
         let tags = parse_tags_csv(&self.edit_tags);
-        self.selected_paste
+        let changed = self
+            .selected_paste
             .as_ref()
-            .is_none_or(|paste| tags != paste.tags)
-            .then_some(tags)
+            .is_none_or(|paste| tags != paste.tags);
+        // A final shutdown write can follow a still-unacknowledged tag change.
+        // Reverting to the loaded values must explicitly undo that write.
+        let supersedes = self
+            .metadata_save_request
+            .as_ref()
+            .is_some_and(|sent| tags != parse_tags_csv(&sent.tags_csv));
+        (changed || supersedes).then_some(tags)
     }
 
     /// Copies persisted paste metadata into editable metadata fields.
