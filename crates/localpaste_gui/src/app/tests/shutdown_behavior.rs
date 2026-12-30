@@ -344,11 +344,32 @@ fn native_close_drains_ordered_discovery_input_before_persisting() {
 
 #[test]
 fn native_close_cannot_outlive_a_failed_transition() {
-    for failure in ["restore", "disconnect", "outgoing save"] {
+    for failure in ["restore", "disconnect", "outgoing save", "create"] {
         let (mut harness, events) = make_app_with_event_tx();
         let app = &mut harness.app;
         let ctx = egui::Context::default();
-        if failure == "outgoing save" {
+        if failure == "create" {
+            app.create_new_paste_with_content("only copy".into());
+            let CoreCmd::CreatePaste {
+                request_id,
+                content,
+            } = recv_cmd(&harness.cmd_rx)
+            else {
+                panic!("missing create");
+            };
+            let output = run_full_update_with_input(app, &ctx, native_close_input(vec![]));
+            assert!(output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::CancelClose));
+            assert!(app.deferred_close_started_at.is_some());
+            events
+                .send(CoreEvent::PasteCreateFailed {
+                    request_id,
+                    content,
+                    message: "disk full".into(),
+                })
+                .unwrap();
+        } else if failure == "outgoing save" {
             app.mark_dirty();
             app.create_new_paste();
             let CoreCmd::CreatePaste { request_id, .. } = recv_cmd(&harness.cmd_rx) else {
@@ -393,7 +414,20 @@ fn native_close_cannot_outlive_a_failed_transition() {
             "{failure}"
         );
         assert!(app.deferred_close_started_at.is_none(), "{failure}");
-        assert_eq!(app.has_queued_editor_input(), failure == "outgoing save");
+        assert_eq!(
+            app.has_queued_editor_input(),
+            matches!(failure, "outgoing save" | "create")
+        );
+        if failure == "create" {
+            assert!(app.repair_has_queued_input());
+            run_discovery_frame_once(
+                app,
+                &ctx,
+                vec![key_event(egui::Key::Escape, egui::Modifiers::NONE)],
+            );
+            assert!(!app.has_queued_editor_input());
+            assert_eq!(app.active_snapshot(), "content");
+        }
     }
 }
 

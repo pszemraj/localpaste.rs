@@ -1,6 +1,7 @@
 //! Selection switching, deferral behind pending saves, and edit-lock handoff.
 
 use super::*;
+use crate::app::EditorInputBatch;
 
 const LOCK_FAILED: &str = "Lock acquire failed; close and reopen the paste.";
 
@@ -19,21 +20,63 @@ impl LocalPasteApp {
             self.set_mutation_shortcut_blocked_status();
             return;
         }
-        self.create_request_id = self.create_request_id.wrapping_add(1);
-        let request_id = self.create_request_id;
-        if self.send_backend_cmd_or_status(
-            CoreCmd::CreatePaste {
-                request_id,
-                content,
-            },
-            "Create failed: backend unavailable.",
-        ) {
+        if let Some(request_id) = self.request_creation(content) {
             self.clear_pending_selection_request();
             self.pending_editor_open = Some(PendingEditorOpen::new(
                 EditorOpenTarget::Creating(request_id),
                 Vec::new(),
             ));
         }
+    }
+
+    /// # Returns
+    /// A fresh request ID only if the worker accepted the command.
+    fn request_creation(&mut self, content: String) -> Option<u64> {
+        self.create_request_id = self.create_request_id.wrapping_add(1);
+        let request_id = self.create_request_id;
+        self.send_backend_cmd_or_status(
+            CoreCmd::CreatePaste {
+                request_id,
+                content,
+            },
+            "Create failed: backend unavailable.",
+        )
+        .then_some(request_id)
+    }
+
+    /// Keep a failed New request separate from the currently open draft. Retrying
+    /// with an empty destination lets the user shorten an oversized clipboard body.
+    ///
+    /// # Arguments
+    /// - `request_id`: Worker request that failed, possibly superseded by a later New.
+    /// - `content`: Original body returned by the worker.
+    /// - `message`: Failure to show alongside the retry instructions.
+    pub(super) fn handle_failed_creation(
+        &mut self,
+        request_id: u64,
+        content: String,
+        message: String,
+    ) {
+        if let Some(opening) = self
+            .pending_editor_open
+            .as_mut()
+            .filter(|opening| opening.target == EditorOpenTarget::Creating(request_id))
+        {
+            self.deferred_close_started_at = None;
+            if !content.is_empty() {
+                opening
+                    .input_batches
+                    .push_front(EditorInputBatch::Native(vec![egui::Event::Paste(content)]));
+            }
+            if !opening.input_batches.is_empty() {
+                opening.target = EditorOpenTarget::FailedCreation;
+                opening.phase = EditorOpenPhase::AwaitingRetry;
+                self.notify(message, None);
+                return;
+            }
+            self.pending_editor_open = None;
+        }
+        self.notify(message, None);
     }
 
     /// Show a created or restored row in the current projection, rerunning active searches.
@@ -86,7 +129,7 @@ impl LocalPasteApp {
                 return;
             }
             match &opening.target {
-                EditorOpenTarget::Creating(_) => {
+                EditorOpenTarget::Creating(_) | EditorOpenTarget::FailedCreation => {
                     // Creation will initiate its own switch when the row arrives.
                     self.notify(message, None);
                     return;
@@ -409,6 +452,19 @@ impl LocalPasteApp {
 
     /// Explicit Save or reselection gives the queued editor ownership of subsequent typing.
     pub(in crate::app) fn resume_failed_switch(&mut self) {
+        if self
+            .pending_editor_open
+            .as_ref()
+            .is_some_and(|opening| opening.target == EditorOpenTarget::FailedCreation)
+        {
+            if let Some(request_id) = self.request_creation(String::new()) {
+                if let Some(opening) = self.pending_editor_open.as_mut() {
+                    opening.target = EditorOpenTarget::Creating(request_id);
+                    opening.phase = EditorOpenPhase::Opening;
+                }
+            }
+            return;
+        }
         if let Some(opening) = self.pending_editor_open.as_mut() {
             if opening.waiting_for_retry() {
                 opening.phase = EditorOpenPhase::Opening;

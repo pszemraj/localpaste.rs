@@ -20,6 +20,7 @@ impl LocalPasteApp {
 
     fn close_awaits_editor(&self) -> bool {
         self.restore_transition_active()
+            || self.creating_editor()
             || !self.deferred_discovery_events.is_empty()
             || self.has_queued_editor_input()
     }

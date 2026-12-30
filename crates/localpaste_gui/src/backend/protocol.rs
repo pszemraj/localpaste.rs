@@ -194,6 +194,12 @@ pub enum CoreEvent {
         request_id: Option<u64>,
         paste: Paste,
     },
+    /// A rejected creation returns its original body for explicit recovery.
+    PasteCreateFailed {
+        request_id: u64,
+        content: String,
+        message: String,
+    },
     /// Response confirming a paste was updated.
     PasteSaved { paste: Paste },
     /// Response confirming a paste was restored to a historical version.
@@ -258,7 +264,6 @@ pub enum CoreEvent {
 pub enum CoreErrorSource {
     Other,
     ListPastes,
-    CreatePaste(u64),
     SaveContent,
     SaveMetadata,
 }

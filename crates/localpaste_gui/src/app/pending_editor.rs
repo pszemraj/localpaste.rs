@@ -8,6 +8,8 @@ use super::*;
 pub(super) enum EditorOpenTarget {
     /// The worker has yet to assign a paste id.
     Creating(u64),
+    /// Retry creates an empty destination before replaying the rejected body.
+    FailedCreation,
     Created(String),
     /// Start the first clipboard payload on a new last line.
     Append(String),
@@ -90,7 +92,7 @@ impl PendingEditorOpen {
     /// The paste id once the backend has assigned it.
     pub(super) fn id(&self) -> Option<&str> {
         match &self.target {
-            EditorOpenTarget::Creating(_) => None,
+            EditorOpenTarget::Creating(_) | EditorOpenTarget::FailedCreation => None,
             EditorOpenTarget::Created(id)
             | EditorOpenTarget::Append(id)
             | EditorOpenTarget::Picker { id, .. } => Some(id),

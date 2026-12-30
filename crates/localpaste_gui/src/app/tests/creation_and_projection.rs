@@ -508,8 +508,9 @@ fn canceled_failed_and_superseded_creates_never_redirect_input() {
                     vec![key_event(egui::Key::Escape, egui::Modifiers::NONE)],
                 );
             }
-            "failed" => app.apply_event(CoreEvent::Error {
-                source: crate::backend::CoreErrorSource::CreatePaste(request_id),
+            "failed" => app.apply_event(CoreEvent::PasteCreateFailed {
+                request_id,
+                content: "clipboard ".into(),
                 message: "Create failed".into(),
             }),
             _ => {
@@ -523,6 +524,30 @@ fn canceled_failed_and_superseded_creates_never_redirect_input() {
         });
         assert_eq!(app.selected_id.as_deref(), Some("alpha"));
         assert_eq!(app.active_snapshot(), "content");
+        if outcome == "failed" {
+            assert!(app.repair_has_queued_input());
+            run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::S)]);
+            let CoreCmd::CreatePaste {
+                request_id: retry,
+                content,
+            } = recv_cmd(&harness.cmd_rx)
+            else {
+                panic!("retry should request a new destination")
+            };
+            assert_ne!(request_id, retry);
+            assert!(content.is_empty());
+            finish_creation(
+                app,
+                &harness.cmd_rx,
+                Paste::new(content, "new".into()),
+                Some(retry),
+            );
+            run_frames(4, || run_discovery_frame_once(app, &ctx, vec![]));
+            assert_eq!(app.active_snapshot(), "clipboard obsolete");
+            assert!(
+                matches!(recv_cmd(&harness.cmd_rx), CoreCmd::UpdatePasteVirtual { content, .. } if content == "clipboard obsolete")
+            );
+        }
         if outcome == "superseded" {
             let CoreCmd::CreatePaste {
                 request_id: second, ..
@@ -531,8 +556,9 @@ fn canceled_failed_and_superseded_creates_never_redirect_input() {
                 unreachable!()
             };
             assert_ne!(second, request_id);
-            app.apply_event(CoreEvent::Error {
-                source: crate::backend::CoreErrorSource::CreatePaste(request_id),
+            app.apply_event(CoreEvent::PasteCreateFailed {
+                request_id,
+                content: "stale".into(),
                 message: "stale".into(),
             });
             finish_creation(

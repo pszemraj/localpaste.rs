@@ -368,6 +368,13 @@ impl LocalPasteApp {
             CoreEvent::PasteCreated { paste, request_id } => {
                 self.apply_created_paste(paste, request_id);
             }
+            CoreEvent::PasteCreateFailed {
+                request_id,
+                content,
+                message,
+            } => {
+                self.handle_failed_creation(request_id, content, message);
+            }
             CoreEvent::PasteSaved { paste } => {
                 let paste_id = paste.id.clone();
                 let requested_revision = self.save_request_revision.take();
@@ -619,15 +626,6 @@ impl LocalPasteApp {
                 match source {
                     CoreErrorSource::ListPastes => {
                         self.finish_list_refresh();
-                        self.notify(message, None);
-                    }
-                    CoreErrorSource::CreatePaste(request_id) => {
-                        if self.pending_editor_open.as_ref().is_some_and(|opening| {
-                            opening.target == EditorOpenTarget::Creating(request_id)
-                        }) {
-                            self.pending_editor_open = None;
-                            self.deferred_close_started_at = None;
-                        }
                         self.notify(message, None);
                     }
                     CoreErrorSource::SaveMetadata if self.metadata_save_in_flight => {

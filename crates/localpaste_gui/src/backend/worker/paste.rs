@@ -115,11 +115,11 @@ fn handle_get_paste_for_route(state: &mut WorkerState, id: String, route: PasteL
 /// - `content`: Paste body content.
 pub(super) fn handle_create_paste(state: &mut WorkerState, request_id: u64, content: String) {
     if let Some(message) = paste_content_size_error(content.len(), state.max_paste_size) {
-        send_error(
-            &state.evt_tx,
-            CoreErrorSource::CreatePaste(request_id),
+        let _ = state.evt_tx.send(CoreEvent::PasteCreateFailed {
+            request_id,
+            content,
             message,
-        );
+        });
         return;
     }
     let paste = paste::Paste::new(content, naming::generate_name());
@@ -133,11 +133,11 @@ pub(super) fn handle_create_paste(state: &mut WorkerState, request_id: u64, cont
         }
         Err(err) => {
             error!("backend create failed: {}", err);
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::CreatePaste(request_id),
-                format!("Create failed: {}", err),
-            );
+            let _ = state.evt_tx.send(CoreEvent::PasteCreateFailed {
+                request_id,
+                content: paste.content,
+                message: format!("Create failed: {}", err),
+            });
         }
     }
 }

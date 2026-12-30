@@ -481,8 +481,13 @@ fn backend_rejects_oversize_create_and_update() {
         })
         .expect("send oversize create");
     match recv_event(&backend.evt_rx) {
-        CoreEvent::Error { source, message } => {
-            assert_eq!(source, CoreErrorSource::CreatePaste(1));
+        CoreEvent::PasteCreateFailed {
+            request_id,
+            content,
+            message,
+        } => {
+            assert_eq!(request_id, 1);
+            assert_eq!(content, "123456789");
             assert!(message.contains("maximum of 8 bytes"));
         }
         other => panic!("unexpected event: {:?}", other),
