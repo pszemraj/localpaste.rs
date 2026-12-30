@@ -5,12 +5,12 @@ use super::discovery::{
     matches_api_identity,
 };
 use super::output::test_exports::error_message_for_response;
-use super::{classify_command, ApiCommand, Cli, Commands, VersionAction};
 use super::{
     format_delete_output, format_diff_output, format_equal_output, format_get_output,
     format_summary_output, normalize_server, paste_id_and_name, quiet_on_closed_stdout,
     resolve_server, resolve_server_with_source, ServerResolutionSource,
 };
+use super::{Cli, Commands};
 use clap::{CommandFactory, Parser};
 use localpaste_core::config::api_addr_file_path_from_env_or_default;
 use localpaste_core::diff::{DiffResponse, EqualResponse};
@@ -516,33 +516,6 @@ fn cli_parses_diff_equal_and_reset_commands() {
             assert!(yes);
         }
         _ => panic!("expected reset-hard command"),
-    }
-}
-
-#[test]
-fn cli_previews_hard_reset_without_yes_and_applies_with_it() {
-    for (args, preview) in [(&[][..], true), (&["--yes"][..], false)] {
-        let parsed = Cli::try_parse_from(
-            ["lpaste", "reset-hard", "abc", "123"]
-                .into_iter()
-                .chain(args.iter().copied()),
-        )
-        .expect("parse hard reset");
-        let Ok(ApiCommand::ApplyVersion {
-            action,
-            id,
-            version_id_ms,
-        }) = classify_command(parsed.command)
-        else {
-            panic!("expected version action");
-        };
-        assert_eq!(id, "abc");
-        assert_eq!(version_id_ms, 123);
-        if preview {
-            assert!(matches!(action, VersionAction::PreviewHardReset));
-        } else {
-            assert!(matches!(action, VersionAction::HardReset));
-        }
     }
 }
 

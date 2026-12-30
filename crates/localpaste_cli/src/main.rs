@@ -789,7 +789,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let count = response["snapshots_to_remove"]
                     .as_u64()
                     .ok_or("Reset hard preview failed: response missing snapshot count")?;
-                if json {
+                let output = if json {
                     let result = serde_json::json!({
                         "paste_id": id,
                         "version_id_ms": version_id_ms,
@@ -798,17 +798,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "preview": true,
                         "requires_yes": true,
                     });
-                    writeln!(out, "{}", serde_json::to_string_pretty(&result)?)?;
+                    serde_json::to_string_pretty(&result)?
                 } else {
-                    writeln!(
-                        out,
+                    format!(
                         "Preview for paste {id} at version {version_id_ms}.\n\
                          A hard reset would remove {count} snapshots from history, including the selected snapshot.\n\
                          The current content and language would be replaced without a recovery snapshot.\n\
                          The count may change if history changes. Rerun with --yes to apply."
-                    )?;
-                }
-                out.flush()?;
+                    )
+                };
+                // Preserve the preview status even if its reader closes stdout early.
+                quiet_on_closed_stdout(
+                    writeln!(out, "{output}")
+                        .and_then(|()| out.flush())
+                        .map_err(Into::into),
+                )?;
                 std::process::exit(2);
             }
 
