@@ -117,6 +117,12 @@ impl LocalPasteApp {
     /// # Returns
     /// `true` when the backend command was queued or accepted for deferred dispatch, otherwise `false`.
     pub(super) fn send_delete_paste(&mut self, id: String) -> bool {
+        if (self.selected_id.as_deref() == Some(&id)
+            || self.pending_selection_id.as_deref() == Some(&id))
+            && self.block_discarding_queued_input()
+        {
+            return false;
+        }
         if self.mutation_shortcut_block_reason().is_some() {
             self.set_mutation_shortcut_blocked_status();
             return false;

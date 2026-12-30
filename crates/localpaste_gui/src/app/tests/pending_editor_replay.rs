@@ -212,6 +212,19 @@ fn repairing_the_outgoing_draft_waits_for_explicit_save_or_escape_after_autosave
         app.apply_event(CoreEvent::PasteSaved { paste: saved });
         assert_eq!(app.selected_id.as_deref(), Some("alpha"));
         assert!(h.cmd_rx.is_empty());
+        // After autosave the outgoing draft is clean, but abandoning the switch
+        // would still lose all the input the user typed for the new paste.
+        app.open_history_modal();
+        app.open_diff_modal();
+        assert!(!app.version_overlay_open());
+        app.delete_selected();
+        assert!(!app.send_delete_paste("new".into()));
+        app.create_new_paste();
+        assert!(!app.select_paste("other".into()));
+        assert!(!app.select_paste("alpha".into()));
+        assert!(h.cmd_rx.is_empty());
+        assert_eq!(app.pending_selection_id.as_deref(), Some("new"));
+        assert!(app.has_queued_editor_input());
         if cancel {
             one_frame(
                 app,

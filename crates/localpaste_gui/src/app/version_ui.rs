@@ -125,6 +125,9 @@ impl LocalPasteApp {
     }
 
     fn begin_version_overlay(&mut self) -> bool {
+        if self.block_discarding_queued_input() {
+            return false;
+        }
         if self.picker_delete_transition_active() {
             self.set_picker_delete_transition_blocked_status();
             return false;

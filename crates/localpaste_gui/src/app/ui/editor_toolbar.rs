@@ -348,7 +348,10 @@ impl LocalPasteApp {
                 requests.copy_link = true;
             }
             if ui
-                .add_enabled(!background_mutation_blocked, toolbar_button("Duplicate"))
+                .add_enabled(
+                    !background_mutation_blocked && !self.repair_has_queued_input(),
+                    toolbar_button("Duplicate"),
+                )
                 .clicked()
             {
                 requests.duplicate = true;

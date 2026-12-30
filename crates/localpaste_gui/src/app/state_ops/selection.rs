@@ -10,6 +10,9 @@ impl LocalPasteApp {
 
     /// Creates a new paste pre-populated with `content`.
     pub(in crate::app) fn create_new_paste_with_content(&mut self, content: String) {
+        if self.block_discarding_queued_input() {
+            return;
+        }
         if self.mutation_shortcut_block_reason().is_some() {
             self.set_mutation_shortcut_blocked_status();
             return;
@@ -193,6 +196,10 @@ impl LocalPasteApp {
         // invalidate the open modal context and, during restore, release the held lock too early.
         if self.selection_transition_block_reason().is_some() {
             self.set_selection_transition_blocked_status();
+            return false;
+        }
+        if self.pending_selection_id.as_deref() != Some(&id) && self.block_discarding_queued_input()
+        {
             return false;
         }
         if self.selected_id.as_deref() == Some(id.as_str()) {

@@ -144,6 +144,29 @@ impl PendingInput {
 }
 
 impl LocalPasteApp {
+    /// # Returns
+    /// Whether abandoning this failed switch would discard accepted editor input.
+    pub(super) fn repair_has_queued_input(&self) -> bool {
+        self.pending_editor_open
+            .as_ref()
+            .is_some_and(|opening| opening.waiting_for_retry() && !opening.input_batches.is_empty())
+    }
+
+    /// Protect the target's text while the outgoing paste remains editable.
+    ///
+    /// # Returns
+    /// Whether the caller must stop before replacing the queued editor.
+    pub(super) fn block_discarding_queued_input(&mut self) -> bool {
+        if !self.repair_has_queued_input() {
+            return false;
+        }
+        self.notify(
+            "Save to resume queued input or press Escape to discard it.",
+            None,
+        );
+        true
+    }
+
     /// Holds editor events with their accepted target until its load completes.
     pub(super) fn retain_pending_editor_input(&mut self, events: &mut Vec<egui::Event>) {
         if self.keyboard_overlay_open() {
