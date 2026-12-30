@@ -70,6 +70,39 @@ async fn test_paste_lifecycle() {
 }
 
 #[tokio::test]
+async fn test_shutdown_closes_a_stalled_request_body() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::time::{timeout, Duration};
+
+    let (server, _locks) = setup_test_server();
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", server.port()))
+        .await
+        .expect("connect stalled client");
+    stream.write_all(b"POST /api/paste HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 40\r\nExpect: 100-continue\r\n\r\n")
+        .await
+        .expect("send incomplete request");
+    let expected = b"HTTP/1.1 100 Continue\r\n\r\n";
+    let mut interim = [0; 25];
+    timeout(Duration::from_secs(5), stream.read_exact(&mut interim))
+        .await
+        .expect("server began reading the incomplete body")
+        .expect("read continue response");
+    assert_eq!(&interim, expected);
+
+    timeout(Duration::from_secs(5), server.shutdown())
+        .await
+        .expect("shutdown completed without waiting for the client");
+    let result = timeout(Duration::from_secs(1), stream.read(&mut interim))
+        .await
+        .expect("the server closed the stalled connection");
+    match result {
+        Ok(0) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("expected socket closure after shutdown, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn test_malformed_extractors_return_bad_request() {
     let (server, _locks) = setup_test_server();
 

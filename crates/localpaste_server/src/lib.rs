@@ -8,6 +8,7 @@ pub mod error;
 pub mod handlers;
 /// In-memory paste locks shared between GUI and API handlers.
 pub mod locks;
+mod serve;
 
 pub use embedded::EmbeddedServer;
 pub use localpaste_core::{config, db, models, naming, AppError, Config, Database, DEFAULT_PORT};
@@ -252,7 +253,7 @@ fn create_app_with_cors(state: AppState, allow_public_access: bool, listener_por
         )
 }
 
-/// Run the Axum server with graceful shutdown support.
+/// Run the Axum server with a bounded graceful shutdown for HTTP connections.
 ///
 /// # Arguments
 /// - `listener`: Bound TCP listener for the server.
@@ -264,7 +265,7 @@ fn create_app_with_cors(state: AppState, allow_public_access: bool, listener_por
 /// `Ok(())` when the server exits cleanly.
 ///
 /// # Errors
-/// Returns any I/O error produced by `axum::serve`.
+/// Listener accept errors are logged and retried internally.
 pub async fn serve_router(
     listener: tokio::net::TcpListener,
     state: AppState,
@@ -276,9 +277,8 @@ pub async fn serve_router(
         .map(|addr| addr.port())
         .unwrap_or(state.config.port);
     let app = create_app_with_cors(state, allow_public_access, listener_port);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal)
-        .await
+    serve::serve(listener, app, shutdown_signal).await;
+    Ok(())
 }
 
 #[cfg(test)]

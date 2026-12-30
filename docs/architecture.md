@@ -38,7 +38,7 @@ Both processes use the same [Axum routes and middleware](../crates/localpaste_se
 
 ### Headless topology
 
-`localpaste` binds the configured address and serves requests until shutdown. See [running the server as a service](deployment.md).
+`localpaste` binds the configured address and serves requests until shutdown. The shared HTTP server stops accepting connections on shutdown and gives active requests two seconds to drain before closing stalled connections. See [running the server as a service](deployment.md).
 
 ## Read and write paths
 
