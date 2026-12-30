@@ -102,7 +102,7 @@ fn staged_highlight_waits_for_idle_in_virtual_editor_mode() {
     let mut harness = make_app();
     insert_active_text(&mut harness.app, "x", 0);
     let active_revision = harness.app.active_revision();
-    let active_len = harness.app.active_text_chars();
+    let active_len = harness.app.active_text_len_bytes();
     harness.app.highlight_render = Some(HighlightRender {
         paste_id: "alpha".to_string(),
         revision: active_revision.saturating_sub(1),
@@ -156,7 +156,7 @@ fn staged_highlight_waits_for_idle_in_virtual_editor_mode() {
 fn staged_highlight_applies_immediately_without_current_render() {
     let mut harness = make_app();
     let active_revision = harness.app.active_revision();
-    let active_len = harness.app.active_text_chars();
+    let active_len = harness.app.active_text_len_bytes();
     harness.app.highlight_staged = Some(HighlightRender {
         paste_id: "alpha".to_string(),
         revision: active_revision,
@@ -187,8 +187,9 @@ fn staged_highlight_stale_matrix_drops_mismatched_revision_or_length_without_ver
     for (kind, expected_version) in cases {
         let mut harness = make_app();
         harness.app.highlight_version = expected_version;
+        set_active_content(&mut harness.app, r#"print("café 🦀")"#);
         let active_revision = harness.app.active_revision();
-        let active_len = harness.app.active_text_chars();
+        let active_len = harness.app.active_text_len_bytes();
 
         let mut staged = HighlightRender {
             paste_id: "alpha".to_string(),
@@ -202,14 +203,14 @@ fn staged_highlight_stale_matrix_drops_mismatched_revision_or_length_without_ver
             lines: vec![HighlightRenderLine::plain(active_len)],
         };
         assert!(staged
-            .current_line(active_revision, active_len, 0)
+            .current_line(&harness.app.virtual_editor_buffer, 0)
             .is_some());
         match kind {
             StaleKind::Revision => staged.revision = active_revision.saturating_add(1),
             StaleKind::TextLen => staged.text_len = active_len.saturating_add(1),
         }
         assert!(staged
-            .current_line(active_revision, active_len, 0)
+            .current_line(&harness.app.virtual_editor_buffer, 0)
             .is_none());
         harness.app.highlight_staged = Some(staged);
 
@@ -227,7 +228,7 @@ fn highlight_request_skips_when_staged_matches() {
     let render = HighlightRender {
         paste_id: "alpha".to_string(),
         revision: 0,
-        text_len: harness.app.active_text_chars(),
+        text_len: harness.app.active_text_len_bytes(),
         base_revision: None,
         base_text_len: None,
         language_hint: "py".to_string(),
@@ -360,7 +361,7 @@ fn queue_highlight_render_ignores_older_revision_when_current_exists() {
     harness.app.highlight_render = Some(HighlightRender {
         paste_id: "alpha".to_string(),
         revision: 9,
-        text_len: harness.app.active_text_chars(),
+        text_len: harness.app.active_text_len_bytes(),
         base_revision: None,
         base_text_len: None,
         language_hint: "py".to_string(),
@@ -371,7 +372,7 @@ fn queue_highlight_render_ignores_older_revision_when_current_exists() {
     harness.app.queue_highlight_render(HighlightRender {
         paste_id: "alpha".to_string(),
         revision: 4,
-        text_len: harness.app.active_text_chars(),
+        text_len: harness.app.active_text_len_bytes(),
         base_revision: None,
         base_text_len: None,
         language_hint: "py".to_string(),
@@ -398,7 +399,7 @@ fn paste_saved_keeps_existing_highlight_render() {
     harness.app.highlight_render = Some(HighlightRender {
         paste_id: "alpha".to_string(),
         revision: 42,
-        text_len: harness.app.active_text_chars(),
+        text_len: harness.app.active_text_len_bytes(),
         base_revision: None,
         base_text_len: None,
         language_hint: "py".to_string(),
@@ -461,7 +462,7 @@ fn apply_patch_sequence_and_collect_evictions(
     harness.app.highlight_render = Some(HighlightRender {
         paste_id: "alpha".to_string(),
         revision: base_revision,
-        text_len: harness.app.active_text_chars(),
+        text_len: harness.app.active_text_len_bytes(),
         base_revision: None,
         base_text_len: None,
         language_hint: "py".to_string(),
@@ -473,9 +474,9 @@ fn apply_patch_sequence_and_collect_evictions(
         harness.app.queue_highlight_patch(HighlightPatch {
             paste_id: "alpha".to_string(),
             revision: patch.revision,
-            text_len: harness.app.active_text_chars(),
+            text_len: harness.app.active_text_len_bytes(),
             base_revision: patch.base_revision,
-            base_text_len: harness.app.active_text_chars(),
+            base_text_len: harness.app.active_text_len_bytes(),
             language_hint: "py".to_string(),
             theme_key: "base16-mocha.dark".to_string(),
             total_lines: base_line_lens.len(),
@@ -496,7 +497,7 @@ fn queue_highlight_patch_prefers_latest_staged_base() {
     harness.app.highlight_render = Some(HighlightRender {
         paste_id: "alpha".to_string(),
         revision: 10,
-        text_len: harness.app.active_text_chars(),
+        text_len: harness.app.active_text_len_bytes(),
         base_revision: None,
         base_text_len: None,
         language_hint: "py".to_string(),
@@ -511,7 +512,7 @@ fn queue_highlight_patch_prefers_latest_staged_base() {
     harness.app.highlight_staged = Some(HighlightRender {
         paste_id: "alpha".to_string(),
         revision: 11,
-        text_len: harness.app.active_text_chars(),
+        text_len: harness.app.active_text_len_bytes(),
         base_revision: None,
         base_text_len: None,
         language_hint: "py".to_string(),
@@ -526,9 +527,9 @@ fn queue_highlight_patch_prefers_latest_staged_base() {
     harness.app.queue_highlight_patch(HighlightPatch {
         paste_id: "alpha".to_string(),
         revision: 12,
-        text_len: harness.app.active_text_chars(),
+        text_len: harness.app.active_text_len_bytes(),
         base_revision: 11,
-        base_text_len: harness.app.active_text_chars(),
+        base_text_len: harness.app.active_text_len_bytes(),
         language_hint: "py".to_string(),
         theme_key: "base16-mocha.dark".to_string(),
         total_lines: 3,
@@ -557,7 +558,7 @@ fn queue_highlight_patch_clears_only_matching_pending_request() {
         harness.app.highlight_staged = Some(HighlightRender {
             paste_id: "alpha".to_string(),
             revision: 11,
-            text_len: harness.app.active_text_chars(),
+            text_len: harness.app.active_text_len_bytes(),
             base_revision: None,
             base_text_len: None,
             language_hint: "py".to_string(),
@@ -572,7 +573,7 @@ fn queue_highlight_patch_clears_only_matching_pending_request() {
         harness.app.highlight_pending = Some(super::super::highlight::HighlightRequestMeta {
             paste_id: "alpha".to_string(),
             revision: pending_revision,
-            text_len: harness.app.active_text_chars(),
+            text_len: harness.app.active_text_len_bytes(),
             language_hint: "py".to_string(),
             theme_key: "base16-mocha.dark".to_string(),
         });
@@ -580,9 +581,9 @@ fn queue_highlight_patch_clears_only_matching_pending_request() {
         harness.app.queue_highlight_patch(HighlightPatch {
             paste_id: "alpha".to_string(),
             revision: 12,
-            text_len: harness.app.active_text_chars(),
+            text_len: harness.app.active_text_len_bytes(),
             base_revision: 11,
-            base_text_len: harness.app.active_text_chars(),
+            base_text_len: harness.app.active_text_len_bytes(),
             language_hint: "py".to_string(),
             theme_key: "base16-mocha.dark".to_string(),
             total_lines: 3,
@@ -611,7 +612,7 @@ fn queue_highlight_patch_requires_matching_base_revision_and_text_length() {
     app.highlight_render = Some(HighlightRender {
         paste_id: "alpha".to_string(),
         revision: 0,
-        text_len: app.active_text_chars(),
+        text_len: app.active_text_len_bytes(),
         base_revision: None,
         base_text_len: None,
         language_hint: "py".to_string(),
@@ -629,9 +630,9 @@ fn queue_highlight_patch_requires_matching_base_revision_and_text_length() {
     app.queue_highlight_patch(HighlightPatch {
         paste_id: "alpha".to_string(),
         revision,
-        text_len: app.active_text_chars(),
+        text_len: app.active_text_len_bytes(),
         base_revision: 4,
-        base_text_len: app.active_text_chars().saturating_add(99),
+        base_text_len: app.active_text_len_bytes().saturating_add(99),
         language_hint: "py".to_string(),
         theme_key: "base16-mocha.dark".to_string(),
         total_lines: 3,
@@ -769,7 +770,7 @@ fn apply_staged_highlight_patch_evicts_only_changed_virtual_editor_lines() {
     harness.app.highlight_render = Some(HighlightRender {
         paste_id: "alpha".to_string(),
         revision: 4,
-        text_len: harness.app.active_text_chars(),
+        text_len: harness.app.active_text_len_bytes(),
         base_revision: None,
         base_text_len: None,
         language_hint: "py".to_string(),
@@ -780,9 +781,9 @@ fn apply_staged_highlight_patch_evicts_only_changed_virtual_editor_lines() {
     harness.app.queue_highlight_patch(HighlightPatch {
         paste_id: "alpha".to_string(),
         revision: 5,
-        text_len: harness.app.active_text_chars(),
+        text_len: harness.app.active_text_len_bytes(),
         base_revision: 4,
-        base_text_len: harness.app.active_text_chars(),
+        base_text_len: harness.app.active_text_len_bytes(),
         language_hint: "py".to_string(),
         theme_key: "base16-mocha.dark".to_string(),
         total_lines: 3,

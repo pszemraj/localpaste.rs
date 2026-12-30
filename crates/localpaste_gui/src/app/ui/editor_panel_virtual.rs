@@ -280,11 +280,7 @@ impl LocalPasteApp {
                         let starts_line = row_in_line == 0;
                         let ends_line = row_in_line.saturating_add(1) >= line_visual_rows;
                         let render_line = options.highlight_render_match.and_then(|render| {
-                            render.current_line(
-                                self.active_revision(),
-                                self.active_text_chars(),
-                                line_idx,
-                            )
+                            render.current_line(&self.virtual_editor_buffer, line_idx)
                         });
                         if last_synced_line != Some(line_idx) {
                             self.virtual_galley_cache

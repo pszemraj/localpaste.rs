@@ -240,16 +240,14 @@ impl HighlightRender {
     /// Spans for this physical line when both the revision and body length still match.
     ///
     /// # Arguments
-    /// - `revision`: Active buffer revision.
-    /// - `len`: Active character count.
+    /// - `buffer`: Editor snapshot. The worker measures text and spans in UTF-8 bytes.
     /// - `line`: Zero-based physical line to shape.
     pub(super) fn current_line(
         &self,
-        revision: u64,
-        len: usize,
+        buffer: &super::RopeBuffer,
         line: usize,
     ) -> Option<&HighlightRenderLine> {
-        if self.revision == revision && self.text_len == len {
+        if self.revision == buffer.revision() && self.text_len == buffer.len_bytes() {
             self.lines.get(line)
         } else {
             None
