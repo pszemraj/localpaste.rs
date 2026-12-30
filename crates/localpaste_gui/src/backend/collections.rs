@@ -517,6 +517,11 @@ mod tests {
                 SidebarCollection::Config,
             ),
             (
+                "{\"name\":\"Ada\"}\n{\"name\":\"Grace\"}\n",
+                PasteKind::Config,
+                SidebarCollection::Config,
+            ),
+            (
                 "~~~sh\necho \"hello from the LocalPaste semantic classification fixture\"\n~~~",
                 PasteKind::Code,
                 SidebarCollection::Code,
@@ -569,7 +574,6 @@ mod tests {
         // Without a language these are too short to classify, so no content
         // kind claims them on a few words of evidence; the Short filter lists them.
         for content in [
-            "{\"name\":\"Ada\"}\n{\"name\":\"Grace\"}\n",
             "sudo systemctl restart nginx",
             "echo hello world",
             "INFO Starting the server",
@@ -588,9 +592,9 @@ mod tests {
         }
         for (content, kind) in [
             ("# install\napt install -y git curl", PasteKind::Other),
-            ("# build\nFOO=bar cargo build --release", PasteKind::Other),
+            ("# build\nFOO=bar cargo build --release", PasteKind::Code),
             ("# install\n> apt install -y git curl", PasteKind::Other),
-            ("# build\n> FOO=bar cargo build --release", PasteKind::Other),
+            ("# build\n> FOO=bar cargo build --release", PasteKind::Code),
             ("# Notes\nThis is a manual document.", PasteKind::Document),
             ("", PasteKind::Document),
             (" \n\t", PasteKind::Document),
@@ -610,7 +614,11 @@ mod tests {
                     cases.push((
                         paste,
                         kind,
-                        (kind == PasteKind::Document).then_some(SidebarCollection::Documents),
+                        match kind {
+                            PasteKind::Document => Some(SidebarCollection::Documents),
+                            PasteKind::Code => Some(SidebarCollection::Code),
+                            _ => None,
+                        },
                     ));
                 }
             }
