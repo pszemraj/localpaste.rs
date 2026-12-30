@@ -27,9 +27,7 @@ impl LocalPasteApp {
         // A deferred suffix and fresh native input came from different slices.
         self.retain_pending_editor_input([&mut events, &mut input.events]);
         events.append(&mut input.events);
-        let editor_focused = self.focus_editor_next
-            || self.virtual_editor_state.has_focus
-            || ctx.memory(|memory| memory.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID)));
+        let editor_focused = self.editor_owns_paste(ctx);
         let plain_creates = matches!(
             self.paste_as_new_intent,
             crate::app::PasteAsNewIntent::Requested(_)

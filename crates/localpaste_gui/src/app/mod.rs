@@ -451,6 +451,7 @@ impl eframe::App for LocalPasteApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         Self::stage_native_paste_shortcuts(input, &mut self.native_modifiers);
         self.stage_discovery_input(ctx, input);
+        self.stage_pending_append(ctx, &mut input.events);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -627,14 +628,11 @@ impl eframe::App for LocalPasteApp {
                     // A focused editor receives the native paste at its caret.
                     // Elsewhere the payload is appended to the open paste below.
                     // Read ownership live: a same-frame dismissal may return focus.
-                    let editor_focused = self.focus_editor_next
-                        || self.virtual_editor_state.has_focus
-                        || ctx.memory(|memory| memory.has_focus(focus_id));
                     if self.editor_shortcuts_blocked() {
                         if mutation_shortcut_blocked.is_some() {
                             self.set_mutation_shortcut_blocked_status();
                         }
-                    } else if !editor_focused {
+                    } else if !self.editor_owns_paste(ctx) {
                         self.cancel_paste_as_new_intent();
                         paste_into_editor_pressed = true;
                     }
@@ -702,20 +700,7 @@ impl eframe::App for LocalPasteApp {
         });
         if paste_into_editor_pressed {
             // The payloads belong to the open paste. Preserve every one in press order.
-            let texts = ctx.input_mut(|input| {
-                let mut texts = Vec::new();
-                input.events = std::mem::take(&mut input.events)
-                    .into_iter()
-                    .filter_map(|event| match event {
-                        egui::Event::Paste(text) => {
-                            texts.push(text);
-                            None
-                        }
-                        other => Some(other),
-                    })
-                    .collect();
-                texts
-            });
+            let texts = ctx.input_mut(|input| Self::take_paste_payloads(&mut input.events));
             self.paste_into_editor(ctx, texts);
         }
         if matches!(self.paste_as_new_intent, PasteAsNewIntent::Requested(_)) {

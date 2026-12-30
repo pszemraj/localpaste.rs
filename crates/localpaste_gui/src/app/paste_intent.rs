@@ -186,6 +186,55 @@ impl LocalPasteApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
     }
 
+    /// # Returns
+    /// Whether the focused editor takes Shift+Paste at its caret.
+    pub(super) fn editor_owns_paste(&self, ctx: &egui::Context) -> bool {
+        self.focus_editor_next
+            || self.virtual_editor_state.has_focus
+            || ctx.memory(|memory| memory.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID)))
+    }
+
+    /// Remove clipboard payloads, leaving shortcut markers for normal dispatch.
+    ///
+    /// # Returns
+    /// The text of each paste in event order.
+    pub(super) fn take_paste_payloads(events: &mut Vec<egui::Event>) -> Vec<String> {
+        let mut texts = Vec::new();
+        events.retain_mut(|event| {
+            if let egui::Event::Paste(text) = event {
+                texts.push(std::mem::take(text));
+                return false;
+            }
+            true
+        });
+        texts
+    }
+
+    /// Bind a staged Shift+Paste to the sidebar switch before polling save replies.
+    /// A failed outgoing save or busy target can otherwise cancel the switch and
+    /// redirect the clipboard text to the outgoing draft in this same frame.
+    ///
+    /// # Arguments
+    /// - `ctx`: Context holding the editor's keyboard focus.
+    /// - `events`: The current input slice after discovery and selection changes are separated.
+    pub(super) fn stage_pending_append(
+        &mut self,
+        ctx: &egui::Context,
+        events: &mut Vec<egui::Event>,
+    ) {
+        if self.pending_selection_id.is_some()
+            && self.pending_editor_open.is_none()
+            && !self.editor_shortcuts_blocked()
+            && !self.editor_owns_paste(ctx)
+            && events.iter().any(|event| {
+                shortcuts::runtime_shortcut_action(event)
+                    == Some(RuntimeShortcutAction::PasteIntoEditor)
+            })
+        {
+            self.paste_into_editor(ctx, Self::take_paste_payloads(events));
+        }
+    }
+
     /// Resolve the append target before staging or dispatching Shift+Paste.
     ///
     /// # Returns

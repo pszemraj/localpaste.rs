@@ -24,6 +24,24 @@ fn drain_cmds(harness: &TestHarness) -> Vec<CoreCmd> {
     harness.cmd_rx.try_iter().collect()
 }
 
+/// Build a body reply for a named row at the current selection epoch.
+fn load_reply(app: &LocalPasteApp, id: &str, name: &str, content: &str) -> CoreEvent {
+    let mut paste = Paste::new(content.into(), name.into());
+    paste.id = id.into();
+    CoreEvent::PasteLoaded {
+        paste,
+        selection_epoch: app.active_buffer_epoch,
+    }
+}
+
+fn beta_loaded(app: &LocalPasteApp) -> CoreEvent {
+    load_reply(app, "beta", "Beta", "beta body")
+}
+
+fn load_alpha(app: &mut LocalPasteApp, content: &str) {
+    app.apply_event(load_reply(app, "alpha", "Alpha", content));
+}
+
 #[test]
 fn command_shift_v_uses_caret_only_in_focused_editor_and_appends_elsewhere() {
     for focus in ["editor", "deactivated", "search"] {
@@ -102,12 +120,7 @@ fn command_shift_v_without_open_paste_appends_to_top_paste_after_load() {
         assert!(!cmds
             .iter()
             .any(|cmd| matches!(cmd, CoreCmd::CreatePaste { .. })));
-        let mut loaded = Paste::new(existing.into(), "Alpha".into());
-        loaded.id = "alpha".into();
-        harness.app.apply_event(CoreEvent::PasteLoaded {
-            paste: loaded,
-            selection_epoch: harness.app.active_buffer_epoch,
-        });
+        load_alpha(&mut harness.app, existing);
         run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
 
         let expected = match existing {
@@ -167,12 +180,7 @@ fn command_shift_v_on_load_keeps_the_caret_after_the_text_with_find_open() {
     run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
 
     press_paste_into_editor(&mut harness, &ctx, "clip");
-    let mut loaded = Paste::new("needle one\nneedle two".into(), "Alpha".into());
-    loaded.id = "alpha".into();
-    harness.app.apply_event(CoreEvent::PasteLoaded {
-        paste: loaded,
-        selection_epoch: harness.app.active_buffer_epoch,
-    });
+    load_alpha(&mut harness.app, "needle one\nneedle two");
     run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
     run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
 
@@ -193,20 +201,12 @@ fn command_shift_v_repeated_presses_append_each_payload_in_order() {
         let case = format!("loaded_first={loaded_first} same_batch={same_batch}");
         let (mut harness, _events) = make_app_with_event_tx();
         let ctx = egui::Context::default();
-        let load = |harness: &mut TestHarness| {
-            let mut loaded = Paste::new("existing".into(), "Alpha".into());
-            loaded.id = "alpha".into();
-            harness.app.apply_event(CoreEvent::PasteLoaded {
-                paste: loaded,
-                selection_epoch: harness.app.active_buffer_epoch,
-            });
-        };
         harness.app.selected_id = None;
         harness.app.selected_paste = None;
         harness.app.reset_virtual_editor("");
         if loaded_first {
             assert!(harness.app.select_paste("alpha".into()));
-            load(&mut harness);
+            load_alpha(&mut harness.app, "existing");
             run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
         }
 
@@ -226,7 +226,7 @@ fn command_shift_v_repeated_presses_append_each_payload_in_order() {
             press_paste_into_editor(&mut harness, &ctx, "second");
         }
         if !loaded_first {
-            load(&mut harness);
+            load_alpha(&mut harness.app, "existing");
             run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
             run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
         }
@@ -258,23 +258,15 @@ fn command_shift_v_after_switching_pastes_appends_whether_or_not_loaded() {
             .push(test_summary("beta", "Beta", None, 9));
         run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
         assert!(harness.app.select_paste("beta".into()));
-        let load = |harness: &mut TestHarness| {
-            let mut paste = Paste::new("beta body".into(), "Beta".into());
-            paste.id = "beta".into();
-            harness.app.apply_event(CoreEvent::PasteLoaded {
-                paste,
-                selection_epoch: harness.app.active_buffer_epoch,
-            });
-        };
         if loaded_first {
-            load(&mut harness);
+            harness.app.apply_event(beta_loaded(&harness.app));
             run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
             assert!(!harness.app.virtual_editor_state.has_focus);
         }
 
         press_paste_into_editor(&mut harness, &ctx, "clip");
         if !loaded_first {
-            load(&mut harness);
+            harness.app.apply_event(beta_loaded(&harness.app));
             run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
         }
 
@@ -313,12 +305,7 @@ fn command_shift_v_after_sidebar_release_in_the_same_batch_targets_the_clicked_p
         command,
         CoreCmd::UpdatePasteVirtual { id, .. } if id == "alpha"
     )));
-    let mut paste = Paste::new("beta body".into(), "Beta".into());
-    paste.id = "beta".into();
-    app.apply_event(CoreEvent::PasteLoaded {
-        paste,
-        selection_epoch: app.active_buffer_epoch,
-    });
+    app.apply_event(beta_loaded(app));
     run_discovery_frame_once(app, &ctx, vec![]);
     assert_eq!(app.active_snapshot(), "beta body\nclip");
 }
@@ -350,37 +337,90 @@ fn plain_paste_before_a_same_batch_sidebar_click_stays_in_the_focused_editor() {
     )));
 }
 
-#[test]
-fn command_shift_v_after_a_same_batch_sidebar_arrow_follows_the_new_selection() {
-    let (mut harness, _events) = make_app_with_event_tx();
-    let ctx = egui::Context::default();
-    let app = &mut harness.app;
+/// The arrow runs now and the clipboard payload runs in the next input slice.
+fn select_and_append(app: &mut LocalPasteApp, ctx: &egui::Context) {
     app.reset_virtual_editor("alpha body");
     app.all_pastes.push(test_summary("beta", "Beta", None, 9));
     app.pastes = app.all_pastes.clone().into();
-    run_discovery_frame_once(app, &ctx, vec![]);
+    run_discovery_frame_once(app, ctx, vec![]);
     assert!(!app.virtual_editor_state.has_focus);
-
     run_discovery_frame_once(
         app,
-        &ctx,
+        ctx,
         vec![
             key_event(egui::Key::ArrowDown, egui::Modifiers::NONE),
             egui::Event::ModifiersChanged(command_shift()),
             egui::Event::Paste("clip".into()),
         ],
     );
+}
+
+#[test]
+fn command_shift_v_after_a_same_batch_sidebar_arrow_follows_the_new_selection() {
+    let (mut harness, _events) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    let app = &mut harness.app;
+    select_and_append(app, &ctx);
     run_discovery_frame_once(app, &ctx, vec![]);
     assert_eq!(app.selected_id.as_deref(), Some("beta"));
-    let mut paste = Paste::new("beta body".into(), "Beta".into());
-    paste.id = "beta".into();
-    app.apply_event(CoreEvent::PasteLoaded {
-        paste,
-        selection_epoch: app.active_buffer_epoch,
-    });
+    app.apply_event(beta_loaded(app));
     run_discovery_frame_once(app, &ctx, vec![]);
 
     assert_eq!(app.active_snapshot(), "beta body\nclip");
+}
+
+#[test]
+fn deferred_shift_paste_keeps_the_sidebar_target_when_its_save_reply_arrives() {
+    for save_failed in [true, false] {
+        let (mut h, replies) = make_app_with_event_tx();
+        let app = &mut h.app;
+        let ctx = egui::Context::default();
+        app.mark_dirty();
+        select_and_append(app, &ctx);
+        assert!(
+            matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual { id, .. } if id == "alpha")
+        );
+        // The next frame drains this reply before rendering the deferred paste.
+        let locks = app.locks.clone();
+        let busy = (!save_failed).then(|| locks.begin_mutation(["beta"], None).unwrap());
+        let mut paste = app.selected_paste.clone().unwrap();
+        paste.content = app.active_snapshot();
+        let reply = if save_failed {
+            CoreEvent::Error {
+                source: crate::backend::CoreErrorSource::SaveContent,
+                message: "save failed".into(),
+            }
+        } else {
+            CoreEvent::PasteSaved {
+                paste: paste.clone(),
+            }
+        };
+        replies.send(reply).unwrap();
+        run_discovery_frame_once(app, &ctx, vec![]);
+        drop(busy);
+        assert_eq!(app.active_snapshot(), "alpha body");
+        assert_eq!(app.pending_selection_id.as_deref(), Some("beta"));
+        assert!(app.repair_has_queued_input());
+
+        let retry = vec![
+            egui::Event::Text("!".into()),
+            command_key_event(egui::Key::S),
+        ];
+        run_discovery_frame_once(app, &ctx, retry);
+        if save_failed {
+            assert!(
+                matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual { id, content } if id == "alpha" && content == "alpha body")
+            );
+            app.apply_event(CoreEvent::PasteSaved { paste });
+        }
+        assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::GetPaste { id, .. } if id == "beta"));
+        app.apply_event(beta_loaded(app));
+        run_frames(2, || run_discovery_frame_once(app, &ctx, vec![]));
+        assert_eq!(app.active_snapshot(), "beta body\nclip!");
+        assert!(
+            matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual { id, content } if id == "beta" && content == "beta body\nclip!")
+        );
+    }
 }
 
 #[test]
@@ -435,12 +475,7 @@ fn command_shift_v_replays_typing_and_save_after_loading_the_append_target() {
         .cmd_rx
         .try_iter()
         .any(|command| matches!(command, CoreCmd::GetPaste { id, .. } if id == "alpha")));
-    let mut paste = Paste::new("alpha body".into(), "Alpha".into());
-    paste.id = "alpha".into();
-    app.apply_event(CoreEvent::PasteLoaded {
-        paste,
-        selection_epoch: app.active_buffer_epoch,
-    });
+    load_alpha(app, "alpha body");
     run_discovery_frame_once(app, &ctx, vec![]);
     run_discovery_frame_once(app, &ctx, vec![]);
 
@@ -478,12 +513,7 @@ fn sidebar_search_refresh_cannot_discard_an_accepted_append() {
         );
         run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("!".into())]);
         let refresh = results(vec![alpha]);
-        let mut paste = Paste::new("beta body".into(), "Beta".into());
-        paste.id = "beta".into();
-        let load = CoreEvent::PasteLoaded {
-            paste,
-            selection_epoch: app.active_buffer_epoch,
-        };
+        let load = beta_loaded(app);
         let replies = if refresh_after_load {
             [load, refresh]
         } else {
@@ -533,12 +563,7 @@ fn command_shift_v_during_a_switch_deferred_by_a_save_appends_to_the_chosen_past
         .app
         .apply_event(CoreEvent::PasteSaved { paste: saved });
     assert_eq!(harness.app.selected_id.as_deref(), Some("beta"));
-    let mut beta = Paste::new("beta body".into(), "Beta".into());
-    beta.id = "beta".into();
-    harness.app.apply_event(CoreEvent::PasteLoaded {
-        paste: beta,
-        selection_epoch: harness.app.active_buffer_epoch,
-    });
+    harness.app.apply_event(beta_loaded(&harness.app));
     run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
 
     assert_eq!(harness.app.active_snapshot(), "beta body\nclip");
@@ -589,12 +614,7 @@ fn pending_append_survives_a_failed_outgoing_save_until_the_user_retries() {
     saved.id = "alpha".into();
     app.apply_event(CoreEvent::PasteSaved { paste: saved });
     assert_eq!(app.selected_id.as_deref(), Some("beta"));
-    let mut paste = Paste::new("beta body".into(), "Beta".into());
-    paste.id = "beta".into();
-    app.apply_event(CoreEvent::PasteLoaded {
-        paste,
-        selection_epoch: app.active_buffer_epoch,
-    });
+    app.apply_event(beta_loaded(app));
     run_discovery_frame_once(app, &ctx, vec![]);
 
     assert_eq!(app.active_snapshot(), "beta body\nclip");
@@ -622,12 +642,7 @@ fn command_shift_v_pending_append_is_dropped_when_selection_moves_elsewhere() {
     press_paste_into_editor(&mut harness, &ctx, "clip");
     assert!(harness.app.pending_editor_open.is_some());
     harness.app.select_paste("beta".into());
-    let mut loaded = Paste::new("beta body".into(), "Beta".into());
-    loaded.id = "beta".into();
-    harness.app.apply_event(CoreEvent::PasteLoaded {
-        paste: loaded,
-        selection_epoch: harness.app.active_buffer_epoch,
-    });
+    harness.app.apply_event(beta_loaded(&harness.app));
     run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
 
     assert!(harness.app.pending_editor_open.is_none());
