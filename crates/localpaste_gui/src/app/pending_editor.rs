@@ -495,7 +495,11 @@ impl LocalPasteApp {
 
     /// Replays the new editor's input only after all backend outcomes are reconciled.
     pub(super) fn replay_pending_editor_input(&mut self, ctx: &egui::Context) {
-        if self.editor_shortcuts_blocked() {
+        // A replayed Save can be waiting for a previous write. Let it take
+        // its snapshot before the next batch changes the live buffer.
+        if self.editor_shortcuts_blocked()
+            || self.queued_save_epoch == Some(self.active_buffer_epoch)
+        {
             return;
         }
         let Some(events) = self.take_ready_pending_editor_input() else {

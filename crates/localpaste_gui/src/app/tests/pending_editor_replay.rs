@@ -775,51 +775,88 @@ fn delayed_picker_open_replays_two_native_cuts_separately() {
 
 #[test]
 fn delayed_editor_save_dispatches_before_a_later_native_undo() {
-    let (mut harness, _events) = make_app_with_event_tx();
-    let ctx = egui::Context::default();
-    let app = &mut harness.app;
-    one_frame(
-        app,
-        &ctx,
-        vec![
-            command_key_event(egui::Key::N),
-            egui::Event::Text("first".into()),
-            command_key_event(egui::Key::S),
-        ],
-    );
-    let CoreCmd::CreatePaste {
-        request_id,
-        content,
-    } = recv_cmd(&harness.cmd_rx)
-    else {
-        panic!("expected a new paste request");
-    };
-    // The first batch's suffix is still deferred when the next batch arrives.
-    one_frame(app, &ctx, vec![command_key_event(egui::Key::Z)]);
-    let loaded = Paste::new(content, "New".into());
-    let target = loaded.id.clone();
-    app.apply_event(CoreEvent::PasteCreated {
-        request_id: Some(request_id),
-        paste: loaded.clone(),
-    });
-    app.apply_event(CoreEvent::PasteLoaded {
-        paste: loaded,
-        selection_epoch: app.active_buffer_epoch,
-    });
-    one_frame(app, &ctx, vec![]);
-    assert!(harness.cmd_rx.try_iter().any(|command| matches!(
-        command,
-        CoreCmd::UpdatePasteVirtual { id, content, .. }
-            if id == target && content == "first"
-    )));
-    app.apply_event(CoreEvent::Error {
-        source: crate::backend::CoreErrorSource::SaveContent,
-        message: "Save failed".into(),
-    });
-    assert_eq!(
-        app.status.as_ref().map(|status| status.text.as_str()),
-        Some("Save failed")
-    );
-    one_frame(app, &ctx, vec![]);
-    assert_eq!(app.active_snapshot(), "");
+    for (second_save, disconnect) in [(false, false), (true, false), (true, true)] {
+        let (mut harness, events) = make_app_with_event_tx();
+        let ctx = egui::Context::default();
+        let app = &mut harness.app;
+        one_frame(
+            app,
+            &ctx,
+            vec![
+                command_key_event(egui::Key::N),
+                egui::Event::Text("first".into()),
+                command_key_event(egui::Key::S),
+            ],
+        );
+        let CoreCmd::CreatePaste {
+            request_id,
+            content,
+        } = recv_cmd(&harness.cmd_rx)
+        else {
+            panic!("expected a new paste request");
+        };
+        // The first batch's suffix is still deferred when the next batch arrives.
+        if second_save {
+            one_frame(
+                app,
+                &ctx,
+                vec![
+                    command_key_event(egui::Key::A),
+                    egui::Event::Text("second".into()),
+                    command_key_event(egui::Key::S),
+                ],
+            );
+        }
+        one_frame(app, &ctx, vec![command_key_event(egui::Key::Z)]);
+        let loaded = Paste::new(content, "New".into());
+        let target = loaded.id.clone();
+        app.apply_event(CoreEvent::PasteCreated {
+            request_id: Some(request_id),
+            paste: loaded.clone(),
+        });
+        app.apply_event(CoreEvent::PasteLoaded {
+            paste: loaded,
+            selection_epoch: app.active_buffer_epoch,
+        });
+        one_frame(app, &ctx, vec![]);
+        assert!(harness.cmd_rx.try_iter().any(|command| matches!(
+            command,
+            CoreCmd::UpdatePasteVirtual { id, content, .. }
+                if id == target && content == "first"
+        )));
+        if second_save {
+            // Hold the first reply beyond the frame that would replay Undo.
+            one_frame(app, &ctx, vec![]);
+            one_frame(app, &ctx, vec![]);
+            assert_eq!(app.active_snapshot(), "second");
+            assert!(harness.cmd_rx.is_empty());
+            if disconnect {
+                drop(events);
+                one_frame(app, &ctx, vec![]);
+                assert_eq!(app.active_snapshot(), "first");
+                assert!(!app.has_queued_editor_input());
+                continue;
+            }
+            let mut saved = app.selected_paste.clone().unwrap();
+            saved.content = "first".into();
+            app.apply_event(CoreEvent::PasteSaved { paste: saved });
+            assert!(
+                matches!(recv_cmd(&harness.cmd_rx), CoreCmd::UpdatePasteVirtual { id, content }
+            if id == target && content == "second")
+            );
+        }
+        app.apply_event(CoreEvent::Error {
+            source: crate::backend::CoreErrorSource::SaveContent,
+            message: "Save failed".into(),
+        });
+        assert_eq!(
+            app.status.as_ref().map(|status| status.text.as_str()),
+            Some("Save failed")
+        );
+        one_frame(app, &ctx, vec![]);
+        assert_eq!(
+            app.active_snapshot(),
+            if second_save { "first" } else { "" }
+        );
+    }
 }
