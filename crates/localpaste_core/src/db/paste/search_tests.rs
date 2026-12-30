@@ -50,29 +50,33 @@ fn title_and_metadata_scopes_do_not_deserialize_canonical_bodies() {
     let raw = Arc::new(redb::Database::create(dir.path().join("test.redb")).unwrap());
     let db = PasteDb::new(raw.clone()).unwrap();
     let paste = Paste::new("payload".into(), "Find this title".into());
+    let readable = Paste::new("different payload".into(), "Readable body".into());
     db.create(&paste).unwrap();
+    db.create(&readable).unwrap();
     let txn = raw.begin_write().unwrap();
     txn.open_table(PASTES)
         .unwrap()
         .insert(paste.id.as_str(), &[255_u8][..])
         .unwrap();
     txn.commit().unwrap();
-    for scope in [SearchScope::Title, SearchScope::Metadata] {
+    for scope in [SearchScope::Title, SearchScope::Metadata, SearchScope::All] {
         let hits = db
             .search_scoped_with_options("title", 10, None, None, SearchOptions::default(), scope)
             .unwrap();
         assert_eq!(hits[0].id, paste.id);
     }
-    assert!(db
+    let hits = db
         .search_scoped_with_options(
             "payload",
             10,
             None,
             None,
             SearchOptions::default(),
-            SearchScope::Body
+            SearchScope::Body,
         )
-        .is_err());
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, readable.id);
 }
 
 #[test]
@@ -271,6 +275,39 @@ fn paste_search_respects_exact_match_and_top_k_ranking() {
                     .expect("search");
                 assert_eq!(results.len(), 1);
                 assert_eq!(results[0].id, strongest.id);
+
+                let phrase =
+                    Paste::new("Loss on validation is reported here".into(), "note".into());
+                let wrapped = Paste::new(
+                    "LOSS\n\ton validation is reported here".into(),
+                    "wrapped".into(),
+                );
+                db.pastes.create(&phrase).unwrap();
+                db.pastes.create(&wrapped).unwrap();
+                for index in 0..65 {
+                    let partial = Paste::new(
+                        "report unrelated results".into(),
+                        format!("log on run {index}"),
+                    );
+                    db.pastes.create(&partial).unwrap();
+                }
+                for scope in [SearchScope::All, SearchScope::Body] {
+                    let hits = db
+                        .pastes
+                        .search_scoped_with_options(
+                            "loss on validation",
+                            2,
+                            None,
+                            None,
+                            SearchOptions::default(),
+                            scope,
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        hits.iter().map(|meta| &meta.id).collect::<Vec<_>>(),
+                        [&phrase.id, &wrapped.id]
+                    );
+                }
             }
         }
     }

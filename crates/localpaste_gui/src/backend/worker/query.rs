@@ -480,7 +480,17 @@ const MATCH_EXCERPT_MATCH_CHARS: usize =
 /// The case policy mirrors canonical scoped search. The returned text is capped
 /// by character count so slicing never splits a Unicode scalar value.
 fn body_match_excerpt(content: &str, query: &str, case_sensitive: bool) -> Option<String> {
-    let range = search_match_ranges(content, query.trim(), case_sensitive).next()?;
+    let query = query.trim();
+    let range = search_match_ranges(content, query, case_sensitive)
+        .next()
+        .or_else(|| {
+            let query = if case_sensitive {
+                std::borrow::Cow::Borrowed(query)
+            } else {
+                std::borrow::Cow::Owned(query.to_lowercase())
+            };
+            localpaste_core::text::find_whitespace_folded_range(content, &query, case_sensitive)
+        })?;
     let before = &content[..range.start];
     let matched = &content[range.clone()];
     let after = &content[range.end..];
@@ -550,6 +560,15 @@ mod excerpt_tests {
             .expect("Unicode case-insensitive match");
         assert!(excerpt.contains("ÉCOLE"));
         assert!(!excerpt.contains('\n'));
+        assert_eq!(
+            body_match_excerpt(
+                "before\nLOSS\n\ton Validation after",
+                "loss on validation",
+                false
+            )
+            .as_deref(),
+            Some("before LOSS on Validation after")
+        );
         assert_eq!(
             search_match_ranges("before İ after", "i\u{307}", false).next(),
             Some(7..9)

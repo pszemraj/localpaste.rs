@@ -5,6 +5,15 @@ use super::helpers::{
 };
 use super::*;
 
+/// Order whole-query hits before metadata matches on individual terms.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum MatchQuality {
+    Partial,
+    BodyPhrase,
+    BodyLiteral,
+    TitleLiteral,
+}
+
 impl PasteDb {
     /// Search the full store with a caller filter and result projection.
     ///
@@ -25,7 +34,8 @@ impl PasteDb {
     /// Ranked projected rows that satisfy all filters, or no rows if canceled.
     ///
     /// # Errors
-    /// Returns storage or row-deserialization errors.
+    /// Returns storage or metadata-deserialization errors. An unreadable
+    /// canonical body is excluded from body matching.
     pub fn search_scoped_with_options<'a, T: 'a>(
         &self,
         query: &str,
@@ -67,33 +77,71 @@ impl PasteDb {
                 let Some(value) = pastes.get(key.value())? else {
                     continue;
                 };
-                Some(deserialize_paste(value.value())?.content)
+                match deserialize_paste(value.value()) {
+                    Ok(paste) => Some(paste.content),
+                    Err(error) => {
+                        tracing::warn!(paste_id = key.value(), %error, "Skipping unreadable search body");
+                        None
+                    }
+                }
             } else {
                 None
             };
             let body = body.as_deref();
             let literal_matches =
                 |text: &str| contains_search(text, &query.literal, query.case_sensitive);
-            let score = match scope {
-                SearchScope::Body => i32::from(body.is_some_and(literal_matches)),
-                SearchScope::Title => i32::from(literal_matches(&meta.name)) * 12,
-                SearchScope::Metadata => score_meta_match(&meta, &query, true),
+            let body_quality = || {
+                let body = body?;
+                if literal_matches(body) {
+                    Some(MatchQuality::BodyLiteral)
+                } else {
+                    crate::text::find_whitespace_folded_range(
+                        body,
+                        &query.literal,
+                        query.case_sensitive,
+                    )
+                    .map(|_| MatchQuality::BodyPhrase)
+                }
+            };
+            let (quality, score) = match scope {
+                SearchScope::Body => {
+                    let Some(quality) = body_quality() else {
+                        continue;
+                    };
+                    (quality, 1)
+                }
+                SearchScope::Title => (
+                    MatchQuality::TitleLiteral,
+                    i32::from(literal_matches(&meta.name)),
+                ),
+                SearchScope::Metadata => {
+                    (MatchQuality::Partial, score_meta_match(&meta, &query, true))
+                }
                 SearchScope::All => {
-                    let content_matches = body.is_some_and(literal_matches);
-                    // A literal body hit must not be counted again as derived metadata.
+                    let body_quality = body_quality();
+                    // A body hit must not be counted again as derived metadata.
                     // With sensitive matching, normalized body terms cannot add hits.
-                    let include_derived = !content_matches && !query.case_sensitive;
-                    score_meta_match(&meta, &query, include_derived).saturating_mul(10)
-                        + i32::from(content_matches)
+                    let include_derived = body_quality.is_none() && !query.case_sensitive;
+                    let score = score_meta_match(&meta, &query, include_derived)
+                        + i32::from(body_quality.is_some());
+                    let quality = if literal_matches(&meta.name) {
+                        MatchQuality::TitleLiteral
+                    } else {
+                        body_quality.unwrap_or(MatchQuality::Partial)
+                    };
+                    (quality, score)
                 }
             };
             if score > 0 {
-                push_ranked_top_k(&mut results, (score, meta.updated_at), limit, || {
-                    (filter.project)(meta, body)
-                });
+                push_ranked_top_k(
+                    &mut results,
+                    (quality, score, meta.updated_at),
+                    limit,
+                    || (filter.project)(meta, body),
+                );
             }
         }
-        results.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-        Ok(results.into_iter().map(|(_, _, item)| item).collect())
+        results.sort_by(|a, b| b.0.cmp(&a.0));
+        Ok(results.into_iter().map(|(_, item)| item).collect())
     }
 }

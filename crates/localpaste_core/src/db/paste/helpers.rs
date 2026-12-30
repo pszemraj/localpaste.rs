@@ -546,20 +546,20 @@ fn kind_matches_query(kind: PasteKind, query: &str, case_sensitive: bool) -> boo
 /// - `key`: Score and update time of this match.
 /// - `limit`: Maximum results retained.
 /// - `project`: Construct the payload if the candidate enters the ranking.
-pub(super) fn push_ranked_top_k<T>(
-    results: &mut Vec<(i32, DateTime<Utc>, T)>,
-    key: (i32, DateTime<Utc>),
+pub(super) fn push_ranked_top_k<K: Ord, T>(
+    results: &mut Vec<(K, T)>,
+    key: K,
     limit: usize,
     project: impl FnOnce() -> T,
 ) {
     if results.len() < limit {
-        results.push((key.0, key.1, project()));
+        results.push((key, project()));
         return;
     }
 
-    if let Some(worst) = results.iter_mut().min_by_key(|entry| (entry.0, entry.1)) {
-        if key > (worst.0, worst.1) {
-            *worst = (key.0, key.1, project());
+    if let Some(worst) = results.iter_mut().min_by(|a, b| a.0.cmp(&b.0)) {
+        if key > worst.0 {
+            *worst = (key, project());
         }
     }
 }

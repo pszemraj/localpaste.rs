@@ -154,7 +154,7 @@ Metadata search matches titles, tags, stored language, handles, terms, and the k
 
 The language filter always compares [normalized labels](#normalization-contract), so `cs` also lists pastes stored as `csharp`. Case-insensitive free-text search checks language aliases too. Case-sensitive free-text search compares substrings of the stored label.
 
-Title and Body scopes match literal substrings in the relevant field. In case-insensitive mode, an ASCII lowercase query folds ASCII letters. Other queries use Unicode lowercasing. The All scope combines literal body hits with metadata scoring. It suppresses derived handles, terms and kind labels when the body matches or case-sensitive mode is enabled. The paste picker builds excerpts for literal body hits in the All fields and Body scopes from the body in the same read snapshot used for ranking.
+Title and Body scopes match substrings in the relevant field. Body also matches consecutive complete query words across whitespace such as line wraps. In case-insensitive mode, an ASCII lowercase query folds ASCII letters. Other queries use Unicode lowercasing. All fields ranks a literal title hit first, then a literal body hit, then a body phrase across whitespace, then metadata matches. Within each group it uses metadata scoring, omitting derived handles, terms and kind labels when the body matches or case-sensitive mode is enabled. The paste picker builds body excerpts from the same read snapshot used for ranking.
 
 Search applies filters before ranking. The search keeps the best rows up to the limit and returns them by descending score and then most recent update. See the [CLI search examples](cli-gui-workflows.md#search-and-retrieve-pastes) and [read paths](architecture.md#read-and-write-paths).
 

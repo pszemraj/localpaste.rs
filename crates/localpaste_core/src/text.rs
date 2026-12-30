@@ -64,6 +64,48 @@ pub fn find_ascii_case_insensitive_range(content: &str, query_lower: &str) -> Op
         .map(|start| start..start + needle.len())
 }
 
+/// Find consecutive complete query words separated by any whitespace.
+///
+/// The fallback applies only to multiword queries after literal matching.
+/// Insensitive callers supply a lowercased query. As with literal matching,
+/// ASCII queries fold ASCII case only. Returns an original-text byte range.
+pub fn find_whitespace_folded_range(
+    content: &str,
+    query: &str,
+    case_sensitive: bool,
+) -> Option<Range<usize>> {
+    let mut query_words = query.split_whitespace();
+    let first = query_words.next()?;
+    query_words.clone().next()?;
+    let words_match = |word: &str, expected: &str| {
+        if case_sensitive {
+            word == expected
+        } else if query.is_ascii() {
+            word.eq_ignore_ascii_case(expected)
+        } else {
+            word.to_lowercase() == expected
+        }
+    };
+    let mut words = content.split_whitespace();
+    while let Some(word) = words.next() {
+        if !words_match(word, first) {
+            continue;
+        }
+        let mut candidates = words.clone();
+        let mut last = word;
+        if query_words.clone().all(|expected| {
+            candidates.next().is_some_and(|candidate| {
+                last = candidate;
+                words_match(candidate, expected)
+            })
+        }) {
+            let base = content.as_ptr() as usize;
+            return Some(word.as_ptr() as usize - base..last.as_ptr() as usize - base + last.len());
+        }
+    }
+    None
+}
+
 /// Return a byte-limited prefix without splitting a UTF-8 codepoint.
 ///
 /// # Arguments
