@@ -94,44 +94,10 @@ pub struct DerivedMeta {
 /// Persistable semantic retrieval metadata for metadata-only search and UI.
 pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
     let sample = sample_prefix(content);
-    // Environment assignments frequently hold credentials. Keep names
-    // discoverable without copying their values into tooltips or metadata.
-    let dotenv = language.is_some_and(|label| label.trim().eq_ignore_ascii_case("dotenv"));
-    let fenced_dotenv = crate::detection::standalone_fenced_block(content)
-        .filter(|(label, _)| label.eq_ignore_ascii_case("dotenv"));
-    let dotenv_sample = fenced_dotenv.map_or(sample, |(_, body)| sample_prefix(body));
-    if let Some(keys) = formats::dotenv_keys(dotenv_sample, dotenv || fenced_dotenv.is_some())
-        .or_else(|| formats::aws_profile_keys(sample))
-    {
-        let key_text = keys.join(" ");
-        let terms = extract_terms(&key_text, None);
-        return DerivedMeta {
-            kind: PasteKind::Config,
-            handle: synthesize_handle_from_terms(&terms),
-            terms,
-        };
+    if let Some(metadata) = formats::assignment_metadata(content, sample, language) {
+        return metadata;
     }
-    let kind = if language.is_none_or(|label| label.trim().is_empty())
-        && crate::detection::too_short_to_classify(content)
-    {
-        if crate::detection::looks_like_json_lines(content) {
-            PasteKind::Config
-        } else if looks_like_single_url(sample) {
-            PasteKind::Link
-        } else if logs::looks_like_runtime_log(sample) {
-            PasteKind::Log
-        } else {
-            PasteKind::Short
-        }
-    } else if sample.trim().is_empty() {
-        if is_document_language(language) {
-            PasteKind::Document
-        } else {
-            PasteKind::Other
-        }
-    } else {
-        classify_kind(content, sample, language)
-    };
+    let kind = retrieval_kind(content, sample, language);
     if sample.trim().is_empty() {
         return DerivedMeta {
             kind,
@@ -139,7 +105,9 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
         };
     }
 
-    if let Some(keys) = formats::credential_assignment_keys(sample) {
+    if let Some(keys) =
+        formats::credential_assignment_keys(sample).or_else(|| formats::export_keys(sample))
+    {
         let redacted = formats::redact_source_credentials(sample);
         if let Some(handle) = extract_definition_handle(&redacted, language) {
             return DerivedMeta {
@@ -189,6 +157,31 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
         kind,
         handle,
         terms,
+    }
+}
+
+/// Apply the short-content threshold before using the stored language or body structure.
+fn retrieval_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKind {
+    if language.is_none_or(|label| label.trim().is_empty())
+        && crate::detection::too_short_to_classify(content)
+    {
+        if crate::detection::looks_like_json_lines(content) {
+            PasteKind::Config
+        } else if looks_like_single_url(sample) {
+            PasteKind::Link
+        } else if logs::looks_like_runtime_log(sample) {
+            PasteKind::Log
+        } else {
+            PasteKind::Short
+        }
+    } else if sample.trim().is_empty() {
+        if is_document_language(language) {
+            PasteKind::Document
+        } else {
+            PasteKind::Other
+        }
+    } else {
+        classify_kind(content, sample, language)
     }
 }
 
@@ -314,8 +307,10 @@ fn classify_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKi
         return PasteKind::Link;
     }
 
-    // Valid JSON Lines are configuration or data, even when the fields are metrics.
-    if crate::detection::looks_like_json_lines(content) {
+    // A stored log label can predate recognition of training metrics as JSON.
+    if crate::detection::looks_like_json_lines(content)
+        || (lang == "log" && formats::json_container(content).is_some())
+    {
         return PasteKind::Config;
     }
 

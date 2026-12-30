@@ -429,6 +429,16 @@ mod model_tests {
             assert_eq!(paste.language.as_deref(), language, "{content}");
             assert!(!paste.language_is_manual, "{content}");
             assert_eq!(paste::PasteMeta::from(&paste).derived.kind, kind, "{content}");
+            if matches!(language, Some("json" | "jsonl")) {
+                // Older versions pinned training metrics as logs. Projection
+                // rebuilds should recover the kind without changing the label.
+                let mut pinned = paste;
+                pinned.language = Some("log".into());
+                pinned.language_is_manual = true;
+                let meta = paste::PasteMeta::from(&pinned);
+                assert_eq!(meta.language.as_deref(), Some("log"));
+                assert_eq!(meta.derived.kind, kind, "{content}");
+            }
         }
     }
 

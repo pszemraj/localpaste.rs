@@ -778,7 +778,7 @@ pub(super) fn assignment_prefixed_command(line: &str) -> Option<&str> {
         if !super::formats::is_assignment_key(name) {
             break;
         }
-        command_line = shell_assignment_value_tail(value)?.trim_start();
+        command_line = shell_assignment_value_tail(value, false)?.trim_start();
     }
     if command_line.len() == line.len() || command_line.contains(['\n', '\r']) {
         return None;
@@ -796,21 +796,30 @@ pub(super) fn assignment_prefixed_command(line: &str) -> Option<&str> {
 }
 
 /// Skip the assignment value to the following shell word, honoring quotes and escapes.
-fn shell_assignment_value_tail(value: &str) -> Option<&str> {
+///
+/// # Arguments
+/// - `value`: Shell input after the assignment's equals sign.
+/// - `assignments_only`: Reject unquoted operators when collecting variable names.
+///
+/// # Returns
+/// The next word or an empty suffix for a complete final value. Reject
+/// incomplete quotes and, for assignment-only blocks, shell operators.
+pub(super) fn shell_assignment_value_tail(value: &str, assignments_only: bool) -> Option<&str> {
     let mut quote = None;
     let mut chars = value.char_indices();
     while let Some((offset, ch)) = chars.next() {
         match (quote, ch) {
             (None | Some('"'), '\\') => {
-                chars.next();
+                chars.next()?;
             }
             (Some(active), current) if active == current => quote = None,
             (None, '"' | '\'') => quote = Some(ch),
             (None, ' ' | '\t') => return value.get(offset..),
+            (None, ';' | '&' | '|' | '<' | '>') if assignments_only => return None,
             _ => {}
         }
     }
-    None
+    quote.is_none().then_some("")
 }
 
 /// Recognize a compact sequence of shell setup and executable command lines.

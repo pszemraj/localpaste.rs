@@ -326,6 +326,7 @@ fn dotenv_metadata_uses_only_keys_even_when_hashes_are_quoted() {
     for assignment in [
         r#"SENSOR="Calibrated Value #1""#,
         r#"SENSOR='Calibrated Value #1' # trailing comment"#,
+        r#"SENSOR='C:\Calibrated Value\'"#,
         r#"SENSOR="Calibrated \"Value\" #1" # trailing comment"#,
         "SENSOR=calibrated\t# trailing comment",
         "SENSOR=calibrated reading # trailing comment",
@@ -343,12 +344,59 @@ fn dotenv_metadata_uses_only_keys_even_when_hashes_are_quoted() {
             assert_eq!(metadata.terms, ["sensor", "metric", "status", "colour"]);
             assert_eq!(metadata.handle.as_deref(), Some("sensor metric"));
         }
+        for (info, kind) in [
+            ("", super::PasteKind::Config),
+            ("dotenv", super::PasteKind::Config),
+            ("python", super::PasteKind::Code),
+            ("text", super::PasteKind::Document),
+        ] {
+            let fenced = format!("```{info}\n{body}\n```");
+            let metadata = derive(&fenced, Some("markdown"));
+            assert_eq!(metadata.kind, kind, "{fenced}");
+            assert_eq!(metadata.terms, ["sensor", "metric", "status", "colour"]);
+            assert_eq!(metadata.handle.as_deref(), Some("sensor metric"));
+        }
     }
     for command in [
         "SENSOR=calibrated cargo build",
         r#"SENSOR="one two" echo "three""#,
     ] {
         assert_ne!(derive(command, None).kind, super::PasteKind::Config);
+    }
+
+    for prefix in ["", "export "] {
+        let body = format!(
+            "{prefix}SENSOR=syntheticmarker\nexport\tMETRIC=syntheticmarker\nSTATUS=paused"
+        );
+        let metadata = derive(&body, Some("shell"));
+        assert_eq!(metadata.kind, super::PasteKind::Code);
+        assert_eq!(metadata.terms, ["sensor", "metric", "status"]);
+        assert!(!metadata.handle.unwrap().contains("syntheticmarker"));
+    }
+
+    let exports = "export LOG_FORMAT=json RETRY_LIMIT=5";
+    for info in ["sh", ""] {
+        let wrapped = format!("```{info}\n{exports}\n```");
+        let shell = derive(&wrapped, Some("markdown"));
+        assert_eq!(shell.kind, super::PasteKind::Code);
+        assert_eq!(shell.terms, ["log_format", "retry_limit"]);
+    }
+    let chained = derive("export LOG_FORMAT=json;hostname", Some("shell"));
+    assert!(chained.terms.contains(&"hostname".into()), "{chained:?}");
+    let redirected = derive("MODE=prod>build.log cargo build", Some("shell"));
+    assert_eq!(redirected.handle.as_deref(), Some("cargo build"));
+    let multiline = derive(
+        "```sh\nexport API_TOKEN=\"first\nYWJjZA==\"\n```",
+        Some("markdown"),
+    );
+    assert_eq!(multiline.terms, ["api_token"]);
+    assert_eq!(multiline.handle.as_deref(), Some("api_token"));
+    assert_eq!(
+        derive(exports, Some("shell")).terms,
+        ["log_format", "retry_limit"]
+    );
+    for body in [exports, "```python\nSENSOR=calibrated\n```"] {
+        assert_eq!(derive(body, None).kind, super::PasteKind::Short);
     }
 
     // An explicit dotenv label must never fall back to body terms.
@@ -394,6 +442,13 @@ fn credential_metadata_excludes_values_from_profiles_and_partial_configs() {
         let handle = derived.handle.expect("credential key handle");
         assert!(!handle.contains("synthetic"), "{handle}");
         assert!(!handle.contains("fake-example-id"), "{handle}");
+        if kind == super::PasteKind::Config {
+            let fenced = format!("~~~{}\n{body}\n~~~", language.unwrap());
+            let wrapped = derive(&fenced, Some("markdown"));
+            assert_eq!(wrapped.kind, kind, "{fenced}");
+            assert_eq!(wrapped.terms, keys);
+            assert_eq!(wrapped.handle.as_deref(), Some(handle.as_str()));
+        }
     }
 
     let unfinished = "AWS_SESSION_TOKEN=\"synthetic credential phrase\nincomplete quoted input";
@@ -434,6 +489,39 @@ fn credential_metadata_excludes_values_from_profiles_and_partial_configs() {
     assert_eq!(derived.handle.as_deref(), Some("def get_setting"));
     assert!(derived.terms.contains(&"settings".into()), "{derived:?}");
     assert!(!derived.terms.iter().any(|term| term.contains("synthetic")));
+
+    for (language, source) in [
+        ("rust", "fn settings() {\n    let api_key = \"synthetic-value\";\n    launch(runtimeprofiles);\n}"),
+        ("python", "def settings():\n    api_key = 'synthetic-value',\n    return runtimeprofiles()"),
+    ] {
+        let derived = derive(source, Some(language));
+        assert!(derived.terms.contains(&"runtimeprofiles".into()), "{derived:?}");
+        assert!(!derived.terms.iter().any(|term| term.contains("synthetic")));
+    }
+
+    let js = "function settings() {\n  const api_key = \"first\" // split\n    + \"syntheticcredential\";\n  return api_key;\n}";
+    let derived = derive(js, Some("javascript"));
+    assert!(
+        !derived
+            .terms
+            .iter()
+            .any(|term| term.contains("syntheticcredential")),
+        "{derived:?}"
+    );
+    let multi = "func run() {\n    var label, api_key = \"production\",\n        \"synthetic9token\"\n    connect(label, api_key)\n}";
+    let derived = derive(multi, Some("go"));
+    assert!(
+        !derived
+            .terms
+            .iter()
+            .any(|term| term.contains("synthetic9token")),
+        "{derived:?}"
+    );
+    for continuation in ["+", "\\"] {
+        let source = format!("def settings():\n    api_key = \"first\" {continuation}\n        \"syntheticcredential\"\n    return api_key");
+        let derived = derive(&source, Some("python"));
+        assert_eq!(derived.terms, ["api_key", "settings"], "{source}");
+    }
 
     for sep in ["=", "= ", " = "] {
         let source = format!("def settings():\n    api_key{sep}\"\"\"fake\nsynthetic9token\"\"\"\n    return api_key");

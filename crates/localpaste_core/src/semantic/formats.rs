@@ -77,6 +77,47 @@ pub(crate) fn looks_like_chat_template(content: &str) -> bool {
     })
 }
 
+/// Derive key-only metadata from environment assignments and AWS profiles.
+///
+/// # Arguments
+/// - `content`: Full paste used to identify a standalone Markdown fence.
+/// - `sample`: Bounded text for unfenced assignments.
+/// - `language`: Stored language, if present.
+///
+/// # Returns
+/// Retrieval hints for an assignment block, including one in a standalone fence.
+pub(super) fn assignment_metadata(
+    content: &str,
+    sample: &str,
+    language: Option<&str>,
+) -> Option<super::DerivedMeta> {
+    let fence = crate::detection::standalone_fenced_block(content);
+    let (info, body) = fence.map_or(("", sample), |(label, body)| (label, sample_prefix(body)));
+    let dotenv = language.is_some_and(|label| label.trim().eq_ignore_ascii_case("dotenv"))
+        || info.eq_ignore_ascii_case("dotenv");
+    let config_keys = dotenv_keys(body, dotenv).or_else(|| aws_profile_keys(body));
+    let config_kind = config_keys.is_some()
+        && (info.is_empty()
+            || dotenv
+            || info.eq_ignore_ascii_case("ini")
+            || info.eq_ignore_ascii_case("env"));
+    // An unfenced export keeps the shell command handle in derive.
+    let keys = config_keys.or_else(|| fence.and_then(|_| export_keys(body)))?;
+    let kind = if config_kind {
+        super::PasteKind::Config
+    } else {
+        // A code or text fence can still contain environment assignments.
+        super::retrieval_kind(content, sample, language)
+    };
+    let terms = super::extract_terms(&keys.join(" "), None);
+    let handle = super::synthesize_handle_from_terms(&terms);
+    Some(super::DerivedMeta {
+        kind,
+        handle,
+        terms,
+    })
+}
+
 /// Get dotenv keys without retaining values in derived metadata.
 ///
 /// # Arguments
@@ -86,7 +127,7 @@ pub(crate) fn looks_like_chat_template(content: &str) -> bool {
 ///
 /// # Returns
 /// Names in source order, or `None` for an unrecognized, unlabeled sample.
-pub(super) fn dotenv_keys(sample: &str, labeled: bool) -> Option<Vec<&str>> {
+fn dotenv_keys(sample: &str, labeled: bool) -> Option<Vec<&str>> {
     let mut keys = Vec::new();
     let mut environment_name = labeled;
     for line in sample.lines().map(str::trim) {
@@ -149,7 +190,7 @@ fn sensitive_key(key: &str) -> bool {
 ///
 /// # Returns
 /// Keys from an INI-shaped body containing a profile and an AWS credential field.
-pub(super) fn aws_profile_keys(sample: &str) -> Option<Vec<&str>> {
+fn aws_profile_keys(sample: &str) -> Option<Vec<&str>> {
     let mut profile = false;
     let mut credentials = false;
     let mut keys = Vec::new();
@@ -193,6 +234,40 @@ pub(super) fn credential_assignment_keys(sample: &str) -> Option<Vec<&str>> {
     (!keys.is_empty()).then_some(keys)
 }
 
+/// Collect keys when a shell snippet consists solely of exported and plain assignments.
+///
+/// # Returns
+/// Names in source order, or `None` for scripts with other commands.
+pub(super) fn export_keys(sample: &str) -> Option<Vec<&str>> {
+    if !sample.contains("export") {
+        return None;
+    }
+    let mut keys = Vec::new();
+    let mut exported = false;
+    for line in sample.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut rest = line;
+        if let Some(tail) = line
+            .strip_prefix("export")
+            .and_then(|tail| tail.strip_prefix(char::is_whitespace))
+        {
+            exported = true;
+            rest = tail.trim_start();
+        }
+        loop {
+            let (key, value) = assignment(rest)?;
+            keys.push(key);
+            rest = commands::shell_assignment_value_tail(value, true)?.trim_start();
+            if rest.is_empty() || rest.starts_with('#') {
+                break;
+            }
+        }
+    }
+    exported.then_some(keys)
+}
+
 /// Find the first credential assignment without having to parse earlier shell
 /// expressions. Keep the whole right-hand side to detect open source strings.
 fn credential_assignment(line: &str) -> Option<(&str, &str)> {
@@ -219,7 +294,10 @@ pub(super) fn redact_source_credentials(sample: &str) -> String {
         if let Some((key, value)) = credential_assignment(line) {
             redacted.push_str(key);
             redacted.push('\n');
-            if value.trim_start().starts_with(['"', '\'']) && !dotenv_value(value, true) {
+            // A closed source string can be followed by punctuation that
+            // would be invalid in dotenv. Don't discard unrelated lines.
+            let value = value.trim_start();
+            if value.starts_with(['"', '\'']) && !closed_source_assignment(line, value) {
                 break;
             }
         } else {
@@ -230,14 +308,31 @@ pub(super) fn redact_source_credentials(sample: &str) -> String {
     redacted
 }
 
+/// A comma can finish a single named argument or separate multiple values
+/// assigned in parallel. In the latter case the credential can still follow.
+fn closed_source_assignment(line: &str, value: &str) -> bool {
+    let Some(tail) = quoted_tail(value, true).map(str::trim_start) else {
+        return false;
+    };
+    if tail.is_empty() || tail.starts_with('#') {
+        return true;
+    }
+    if tail.starts_with(',') && assignment(line.trim_start()).is_none() {
+        return false;
+    }
+    tail.strip_prefix([',', ';']).is_some_and(|rest| {
+        let rest = rest.trim_start();
+        rest.is_empty() || rest.starts_with('#') || rest.starts_with("//")
+    })
+}
+
 /// Allow unquoted spaces and a trailing comment.
 fn dotenv_value(value: &str, labeled: bool) -> bool {
     let trimmed = value.trim_start();
     if trimmed.len() != value.len() && trimmed.starts_with('#') {
         return true;
     }
-    let mut chars = trimmed.chars();
-    let Some(quote @ ('"' | '\'')) = chars.next() else {
+    if !trimmed.starts_with(['"', '\'']) {
         if labeled {
             return true;
         }
@@ -246,16 +341,39 @@ fn dotenv_value(value: &str, labeled: bool) -> bool {
             .find(|(index, _)| trimmed[..*index].ends_with(char::is_whitespace))
             .map_or(trimmed, |(index, _)| &trimmed[..index]);
         return !value.contains([';', '{', '}', '(', ')', '&', '|', '<', '>']);
-    };
+    }
+    quoted_tail(trimmed, false).is_some_and(|tail| {
+        let rest = tail.trim_start();
+        rest.is_empty() || rest.starts_with('#')
+    })
+}
+
+/// Return the suffix of a quoted assignment, keeping open multiline values private.
+fn quoted_tail(value: &str, source: bool) -> Option<&str> {
+    let mut chars = value.chars();
+    let quote = chars.next()?;
+    let triple = source && (value.starts_with("\"\"\"") || value.starts_with("'''"));
+    if triple {
+        chars.next();
+        chars.next();
+    }
     while let Some(ch) = chars.next() {
-        if ch == '\\' && quote == '"' {
+        if ch == '\\' && (source || quote == '"') {
             chars.next();
         } else if ch == quote {
-            let rest = chars.as_str().trim_start();
-            return rest.is_empty() || rest.starts_with('#');
+            if !triple {
+                return Some(chars.as_str());
+            }
+            if let Some(tail) = chars
+                .as_str()
+                .strip_prefix(quote)
+                .and_then(|s| s.strip_prefix(quote))
+            {
+                return Some(tail);
+            }
         }
     }
-    false
+    None
 }
 
 /// Recognize directives and hyperlink targets distinctive to reStructuredText.
