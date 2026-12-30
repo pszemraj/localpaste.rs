@@ -201,7 +201,7 @@ fn new_editor_waits_for_tags_and_detection_without_stranding_input() {
         app.mark_dirty();
         app.create_new_paste();
         let mut input = vec![egui::Event::Text("next note".into())];
-        app.retain_pending_editor_input([&mut input]);
+        app.retain_pending_editor_input(&egui::Context::default(), [&mut input]);
         assert!(input.is_empty());
         let created = fixture.forward();
         fixture.harness.app.apply_event(created);

@@ -105,13 +105,15 @@ enum PendingInput {
     Save,
     Edit,
     ChangeFocus,
+    NewPaste,
+    PointerElsewhere,
     Cancel,
     Other,
 }
 
 impl PendingInput {
     /// Classify once for both the normal load and failed-save paths.
-    fn from_event(event: &egui::Event) -> Self {
+    fn from_event(ctx: &egui::Context, event: &egui::Event) -> Self {
         if discovery_escape(event) {
             return Self::Cancel;
         }
@@ -120,11 +122,18 @@ impl PendingInput {
                 Self::Insert
             }
             Some(RuntimeShortcutAction::Save) => Self::Save,
+            Some(RuntimeShortcutAction::NewPaste) => Self::NewPaste,
             // Cmd+Backspace deletes to the line start in an editor.
             Some(RuntimeShortcutAction::DeleteSelected) => Self::Edit,
             Some(_) => Self::ChangeFocus,
             None => match event {
-                egui::Event::PointerButton { pressed: true, .. } => Self::ChangeFocus,
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } if targets_draft_input(ctx, *pos) => Self::ChangeFocus,
+                egui::Event::PointerButton { pressed: true, .. } => Self::PointerElsewhere,
                 // These can be large. Classify them without copying the payload.
                 egui::Event::Text(_) | egui::Event::Paste(_) => Self::Insert,
                 _ => match commands_from_events(std::slice::from_ref(event), true).first() {
@@ -141,6 +150,27 @@ impl PendingInput {
             },
         }
     }
+}
+
+/// A click can claim typing for the outgoing UI through the body or a text field.
+fn targets_draft_input(ctx: &egui::Context, pos: egui::Pos2) -> bool {
+    [
+        VIRTUAL_EDITOR_ID,
+        SEARCH_INPUT_ID,
+        TITLE_INPUT_ID,
+        PROPERTIES_NAME_INPUT_ID,
+        PROPERTIES_TAGS_INPUT_ID,
+        EDITOR_FIND_INPUT_ID,
+    ]
+    .into_iter()
+    .any(|input| {
+        ctx.read_response(egui::Id::new(input))
+            .is_some_and(|response| {
+                response.enabled()
+                    && response.interact_rect.contains(pos)
+                    && ctx.layer_id_at(pos) == Some(response.layer_id)
+            })
+    })
 }
 
 impl LocalPasteApp {
@@ -170,9 +200,11 @@ impl LocalPasteApp {
     /// Keep deferred and fresh input in order across a retry of the pending switch.
     ///
     /// # Arguments
+    /// - `ctx`: Previous widget layout used to recognize guarded pointer actions.
     /// - `batches`: Input slices, oldest first. Events for the current UI stay in place.
     pub(super) fn retain_pending_editor_input<'a>(
         &mut self,
+        ctx: &egui::Context,
         batches: impl IntoIterator<Item = &'a mut Vec<egui::Event>>,
     ) {
         if self.keyboard_overlay_open() {
@@ -190,19 +222,24 @@ impl LocalPasteApp {
                     // Save retries the switch at the end of this UI pass. A later
                     // edit already belongs to the target, even in the same batch.
                     let mut later = events.split_off(save + 1);
-                    self.retain_editor_slice(events, true);
-                    self.retain_editor_slice(&mut later, false);
+                    self.retain_editor_slice(ctx, events, true);
+                    self.retain_editor_slice(ctx, &mut later, false);
                     events.append(&mut later);
                     failed = false;
                     continue;
                 }
             }
-            self.retain_editor_slice(events, failed);
+            self.retain_editor_slice(ctx, events, failed);
         }
     }
 
     /// Hold one slice for replay, allowing draft repairs only before a retry.
-    fn retain_editor_slice(&mut self, events: &mut Vec<egui::Event>, failed: bool) {
+    fn retain_editor_slice(
+        &mut self,
+        ctx: &egui::Context,
+        events: &mut Vec<egui::Event>,
+        failed: bool,
+    ) {
         let Some(opening) = self.pending_editor_open.as_mut() else {
             return;
         };
@@ -230,7 +267,7 @@ impl LocalPasteApp {
         let mut incoming = std::mem::take(events).into_iter();
         let mut retained = Vec::new();
         while let Some(event) = incoming.next() {
-            let input = PendingInput::from_event(&event);
+            let input = PendingInput::from_event(ctx, &event);
             if failed {
                 // An asynchronous error can arrive in the middle of a word. Keep
                 // insertions together until an explicit gesture targets the draft.
@@ -243,6 +280,20 @@ impl LocalPasteApp {
                     PendingInput::Save => {
                         // Retry the prerequisite now and save the queued edits on replay.
                         events.push(event.clone());
+                    }
+                    PendingInput::NewPaste
+                        if !opening.input_batches.is_empty() || !retained.is_empty() =>
+                    {
+                        // Let the existing guard report its refusal while queued
+                        // typing stays with the target editor.
+                        events.push(event);
+                        continue;
+                    }
+                    PendingInput::PointerElsewhere => {
+                        // Toolbar and sidebar controls may be refused or leave
+                        // the outgoing editor focused. Route the click on its own.
+                        events.push(event);
+                        continue;
                     }
                     PendingInput::Cancel => {
                         // A prefix typed for the target stays discarded with it.
@@ -262,7 +313,13 @@ impl LocalPasteApp {
                     }
                 }
             }
-            if matches!(input, PendingInput::Cancel | PendingInput::ChangeFocus) {
+            if matches!(
+                input,
+                PendingInput::Cancel
+                    | PendingInput::ChangeFocus
+                    | PendingInput::NewPaste
+                    | PendingInput::PointerElsewhere
+            ) {
                 // The target editor owns its accepted edits and Save. Deliver a later
                 // focus change only after those events have reached that editor.
                 if input != PendingInput::Cancel
