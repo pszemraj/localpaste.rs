@@ -580,6 +580,48 @@ pub(super) fn contains_search(haystack: &str, query: &str, case_sensitive: bool)
     }
 }
 
+/// The canonical bincode field order. Borrowing the length-prefixed body as
+/// bytes lets folder scans skip it in constant time, even for multi-MiB pastes.
+/// The legacy layout omits the manual flag (represented here by zero-byte ()).
+#[derive(Deserialize)]
+struct FolderRow<'a, Manual> {
+    _id: &'a str,
+    _name: &'a str,
+    _body: &'a [u8],
+    _language: Option<&'a str>,
+    _manual: Manual,
+    folder: Option<&'a str>,
+    _created: DateTime<Utc>,
+    _updated: DateTime<Utc>,
+    _tags: Vec<&'a str>,
+    _markdown: bool,
+}
+
+/// Read the assignment without decoding or allocating the paste body.
+///
+/// # Returns
+/// The borrowed folder id, if assigned.
+///
+/// # Errors
+/// Neither supported layout matches the row.
+pub(super) fn folder_assignment(bytes: &[u8]) -> Result<Option<&str>, bincode::Error> {
+    use bincode::Options;
+    // Validate the suffix too. A legacy folder tag could otherwise be mistaken
+    // for the manual flag of a current row.
+    let format = bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .reject_trailing_bytes();
+    format
+        .deserialize::<FolderRow<'_, bool>>(bytes)
+        .map(|row| row.folder)
+        .or_else(|error| {
+            format
+                .deserialize::<FolderRow<'_, ()>>(bytes)
+                .map(|row| row.folder)
+                .map_err(|_| error)
+        })
+}
+
 /// Deserializes a [`Paste`] row, with compatibility for legacy serialized rows.
 ///
 /// # Returns

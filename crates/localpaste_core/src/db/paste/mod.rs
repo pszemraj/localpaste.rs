@@ -587,8 +587,11 @@ impl PasteDb {
         for item in pastes_table.iter()? {
             let (key, value) = item?;
             let id = key.value();
-            let folder_id = match deserialize_paste(value.value()) {
-                Ok(paste) => paste.folder_id,
+            let folder_id = match helpers::folder_assignment(value.value()) {
+                Ok(folder) => {
+                    on_paste(id, folder)?;
+                    continue;
+                }
                 Err(error) if trust_unreadable_metadata => {
                     let meta_table = read_txn.open_table(PASTES_META)?;
                     let meta = meta_table.get(id)?.and_then(|row| {

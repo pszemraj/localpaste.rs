@@ -75,7 +75,7 @@ A zero-byte or truncated database must be restored from a verified copy. LocalPa
 
 If a required table is missing or the projection schema marker is missing or stale, startup backs up the existing database beside `data.redb` before repairing it. The backup uses the [normal filename format](deployment.md#backups) and bypasses configured backup destinations and retention. Startup aborts if the backup fails. Rebuilding `pastes_meta` leaves its source rows intact and uses the [detection and retrieval rules](language-detection.md#filter-and-search-semantics). When a paste cannot be decoded, LocalPaste logs its ID, keeps any previous metadata without body-derived fields, and continues rebuilding the readable rows.
 
-LocalPaste clears folder delete markers at startup and stops if that fails. Once the markers are clear, it checks for missing parents, folder cycles, orphaned paste assignments and incorrect paste counts. These repairs run directly on the database. If folder reconciliation fails, LocalPaste logs the error and continues.
+LocalPaste clears folder delete markers at startup and stops if that fails. Once the markers are clear, it checks for missing parents, folder cycles, orphaned paste assignments and incorrect paste counts. The assignment scan reads canonical rows and skips over length-prefixed bodies. Repairing a specific orphan or rebuilding the metadata index still loads the affected text. These repairs run directly on the database. If folder reconciliation fails, LocalPaste logs the error and continues.
 
 ### For contributors
 
