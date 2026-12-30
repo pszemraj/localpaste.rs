@@ -68,11 +68,27 @@ fn resolve_home_dir() -> Option<PathBuf> {
     std::env::current_dir().ok()
 }
 
-fn normalize_db_path_value(raw: String, strict_empty: bool) -> Result<String, String> {
-    if raw.trim() == "~" {
-        return Err("DB_PATH must name a database directory, such as ~/LocalPaste".into());
+fn expand_db_path(raw: String, setting: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return Err(format!(
+            "{setting} must name a database directory, such as ~/LocalPaste"
+        ));
     }
-    let expanded = expand_tilde(raw);
+    if trimmed.len() >= 2
+        && ['"', '\'']
+            .into_iter()
+            .any(|quote| trimmed.starts_with(quote) && trimmed.ends_with(quote))
+    {
+        return Err(format!(
+            "{setting} contains literal surrounding quotes. Use shell quotes to pass the path, and leave the quote characters out of the value."
+        ));
+    }
+    Ok(expand_tilde(raw))
+}
+
+fn normalize_db_path_value(raw: String, strict_empty: bool) -> Result<String, String> {
+    let expanded = expand_db_path(raw, "DB_PATH")?;
     if expanded.trim().is_empty() {
         if strict_empty {
             Err("Environment variable DB_PATH is empty".to_string())
@@ -139,10 +155,7 @@ pub fn resolve_db_path_with_explicit_or_env(
     allow_default: bool,
 ) -> Result<String, String> {
     if let Some(raw) = explicit {
-        if raw.trim() == "~" {
-            return Err("--db-path must name a database directory, such as ~/LocalPaste".into());
-        }
-        let expanded = expand_tilde(raw);
+        let expanded = expand_db_path(raw, "--db-path")?;
         if expanded.trim().is_empty() {
             return Err("--db-path cannot be empty".to_string());
         }
@@ -584,6 +597,25 @@ mod tests {
                 .unwrap_err()
                 .contains("--db-path")
         );
+    }
+
+    #[test]
+    fn store_path_settings_reject_literal_shell_quotes() {
+        let _lock = env_lock().lock().unwrap();
+        for value in ["\"/path with spaces/db\"", " '~/LocalPaste' "] {
+            let _path = EnvGuard::set("DB_PATH", value);
+            for result in [
+                db_path_from_env_or_default(),
+                db_path_from_env_strict(),
+                resolve_db_path_with_explicit_or_env(Some(value.into()), false),
+            ] {
+                assert!(result.unwrap_err().contains("literal surrounding quotes"));
+            }
+        }
+        let name = "LocalPaste user's data";
+        let _path = EnvGuard::set("DB_PATH", name);
+        assert_eq!(db_path_from_env_or_default().unwrap(), name);
+        assert_eq!(db_path_from_env_strict().unwrap(), name);
     }
 
     #[test]
