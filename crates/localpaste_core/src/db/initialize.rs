@@ -1,6 +1,8 @@
 //! Crash-safe publication of the first database file in a directory.
 
-use super::{backup, check_for_missing_store, create_new_redb, lock::OwnerLockGuard, Database};
+use super::{
+    check_for_missing_store, create_new_redb, lock::OwnerLockGuard, publication, Database,
+};
 use crate::db::{tables::PASTES, REDB_FILE_NAME};
 use crate::AppError;
 use redb::ReadableDatabase;
@@ -39,7 +41,7 @@ pub(super) fn initialize_store(
     sync_file(&staged)?;
     match staged.persist_noclobber(db_file) {
         Ok(()) => {}
-        Err(error) if backup::needs_publication_reservation(&error.error) => {
+        Err(error) if publication::needs_publication_reservation(&error.error) => {
             // Preserve the completed file if startup stops after reserving the
             // public name. The owner lock serializes this private name.
             let ready = guard.db_dir.join(PREPARED_FILE);
@@ -107,8 +109,8 @@ fn publish_prepared(
     let mut ready = TempPath::from_path(ready);
     ready.disable_cleanup(true);
     match reservation {
-        Some(file) => backup::publish_over_empty_reservation(ready, db_file, file),
-        None => backup::publish_reserved_snapshot(ready, db_file),
+        Some(file) => publication::publish_over_empty_reservation(ready, db_file, file),
+        None => publication::publish_reserved_snapshot(ready, db_file),
     }
     .map_err(publish_error)
 }

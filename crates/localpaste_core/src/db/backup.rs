@@ -1,5 +1,6 @@
 //! Backup and restore helpers for redb databases.
 
+use super::publication::{needs_publication_reservation, publish_reserved_snapshot};
 use super::tables::{
     DELETED_PASTES, DELETED_PASTE_VERSIONS_CONTENT, DELETED_PASTE_VERSIONS_META, FOLDERS,
     FOLDERS_DELETING, PASTES, PASTES_BY_UPDATED, PASTES_META, PASTES_META_STATE,
@@ -9,7 +10,7 @@ use super::time_util::unix_timestamp_seconds;
 use super::{lock::OwnerLockGuard, Connection, Database, ReadTransaction};
 use crate::error::AppError;
 use redb::ReadableTable;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, ErrorKind};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -387,97 +388,6 @@ fn publish_snapshot_file(
         }
         result => result,
     }
-}
-
-/// Whether exclusive rename is unsupported on the destination filesystem.
-///
-/// # Returns
-/// True when the caller may try reservation and replacement instead.
-pub(super) fn needs_publication_reservation(error: &io::Error) -> bool {
-    error.kind() == ErrorKind::Unsupported
-        // Darwin can surface ENOTSUP directly for renamex_np(RENAME_EXCL).
-        || (cfg!(target_os = "macos") && error.raw_os_error() == Some(45))
-}
-
-/// Reserve a name on filesystems such as exFAT that lack exclusive rename and hard links.
-///
-/// # Arguments
-/// - `staged`: Completed file ready to publish.
-/// - `destination`: Unoccupied name for the published file.
-///
-/// # Returns
-/// Success when the reserved name refers to the completed file.
-///
-/// # Errors
-/// Returns an existing destination or a failed reservation or rename.
-pub(super) fn publish_reserved_snapshot(
-    staged: TempPath,
-    destination: &Path,
-) -> Result<(), PathPersistError> {
-    // create_new arbitrates between publishers. Rename replaces only our empty
-    // reservation so readers never see a partially copied database.
-    let reservation = match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)
-    {
-        Ok(file) => file,
-        Err(error) => {
-            return Err(PathPersistError {
-                error,
-                path: staged,
-            })
-        }
-    };
-    publish_over_empty_reservation(staged, destination, reservation)
-}
-
-/// Replace an empty reservation only while its path still identifies the same file.
-///
-/// # Arguments
-/// - `staged`: Completed file ready to publish.
-/// - `destination`: Name expected to refer to the reserved file.
-/// - `reservation`: Open handle to the empty reservation.
-///
-/// # Returns
-/// Success when the reserved name refers to the completed file.
-///
-/// # Errors
-/// Returns an error when the reservation changed or the rename failed.
-pub(super) fn publish_over_empty_reservation(
-    staged: TempPath,
-    destination: &Path,
-    reservation: fs::File,
-) -> Result<(), PathPersistError> {
-    let owner = match same_file::Handle::from_file(reservation) {
-        Ok(owner) => owner,
-        Err(error) => {
-            return Err(PathPersistError {
-                error,
-                path: staged,
-            })
-        }
-    };
-    let owns_empty_destination = || {
-        owner
-            .as_file()
-            .metadata()
-            .is_ok_and(|metadata| metadata.len() == 0)
-            && same_file::Handle::from_path(destination).is_ok_and(|current| current == owner)
-    };
-    if !owns_empty_destination() {
-        return Err(PathPersistError {
-            error: ErrorKind::AlreadyExists.into(),
-            path: staged,
-        });
-    }
-    let result = staged.persist(destination);
-    if result.is_err() && owns_empty_destination() {
-        if let Err(error) = fs::remove_file(destination) {
-            tracing::warn!(path = %destination.display(), "Could not remove backup reservation: {error}");
-        }
-    }
-    result
 }
 
 fn next_backup_suffix(suffix: u64) -> Result<u64, AppError> {

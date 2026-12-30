@@ -11,6 +11,7 @@ mod initialize;
 pub mod lock;
 /// Paste storage helpers.
 pub mod paste;
+mod publication;
 /// Typed redb table definitions.
 pub mod tables;
 mod time_util;
