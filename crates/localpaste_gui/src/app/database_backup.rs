@@ -17,7 +17,10 @@ impl LocalPasteApp {
                 "Wait for the current save or restore to finish before backing up.",
                 None,
             );
-        } else if self.save_status == SaveStatus::Dirty || self.metadata_dirty {
+        } else if self.save_status == SaveStatus::Dirty
+            || self.metadata_dirty
+            || self.has_queued_editor_input()
+        {
             self.notify("Save your changes before backing up the database.", None);
         } else if self.send_backend_cmd_or_status(
             CoreCmd::BackupDatabase,

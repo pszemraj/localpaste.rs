@@ -84,6 +84,22 @@ fn busy_new_paste_keeps_typing_that_starts_after_lock_refusal_until_escape() {
     one_frame(app, &ctx, vec![egui::Event::Text("target".into())]);
     assert!(app.repair_has_queued_input());
     assert_eq!(app.active_snapshot(), "content");
+
+    // The clean outgoing paste is not the only draft a backup must account for.
+    one_frame(app, &ctx, vec![command_key_event(egui::Key::K)]);
+    assert!(app.command_palette_open);
+    one_frame(app, &ctx, vec![egui::Event::Text("backup database".into())]);
+    one_frame(
+        app,
+        &ctx,
+        vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)],
+    );
+    assert!(!app.command_palette_open);
+    assert!(app.repair_has_queued_input());
+    assert!(!app.backup_pending);
+    assert!(h.cmd_rx.is_empty());
+    assert!(app.status.as_ref().is_some_and(|status| status.alert));
+
     one_frame(
         app,
         &ctx,

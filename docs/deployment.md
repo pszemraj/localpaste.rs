@@ -143,7 +143,7 @@ Register-ScheduledTask -TaskName "LocalPaste" -Action $Action -Trigger $Trigger
 
 Backups capture pastes, folders and version history. Choose how to take one.
 
-- In the GUI, save any draft, then press Ctrl+K (Cmd+K on macOS), choose **Backup database** and press Enter. **Open backup location** opens the destination in the file manager.
+- In the GUI, save any draft, then press Ctrl+K (Cmd+K on macOS), choose **Backup database** and press Enter. If a paste failed to open, retry and save its queued edits before backing up. **Open backup location** opens the destination in the file manager.
 - From the terminal, stop the GUI or server using the store and run `DB_PATH="/path/to/store" localpaste --backup`. The command opens the database, including any [startup repair](storage.md#startup-repair), and ignores `BIND` and `ALLOW_PUBLIC_ACCESS`. A missing database, including a former cache location after migration, exits with an error and reports the attempted path.
   - With `DB_PATH` unset, `--backup` backs up an active store in the old cache directory without moving it. If an interrupted [migration](storage.md#choosing-a-database) has retired that store but left the new copy unpublished, the command stops with an error. Start LocalPaste normally to finish the migration, then stop it and retry the backup.
 - Set `AUTO_BACKUP=true` to back up an existing database when the GUI or standalone server starts, including when startup finishes an interrupted migration. If the backup fails, LocalPaste logs a warning and continues.
