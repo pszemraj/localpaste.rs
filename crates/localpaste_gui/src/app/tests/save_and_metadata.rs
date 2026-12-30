@@ -497,8 +497,10 @@ fn real_backend_virtual_save_error_updates_ui_state() {
                 app.virtual_editor_buffer
                     .replace_char_range(0..next.len(), "too large");
                 app.mark_dirty();
+                app.autosave_delay = Duration::from_secs(60);
                 app.edit_tags = "later".into();
                 app.refresh_metadata_dirty();
+                app.metadata_edit_at = Some(Instant::now());
                 app.save_metadata_now();
                 assert!(!app.metadata_save_in_flight);
             }
@@ -523,6 +525,16 @@ fn real_backend_virtual_save_error_updates_ui_state() {
                 assert_eq!(app.active_snapshot(), "too large");
                 assert_eq!(app.save_status, SaveStatus::Dirty);
                 assert!(app.metadata_dirty);
+                app.maybe_autosave_metadata(&egui::Context::default());
+                assert!(app.metadata_save_in_flight);
+                let saved = app
+                    .backend
+                    .evt_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap();
+                app.apply_event(saved);
+                assert!(!app.metadata_dirty);
+                assert_eq!(app.active_snapshot(), "too large");
             } else {
                 assert_eq!(app.save_status, SaveStatus::Saved);
             }
@@ -530,7 +542,11 @@ fn real_backend_virtual_save_error_updates_ui_state() {
                 .shutdown_and_join(true, Duration::from_secs(5))
                 .unwrap();
             let reopened = Database::new(db_path.to_str().unwrap()).unwrap();
-            assert_eq!(reopened.pastes.get("alpha").unwrap().unwrap().content, next);
+            let persisted = reopened.pastes.get("alpha").unwrap().unwrap();
+            assert_eq!(persisted.content, next);
+            if later_edit {
+                assert_eq!(persisted.tags, ["later"]);
+            }
             continue;
         }
         match &event {

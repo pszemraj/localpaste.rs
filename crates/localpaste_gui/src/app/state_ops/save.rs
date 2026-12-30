@@ -246,6 +246,11 @@ impl LocalPasteApp {
             return;
         }
         if self.queued_save.is_some() {
+            // Apply and title blur must not overtake the captured write or
+            // wait another autosave interval after it has been dispatched.
+            if self.metadata_dirty {
+                self.metadata_edit_at = Instant::now().checked_sub(self.autosave_delay);
+            }
             return;
         }
         if !self.metadata_save_in_flight {
