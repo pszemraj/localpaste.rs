@@ -205,6 +205,12 @@ mod move_store {
                 "Destination already contains a database. Set DB_PATH to choose a store.",
             ));
         }
+        // Match redb's file lock through retirement. A hard link in another
+        // DB_PATH shares this file but has a separate directory owner lock.
+        let source = fs::File::open(&original).map_err(storage)?;
+        source
+            .try_lock()
+            .map_err(|err| storage(format!("Could not lock '{}': {err}", original.display())))?;
         if !old.join(MIGRATION_SOURCE).try_exists().map_err(storage)? {
             // A same-directory link pins the inode even if a cache cleaner removes
             // data.redb. Never create a new link to legitimize an unrecognized copy.
@@ -218,6 +224,7 @@ mod move_store {
                     || (err.kind() == ErrorKind::PermissionDenied
                         && tempfile::tempfile_in(old).is_ok())
                 {
+                    drop(source);
                     return fallback(storage(err));
                 }
                 return Err(storage(format!(
@@ -228,6 +235,7 @@ mod move_store {
             sync_directory(old)?;
         }
         if let Err(err) = stage_copy(&original, &target) {
+            drop(source);
             return fallback(err);
         }
         // Startup repair can be slow or fail. Keep the original active until
@@ -412,7 +420,7 @@ mod tests {
     use crate::{
         config::{
             api_addr_file_path_from_env_or_default,
-            default_store::{cache_store, persistent_store, MIGRATION_SOURCE},
+            default_store::{MIGRATION_COPY, MIGRATION_SOURCE, RECOVERY},
             is_default_db_path,
         },
         db::{paste::META_SCHEMA_VERSION_KEY, tables::PASTES_META_STATE},
@@ -463,14 +471,9 @@ mod tests {
         assert!(head.language_is_manual);
         let versions = db.pastes.list_versions(id, None).unwrap().unwrap();
         assert_eq!(versions.len(), 1);
-        assert_eq!(
-            db.pastes
-                .get_version(id, versions[0].version_id_ms)
-                .unwrap()
-                .unwrap()
-                .content,
-            "initial"
-        );
+        let snapshot = versions[0].version_id_ms;
+        let version = db.pastes.get_version(id, snapshot).unwrap();
+        assert_eq!(version.unwrap().content, "initial");
     }
 
     fn with_read_only_directory<T>(path: &Path, run: impl FnOnce() -> T) -> Option<T> {
@@ -514,16 +517,10 @@ mod tests {
             assert_eq!(config.db_path, stale_config.db_path);
             let restored = old.join("recovered");
             fs::create_dir(&restored).unwrap();
-            fs::copy(
-                old.join("data.redb.before-migration"),
-                restored.join("data.redb"),
-            )
-            .unwrap();
+            fs::copy(old.join(RECOVERY), restored.join(REDB_FILE_NAME)).unwrap();
             check_saved(&Database::new(restored.to_str().unwrap()).unwrap(), id);
             fs::rename(new, new.with_file_name("away")).unwrap();
-            assert!(Config::from_env()
-                .unwrap_err()
-                .contains("data.redb.before-migration"));
+            assert!(Config::from_env().unwrap_err().contains(RECOVERY));
         });
     }
 
@@ -545,11 +542,30 @@ mod tests {
             assert!(Config::from_env_strict().is_err());
             assert!(api_addr_file_path_from_env_or_default().is_err());
             let _override = EnvGuard::set("DB_PATH", old.to_str().unwrap());
-            check_saved(
-                &Config::from_env_strict().unwrap().open_database().unwrap(),
-                id,
-            );
+            let db = Config::from_env_strict().unwrap().open_database().unwrap();
+            check_saved(&db, id);
             assert!(!is_default_db_path(old.to_str().unwrap()));
+        });
+    }
+
+    #[test]
+    fn migration_rejects_a_writer_using_a_file_alias_until_it_closes() {
+        with_cache_store(|old, new, id| {
+            let alias = old.with_file_name("alias");
+            fs::create_dir(&alias).unwrap();
+            fs::hard_link(old.join(REDB_FILE_NAME), alias.join(REDB_FILE_NAME)).unwrap();
+            let writer = {
+                let _path = EnvGuard::set("DB_PATH", alias.to_str().unwrap());
+                Config::from_env().unwrap().open_database().unwrap()
+            };
+            let mut config = Config::from_env().unwrap();
+            assert!(config.open_database().is_err());
+            assert!(old.join(REDB_FILE_NAME).is_file());
+            assert!(!new.join(REDB_FILE_NAME).exists());
+            check_saved(&writer, id);
+            drop(writer);
+            check_saved(&config.open_database().unwrap(), id);
+            assert_eq!(Path::new(&config.db_path), new);
         });
     }
 
@@ -561,8 +577,7 @@ mod tests {
             assert!(!new.exists());
             drop(db);
             fs::create_dir_all(new.parent().unwrap()).unwrap();
-            let guard =
-                crate::db::lock::acquire_owner_lock_for_lifetime(new.to_str().unwrap()).unwrap();
+            let guard = lock::acquire_owner_lock_for_lifetime(new.to_str().unwrap()).unwrap();
             assert!(Config::from_env().unwrap().open_database().is_err());
             drop(guard);
             fs::rename(new, new.with_file_name("locked")).unwrap();
@@ -571,7 +586,7 @@ mod tests {
             check_saved(&config.open_database().unwrap(), id);
             assert_eq!(Path::new(&config.db_path), old);
             assert_eq!(fs::read(new).unwrap(), b"occupied");
-            assert!(!old.join("data.redb.before-migration").exists());
+            assert!(!old.join(RECOVERY).exists());
         });
     }
 
@@ -619,13 +634,11 @@ mod tests {
                 return;
             };
             let failure = opened.err().expect("read-only source cannot be retired");
-            assert!(
-                failure.to_string().contains("Could not retire"),
-                "{failure}"
-            );
+            let message = failure.to_string();
+            assert!(message.contains("Could not retire"), "{message}");
             assert!(!new.join("data.redb").exists());
             assert!(old.join("data.redb").exists());
-            assert!(!old.join("data.redb.before-migration").exists());
+            assert!(!old.join(RECOVERY).exists());
             let mut retry = Config::from_env().unwrap();
             assert_eq!(Path::new(&retry.db_path), old);
             check_saved(&retry.open_database().unwrap(), id);
@@ -635,8 +648,6 @@ mod tests {
 
     #[test]
     fn interrupted_move_resumes_at_every_publication_boundary() {
-        use super::super::default_store::{MIGRATION_COPY, RECOVERY};
-
         for (retired, published, removed_staging_name) in [
             (false, false, false),
             (true, false, false),
@@ -699,15 +710,11 @@ mod tests {
                 assert!(!staged.exists());
                 assert!(old.join(RECOVERY).is_file());
                 check_saved(&Config::from_env().unwrap().open_database().unwrap(), id);
+                let prefix = "data.redb.backup.";
                 let backups: Vec<_> = fs::read_dir(new)
                     .unwrap()
                     .map(|entry| entry.unwrap())
-                    .filter(|entry| {
-                        entry
-                            .file_name()
-                            .to_string_lossy()
-                            .starts_with("data.redb.backup.")
-                    })
+                    .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
                     .collect();
                 assert_eq!(backups.len(), 1, "one schema backup in the destination");
                 let backup = redb::Database::open(backups[0].path()).unwrap();
@@ -745,8 +752,6 @@ mod tests {
 
     #[test]
     fn interrupted_move_never_replaces_the_only_surviving_copy() {
-        use super::super::default_store::{MIGRATION_COPY, RECOVERY};
-
         with_cache_store(|old, new, id| {
             let mut cache_config = Config::from_env().unwrap();
             fs::create_dir_all(new).unwrap();
@@ -783,8 +788,6 @@ mod tests {
 
     #[test]
     fn interrupted_move_retries_edits_only_from_the_same_source_file() {
-        use super::super::default_store::MIGRATION_COPY;
-
         with_cache_store(|old, new, id| {
             let mut config = Config::from_env().unwrap();
             fs::create_dir_all(new).unwrap();
@@ -821,7 +824,6 @@ mod tests {
 
     #[test]
     fn staged_startup_failure_keeps_the_original_active() {
-        use super::super::default_store::RECOVERY;
         use redb::TableHandle;
 
         with_cache_store(|old, new, _id| {
@@ -853,8 +855,6 @@ mod tests {
 
     #[test]
     fn unfinished_move_does_not_overwrite_an_independent_destination() {
-        use super::super::default_store::{MIGRATION_COPY, RECOVERY};
-
         with_cache_store(|old, new, id| {
             let original = old.join(REDB_FILE_NAME);
             let recovery = old.join(RECOVERY);
@@ -893,7 +893,7 @@ mod tests {
             std::os::unix::fs::symlink(old, new).unwrap();
             check_saved(&Config::from_env().unwrap().open_database().unwrap(), id);
             assert!(old.join("data.redb").is_file());
-            assert!(!old.join("data.redb.before-migration").exists());
+            assert!(!old.join(RECOVERY).exists());
         });
     }
 }
