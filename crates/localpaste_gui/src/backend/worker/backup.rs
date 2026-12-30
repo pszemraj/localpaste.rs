@@ -21,6 +21,10 @@ pub(super) fn handle_backup_database(state: &mut WorkerState, db_path: String) {
 }
 
 /// Keep one publisher per store. The GUI enables Backup again only after its reply.
+///
+/// # Arguments
+/// - `state`: Owns the publisher handle and GUI event channel.
+/// - `publish`: Writes the captured snapshot and returns its path or an error.
 pub(super) fn start_backup(
     state: &mut WorkerState,
     publish: impl FnOnce() -> Result<String, String> + Send + 'static,

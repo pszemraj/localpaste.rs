@@ -43,6 +43,10 @@ impl LocalPasteApp {
     }
 
     /// Publish Undo without taking selection from a deferred switch or an outstanding load.
+    ///
+    /// # Arguments
+    /// - `paste`: Restored record returned by the backend.
+    /// - `undo_token`: Identifies the matching in-flight restore and its notification.
     pub(super) fn apply_restored_paste(&mut self, paste: Paste, undo_token: &str) {
         self.pending_undo_restore_tokens.remove(undo_token);
         self.remove_undo_toast(undo_token);

@@ -117,7 +117,7 @@ The GUI sets its process AppUserModelID to `io.github.pszemraj.localpaste` befor
 
 ![Sidebar search for "infra" showing four matching pastes, with Dockerfile selected](../../assets/screenshots/sidebar-search.png)
 
-The sidebar groups pastes by updated time into Today, Yesterday, This Week, and Earlier. Search shows ranked results without date headers. Sidebar, picker, and Diff rows use full-width click targets with ellipsized titles and right-aligned language labels.
+The sidebar groups pastes by updated time into Today, Yesterday, This Week, and Earlier. Search shows ranked results without date headers. Sidebar, picker, and Diff rows use full-width click targets with ellipsized titles and right-aligned language labels. Clicking the normal space between paste rows in the sidebar or Diff selects the nearer row.
 
 Selection and filter changes reveal the selected row and its date header, if applicable, once the resulting rows appear. Refreshes, saves, and renames under unchanged filters preserve manual scroll. A selection excluded by the current filters can be revealed when later filters include it.
 

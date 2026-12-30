@@ -61,7 +61,11 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 
 ## Audit exceptions
 
-The production-only visibility scan omits sibling tests. The CLI [discovery tests](../../crates/localpaste_cli/src/tests.rs) use `api_url`, `matches_api_identity`, `discovered_server_from_file_with_reachability` and `default_resolution_connect_hint`. The GUI [restore tests](../../crates/localpaste_gui/src/app/tests/history_restore.rs) use `rollback_deferred_save_dispatches`. These helpers need parent-module visibility.
+The production-only visibility scan omits sibling tests. The following helpers need parent-module visibility.
+
+- CLI [discovery tests](../../crates/localpaste_cli/src/tests.rs) use `api_url`, `matches_api_identity`, `discovered_server_from_file_with_reachability` and `default_resolution_connect_hint`.
+- [Migration tests](../../crates/localpaste_core/src/config/migration.rs) use `stage_copy`, `open_staged_copy` and `retire_original` to interrupt a move at each durable boundary.
+- GUI [restore tests](../../crates/localpaste_gui/src/app/tests/history_restore.rs) use `rollback_deferred_save_dispatches`, and [worker tests](../../crates/localpaste_gui/src/backend/worker/tests.rs) use `start_backup` to block publication while processing other commands.
 
 Restore and hard reset have distinct HTTP behavior. The [handlers](../../crates/localpaste_server/src/handlers/paste.rs) share locking and error handling in `with_version_mutation`. The AST audit also matches the separate Axum wrappers.
 

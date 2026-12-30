@@ -10,6 +10,7 @@ use tracing::warn;
 const BACKEND_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl LocalPasteApp {
+    /// # Returns
     /// Whether a pending editor still owns input that must reach the live UI.
     pub(super) fn has_queued_editor_input(&self) -> bool {
         self.pending_editor_open

@@ -49,7 +49,8 @@ pub(super) enum EditorOpenPhase {
 }
 
 impl PendingEditorOpen {
-    /// A failed prerequisite needs a deliberate retry before selection can change.
+    /// # Returns
+    /// Whether a failed prerequisite needs a deliberate retry before selection can change.
     pub(super) fn waiting_for_retry(&self) -> bool {
         matches!(
             self.phase,
