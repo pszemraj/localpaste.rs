@@ -27,6 +27,7 @@ use std::sync::Arc;
 use self::helpers::{apply_update_request, deserialize_meta, PasteVersionHistory};
 
 pub(crate) use self::helpers::{deserialize_paste, reverse_timestamp_key, write_paste_rows};
+#[derive(Clone)]
 
 /// Accessor for paste-related redb tables.
 pub struct PasteDb {

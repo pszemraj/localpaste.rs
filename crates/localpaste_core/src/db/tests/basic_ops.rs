@@ -131,6 +131,19 @@ fn database_new_does_not_allow_invalid_history_settings_to_discard_snapshots() {
 }
 
 #[test]
+fn share_does_not_reload_database_configuration() {
+    let _lock = env_lock().lock().expect("env lock");
+    with_db_init_test_lock(|| {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let path = temp_dir.path().join("db");
+        let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "7");
+        let opened = Database::new(path.to_str().unwrap()).unwrap();
+        let _invalid = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "invalid");
+        assert_eq!(opened.share().unwrap().paste_version_retention_limit(), 7);
+    });
+}
+
+#[test]
 fn paste_create_get_update_delete_roundtrip() {
     let (db, _temp) = setup_test_db();
 

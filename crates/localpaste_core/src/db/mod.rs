@@ -561,16 +561,18 @@ impl Database {
     /// Clone this handle for another subsystem in the same process.
     ///
     /// # Returns
-    /// A new [`Database`] view sharing the same storage handle and locks.
+    /// A new [`Database`] view sharing the same storage handle, locks and versioning policy.
     ///
     /// # Errors
-    /// Returns an error when accessor initialization fails.
+    /// Sharing a previously initialized handle cannot fail.
     pub fn share(&self) -> Result<Self, AppError> {
-        Self::build_shared_handle(
-            self.db.clone(),
-            self.owner_lock_guard.clone(),
-            self.folder_txn_lock.clone(),
-        )
+        Ok(Self {
+            db: self.db.clone(),
+            pastes: self.pastes.clone(),
+            folders: self.folders.clone(),
+            owner_lock_guard: self.owner_lock_guard.clone(),
+            folder_txn_lock: self.folder_txn_lock.clone(),
+        })
     }
 
     /// Return the effective per-paste historical snapshot retention limit.

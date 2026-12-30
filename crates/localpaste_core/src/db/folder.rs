@@ -60,6 +60,7 @@ pub(crate) fn read_assignable_folder(
 }
 
 /// Accessor for folder-related redb tables.
+#[derive(Clone)]
 pub struct FolderDb {
     db: Arc<Connection>,
 }
