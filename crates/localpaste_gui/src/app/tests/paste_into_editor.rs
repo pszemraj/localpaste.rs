@@ -332,30 +332,58 @@ fn command_shift_v_after_sidebar_release_in_the_same_batch_targets_the_clicked_p
 }
 
 #[test]
-fn plain_paste_before_a_same_batch_sidebar_click_stays_in_the_focused_editor() {
-    let (mut harness, _events) = make_app_with_event_tx();
-    let ctx = egui::Context::default();
-    let app = &mut harness.app;
-    app.reset_virtual_editor("alpha body");
-    app.focus_editor_next = true;
-    app.all_pastes.push(test_summary("beta", "Beta", None, 9));
-    app.pastes = app.all_pastes.clone().into();
-    let output = run_discovery_frame_once(app, &ctx, vec![]);
-    let beta = rendered_label_center(&output, "Beta");
-    assert!(app.virtual_editor_state.has_focus);
+fn edits_before_a_same_batch_sidebar_click_stay_in_the_focused_editor() {
+    for (event, expected) in [
+        (egui::Event::Paste("clip ".into()), "clip alpha body"),
+        (egui::Event::Text("x".into()), "xalpha body"),
+        (
+            egui::Event::Ime(egui::ImeEvent::Commit("字".into())),
+            "字alpha body",
+        ),
+        (egui::Event::Cut, " body"),
+        (
+            key_event(egui::Key::Backspace, egui::Modifiers::NONE),
+            " body",
+        ),
+    ] {
+        let (mut harness, _events) = make_app_with_event_tx();
+        let ctx = egui::Context::default();
+        let app = &mut harness.app;
+        app.reset_virtual_editor("alpha body");
+        app.focus_editor_next = true;
+        app.all_pastes.push(test_summary("beta", "Beta", None, 9));
+        app.pastes = app.all_pastes.clone().into();
+        let output = run_discovery_frame_once(app, &ctx, vec![]);
+        let beta = rendered_label_center(&output, "Beta");
+        assert!(app.virtual_editor_state.has_focus);
+        if matches!(event, egui::Event::Cut | egui::Event::Key { .. }) {
+            app.virtual_editor_state.restore_selection(5, Some(0), 10);
+        }
+        let modifiers = if matches!(event, egui::Event::Paste(_) | egui::Event::Cut) {
+            primary_command_modifiers()
+        } else {
+            egui::Modifiers::NONE
+        };
+        let mut edit_and_click = vec![event];
+        edit_and_click.extend(primary_pointer_events(beta, true));
+        edit_and_click.extend(primary_pointer_events(beta, false));
+        run_discovery_frame_with_modifiers(app, &ctx, edit_and_click, modifiers);
+        run_discovery_frame_once(app, &ctx, vec![]);
 
-    let mut paste_and_click = vec![egui::Event::Paste("clip ".into())];
-    paste_and_click.extend(primary_pointer_events(beta, true));
-    paste_and_click.extend(primary_pointer_events(beta, false));
-    run_discovery_frame_with_modifiers(app, &ctx, paste_and_click, primary_command_modifiers());
-    run_discovery_frame_once(app, &ctx, vec![]);
-
-    assert_eq!(app.pending_selection_id.as_deref(), Some("beta"));
-    assert!(harness.cmd_rx.try_iter().any(|command| matches!(
-        command,
-        CoreCmd::UpdatePasteVirtual { id, content, .. }
-            if id == "alpha" && content == "clip alpha body"
-    )));
+        assert_eq!(
+            app.pending_selection_id.as_deref(),
+            Some("beta"),
+            "{expected}"
+        );
+        assert!(
+            harness.cmd_rx.try_iter().any(|command| matches!(
+                command,
+                CoreCmd::UpdatePasteVirtual { id, content, .. }
+                    if id == "alpha" && content == expected
+            )),
+            "{expected}"
+        );
+    }
 }
 
 /// The arrow runs now and the clipboard payload runs in the next input slice.

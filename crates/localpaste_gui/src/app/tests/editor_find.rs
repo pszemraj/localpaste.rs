@@ -183,6 +183,70 @@ fn editor_find_escape_returns_focus_and_allows_replacing_the_match() {
 }
 
 #[test]
+fn find_button_routes_typing_on_each_side_of_the_click() {
+    let (mut harness, _events) = make_app_with_event_tx();
+    let app = &mut harness.app;
+    let ctx = egui::Context::default();
+    app.focus_editor_next = true;
+    let output = run_frames(2, || run_discovery_frame_once(app, &ctx, vec![]));
+    let find = rendered_label_center(&output, "Find");
+    let mut events = vec![egui::Event::Text("before".into())];
+    events.extend(primary_pointer_events(find, true));
+    events.extend(primary_pointer_events(find, false));
+    events.push(egui::Event::Text("after".into()));
+    run_discovery_frame_once(app, &ctx, events);
+    run_frames(2, || run_discovery_frame_once(app, &ctx, vec![]));
+    assert_eq!(app.active_snapshot(), "beforecontent");
+    assert_eq!(app.editor_find.query, "after");
+    assert!(ctx.memory(|m| m.has_focus(egui::Id::new(EDITOR_FIND_INPUT_ID))));
+}
+
+#[test]
+fn find_escape_separates_query_edits_from_body_edits_in_either_order() {
+    let escape = key_event(egui::Key::Escape, egui::Modifiers::NONE);
+    let backspace = key_event(egui::Key::Backspace, egui::Modifiers::NONE);
+    let replacement = egui::Event::Text("X".into());
+    for (events, query, expected) in [
+        (
+            vec![backspace.clone(), escape.clone()],
+            "needl",
+            "alpha needle beta",
+        ),
+        (
+            vec![escape.clone(), backspace.clone()],
+            "needle",
+            "alpha  beta",
+        ),
+        (
+            vec![escape.clone(), replacement.clone()],
+            "needle",
+            "alpha X beta",
+        ),
+        (
+            vec![backspace, escape, replacement],
+            "needl",
+            "alpha Xe beta",
+        ),
+    ] {
+        let mut harness = make_app();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        app.reset_virtual_editor("alpha needle beta");
+        app.open_editor_find();
+        app.set_editor_find_query("needle".into());
+        run_frames(2, || run_discovery_frame_once(app, &ctx, vec![]));
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new(EDITOR_FIND_INPUT_ID))));
+
+        run_discovery_frame_once(app, &ctx, events);
+        run_frames(2, || run_discovery_frame_once(app, &ctx, vec![]));
+        assert!(!app.editor_find.open);
+        assert_eq!(app.editor_find.query, query);
+        assert_eq!(app.active_snapshot(), expected);
+        assert!(ctx.memory(|m| m.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID))));
+    }
+}
+
+#[test]
 fn sidebar_full_text_query_primes_current_paste_find() {
     let mut harness = make_app();
     harness.app.search_query = "target".to_string();

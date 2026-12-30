@@ -89,12 +89,14 @@ impl LocalPasteApp {
             // release it did receive.
             self.virtual_drag_active = false;
             self.virtual_pointer_press_modifiers = None;
-        }
-        if last_window_focus(ctx) == Some(false) {
+            // The native composition ends on any blur. The last focus
+            // event only decides who receives subsequent keyboard input.
             ctx.memory_mut(|memory| memory.interrupt_ime());
             if self.cancel_virtual_ime_preedit_if_active(std::time::Instant::now()) {
                 self.mark_dirty();
             }
+        }
+        if last_window_focus(ctx) == Some(false) {
             if self.virtual_editor_state.has_focus {
                 self.resume_editor_epoch = Some(self.active_buffer_epoch);
             }

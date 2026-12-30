@@ -16,6 +16,51 @@ fn native_batch(app: &mut LocalPasteApp, ctx: &egui::Context, events: Vec<egui::
 }
 
 #[test]
+fn activation_preserves_the_editor_selection_until_a_click_changes_the_paste_target() {
+    for (before, after, expected) in [
+        (None, None, ", world"),
+        (Some(VIRTUAL_EDITOR_ID), None, "hello world,"),
+        (Some(TITLE_INPUT_ID), None, "hello world\n,"),
+        (None, Some(TITLE_INPUT_ID), ", world"),
+    ] {
+        let (mut harness, _events) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        app.reset_virtual_editor("hello world");
+        app.focus_editor_next = true;
+        native_batch(app, &ctx, vec![]);
+        app.virtual_editor_state.restore_selection(5, Some(0), 11);
+        native_batch(app, &ctx, vec![egui::Event::WindowFocused(false)]);
+        assert!(!app.virtual_editor_state.has_focus);
+        let click = |id| {
+            let pos = ctx.read_response(egui::Id::new(id)).unwrap().rect.center();
+            let mut events = primary_pointer_events(pos, true);
+            events.extend(primary_pointer_events(pos, false));
+            events
+        };
+        let mut events = vec![egui::Event::WindowFocused(true)];
+        if let Some(id) = before {
+            events.extend(click(id));
+        }
+        events.extend([
+            egui::Event::ModifiersChanged(command_shift()),
+            egui::Event::Paste(",".into()),
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        ]);
+        if let Some(id) = after {
+            events.extend(click(id));
+        }
+        native_batch(app, &ctx, events);
+        assert_eq!(app.active_snapshot(), expected, "{before:?} {after:?}");
+        assert_eq!(
+            ctx.memory(|m| m.has_focus(egui::Id::new(TITLE_INPUT_ID))),
+            after == Some(TITLE_INPUT_ID)
+        );
+        assert_eq!(app.edit_name, "Alpha");
+    }
+}
+
+#[test]
 fn native_shift_paste_keeps_pressed_modifiers_after_same_batch_release() {
     for platform in [
         virtual_editor::PlatformFlavor::Mac,

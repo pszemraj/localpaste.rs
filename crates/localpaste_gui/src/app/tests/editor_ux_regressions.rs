@@ -715,6 +715,43 @@ fn shift_tab_without_selection_removes_only_leading_indentation() {
 }
 
 #[test]
+fn native_focus_roundtrip_cancels_preedit_before_resumed_typing() {
+    for same_batch in [true, false] {
+        let (mut harness, _events) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        app.focus_editor_next = true;
+        run_full_update(app, &ctx, vec![]);
+        app.virtual_editor_state.restore_selection(4, Some(1), 7);
+        run_full_update(
+            app,
+            &ctx,
+            vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: "に".into(),
+                active_range_chars: None,
+            })],
+        );
+        assert_eq!(app.active_snapshot(), "cにent");
+        let mut events = vec![
+            egui::Event::WindowFocused(false),
+            egui::Event::WindowFocused(true),
+        ];
+        let mut suffix = vec![egui::Event::Text("x".into())];
+        if same_batch {
+            events.append(&mut suffix);
+        }
+        run_full_update(app, &ctx, events);
+        assert!(app.virtual_editor_state.has_focus);
+        assert!(app.virtual_editor_state.ime.preedit_range.is_none());
+        run_full_update(app, &ctx, suffix);
+        assert_eq!(app.active_snapshot(), "cxent");
+        run_full_update(app, &ctx, vec![command_key_event(egui::Key::Z)]);
+        assert_eq!(app.active_snapshot(), "content");
+        assert_eq!(app.virtual_editor_state.selection_range(), Some(1..4));
+    }
+}
+
+#[test]
 fn native_deactivation_preserves_selection_and_releases_editor_ownership() {
     let mut harness = make_app();
     let ctx = egui::Context::default();

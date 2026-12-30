@@ -50,11 +50,16 @@ impl LocalPasteApp {
             crate::app::PasteAsNewIntent::Requested(_)
         ) || (!ctx.egui_wants_keyboard_input() && !editor_focused);
         let shift_focuses = !self.editor_shortcuts_blocked() && !editor_focused;
+        let find_focused = self.editor_find.open
+            && (self.editor_find.focus_requested
+                || ctx.memory(|m| m.has_focus(egui::Id::new(EDITOR_FIND_INPUT_ID))));
         let mut completed_paste_action = None;
         let mut current_paste_action = None;
-        let mut pointer_button_seen = false;
+        let mut pointer_down = None;
         let mut keyboard_input_seen = false;
         let mut paste_payload_seen = false;
+        let mut activated = false;
+        let mut deactivated = false;
         let mut boundaries = events.iter().enumerate().filter_map(|(index, event)| {
             let action = shortcuts::runtime_shortcut_action(event);
             let paste_shortcut = matches!(
@@ -70,24 +75,17 @@ impl LocalPasteApp {
             if paste_payload {
                 completed_paste_action = current_paste_action;
             }
-            // Render both sides of a click so its selection or focus change cannot
-            // redirect earlier clipboard input or miss the target of later input.
-            let pointer_button = matches!(event, egui::Event::PointerButton { .. });
             let clipboard_input = paste_shortcut || paste_payload;
             let takes_editor_focus = match current_paste_action {
                 Some(RuntimeShortcutAction::PasteIntoEditor) => shift_focuses,
                 _ => plain_creates,
             };
-            let clipboard_boundary = (pointer_button && paste_payload_seen)
-                || (clipboard_input
-                    && (pointer_button_seen || (keyboard_input_seen && takes_editor_focus)));
-            pointer_button_seen |= pointer_button;
-            paste_payload_seen |= paste_payload;
             let opens_owner = opens_input_owner(event);
-            let dismisses_discovery = self.discovery_open() && discovery_escape(event);
-            keyboard_input_seen |= !paste_shortcut
+            let dismisses_query =
+                (self.discovery_open() || find_focused) && discovery_escape(event);
+            let keyboard_input = !paste_shortcut
                 && !opens_owner
-                && !dismisses_discovery
+                && !dismisses_query
                 && matches!(
                     event,
                     egui::Event::Text(_)
@@ -96,10 +94,33 @@ impl LocalPasteApp {
                         | egui::Event::Cut
                         | egui::Event::Copy
                 );
+            // The editor hit-tests before applying commands. Finish prior edits
+            // at their original caret before a click can change it or switch rows.
+            let pointer_boundary = if let egui::Event::PointerButton { pressed, .. } = event {
+                pointer_down = Some(*pressed);
+                keyboard_input_seen || paste_payload_seen
+            } else {
+                // A button such as Find takes effect on release. Give it a
+                // chance to focus its field before handling subsequent typing.
+                pointer_down == Some(false) && keyboard_input
+            };
+            // Let a returning window restore focus (or honor its activation click)
+            // before choosing an append target. A blur always ends composition,
+            // even when the window regains focus before the next edit.
+            let clipboard_boundary = clipboard_input
+                && (pointer_down.is_some()
+                    || ((activated || keyboard_input_seen) && takes_editor_focus));
+            let after_blur = deactivated && (keyboard_input || clipboard_input);
+            activated |= matches!(event, egui::Event::WindowFocused(true));
+            deactivated |= matches!(event, egui::Event::WindowFocused(false));
+            keyboard_input_seen |= keyboard_input;
+            paste_payload_seen |= paste_payload;
             (opens_owner
+                || pointer_boundary
                 || clipboard_boundary
+                || after_blur
                 || paste_owner_changes
-                || dismisses_discovery
+                || dismisses_query
                 || self.discovery_accepts_enter(event, index > 0))
             .then_some(index)
         });
