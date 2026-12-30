@@ -305,7 +305,7 @@ impl LocalPasteApp {
         request: Option<&MetadataDraftSnapshot>,
     ) {
         if self.metadata_matches_request(request, &paste) {
-            self.sync_editor_metadata(&paste);
+            self.sync_editor_metadata(&paste, true);
         } else if request.is_some_and(|sent| {
             self.edit_language == sent.language
                 && self.edit_language_is_manual == sent.language_is_manual

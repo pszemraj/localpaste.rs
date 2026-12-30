@@ -616,7 +616,7 @@ fn load_language(app: &mut LocalPasteApp, language: Option<&str>, is_manual: boo
     let mut paste = app.selected_paste.clone().expect("selected paste");
     paste.language = language.map(str::to_string);
     paste.language_is_manual = is_manual;
-    app.sync_editor_metadata(&paste);
+    app.sync_editor_metadata(&paste, true);
     app.selected_paste = Some(paste);
 }
 

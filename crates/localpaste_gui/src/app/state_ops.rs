@@ -396,7 +396,7 @@ impl LocalPasteApp {
                         self.metadata_save_in_flight = false;
                         self.accept_metadata_reply(paste, request.as_ref());
                     } else if !self.metadata_dirty && !self.metadata_save_in_flight {
-                        self.sync_editor_metadata(&paste);
+                        self.sync_editor_metadata(&paste, true);
                         self.selected_paste = Some(paste);
                     } else {
                         self.adopt_saved_language(paste);
@@ -725,8 +725,14 @@ impl LocalPasteApp {
     }
 
     /// Copies persisted paste metadata into editable metadata fields.
-    pub(super) fn sync_editor_metadata(&mut self, paste: &Paste) {
-        self.edit_name = paste.name.clone();
+    ///
+    /// # Arguments
+    /// - `paste`: Loaded row or saved draft.
+    /// - `keep_blank_title`: Keep a cleared title field during a save acknowledgment.
+    pub(super) fn sync_editor_metadata(&mut self, paste: &Paste, keep_blank_title: bool) {
+        if !keep_blank_title || self.draft_title().is_some() {
+            self.edit_name.clone_from(&paste.name);
+        }
         self.edit_language = paste.language.clone();
         self.edit_language_is_manual = paste.language_is_manual;
         // Reformatting a live field can remove a separator or escape an

@@ -497,9 +497,12 @@ impl LocalPasteApp {
                 self.edit_name = title;
             }
         }
-        if response.changed() || restore_blank_title {
+        if response.changed() || restore_blank_title || cancelled {
             self.refresh_metadata_dirty();
-            self.metadata_edit_at = self.metadata_dirty.then(Instant::now);
+            // The loaded baseline can still match a revert while an older
+            // request is replacing it. Keep the newer draft's debounce time.
+            self.metadata_edit_at =
+                (self.metadata_dirty || self.metadata_request_changed()).then(Instant::now);
         }
         (response, cancelled)
     }

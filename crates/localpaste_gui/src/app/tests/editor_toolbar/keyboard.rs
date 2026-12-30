@@ -290,6 +290,114 @@ fn blank_title_can_be_canceled_after_autosave_without_blocking_other_fields() {
 }
 
 #[test]
+fn in_flight_metadata_revert_is_saved_after_the_ack() {
+    for (field, loaded, edited) in [
+        (TITLE_INPUT_ID, "Alpha", "Beta"),
+        (PROPERTIES_TAGS_INPUT_ID, "original", "updated"),
+    ] {
+        let (mut harness, _events) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        app.properties_drawer_open = true;
+        let mut paste = app.selected_paste.clone().unwrap();
+        paste.tags = vec!["original".into()];
+        app.select_loaded_paste(paste.clone());
+        if field == TITLE_INPUT_ID {
+            app.edit_name = edited.into();
+            paste.name = edited.into();
+        } else {
+            app.edit_tags = edited.into();
+            paste.tags = vec![edited.into()];
+        }
+        app.refresh_metadata_dirty();
+        app.save_metadata_now();
+        assert!(matches!(
+            recv_cmd(&harness.cmd_rx),
+            CoreCmd::UpdatePasteMeta { .. }
+        ));
+        click_field(app, &ctx, field, None);
+        run_full_update(
+            app,
+            &ctx,
+            vec![
+                command_key_event(egui::Key::A),
+                egui::Event::Text(loaded.into()),
+            ],
+        );
+        assert!(app.metadata_save_in_flight, "{field}");
+        if field == TITLE_INPUT_ID {
+            assert!(!app.metadata_dirty, "{field} matches the loaded row");
+        }
+        assert!(
+            app.metadata_request_changed(),
+            "{field} supersedes the write"
+        );
+        let last_edit = app.metadata_edit_at.expect("revert arms autosave");
+        app.apply_event(CoreEvent::PasteMetaSaved { paste });
+        assert_eq!(app.metadata_edit_at, Some(last_edit));
+        assert!(app.metadata_dirty);
+        app.metadata_edit_at = Instant::now().checked_sub(app.autosave_delay);
+        app.maybe_autosave_metadata(&ctx);
+        assert!(matches!(
+            recv_cmd(&harness.cmd_rx),
+            CoreCmd::UpdatePasteMeta { name, tags, .. }
+                if if field == TITLE_INPUT_ID { name.as_deref() == Some(loaded) }
+                else { tags == Some(vec![loaded.into()]) }
+        ));
+    }
+}
+
+#[test]
+fn save_ack_preserves_blank_title_until_cancel_or_blur() {
+    for (field, metadata) in [(TITLE_INPUT_ID, false), (PROPERTIES_NAME_INPUT_ID, true)] {
+        let (mut harness, _events) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        app.properties_drawer_open = true;
+        let mut paste = app.selected_paste.clone().unwrap();
+        click_field(app, &ctx, field, None);
+        run_full_update(
+            app,
+            &ctx,
+            vec![
+                command_key_event(egui::Key::A),
+                egui::Event::Text(" ".into()),
+            ],
+        );
+        assert_eq!(app.edit_name, " ");
+        if metadata {
+            app.edit_tags = "retained".into();
+            paste.tags = vec!["retained".into()];
+            app.refresh_metadata_dirty();
+            app.save_metadata_now();
+            assert!(matches!(
+                recv_cmd(&harness.cmd_rx),
+                CoreCmd::UpdatePasteMeta { name: None, .. }
+            ));
+            app.apply_event(CoreEvent::PasteMetaSaved { paste });
+        } else {
+            paste.content = "new body".into();
+            set_active_content(app, &paste.content);
+            app.mark_dirty();
+            app.save_now();
+            assert!(matches!(
+                recv_cmd(&harness.cmd_rx),
+                CoreCmd::UpdatePasteVirtual { .. }
+            ));
+            app.apply_event(CoreEvent::PasteSaved { paste });
+        }
+        assert_eq!(app.edit_name, " ");
+        assert!(field_focused(&ctx, field));
+        if metadata {
+            click_field(app, &ctx, PROPERTIES_TAGS_INPUT_ID, None);
+        } else {
+            let _ = press_key(app, &ctx, egui::Key::Escape);
+        }
+        assert_eq!(app.edit_name, "Alpha");
+    }
+}
+
+#[test]
 fn escape_in_the_title_keeps_earlier_metadata_edits_staged() {
     // A rename staged before the title gained focus, and a language edit.
     for (name_before, language) in [("Alpha draft", None), ("Alpha", Some("python"))] {

@@ -319,7 +319,7 @@ impl LocalPasteApp {
                 self.release_paste_lock(prev.as_str(), true);
             }
         }
-        self.sync_editor_metadata(&paste);
+        self.sync_editor_metadata(&paste, false);
         self.bump_active_buffer_epoch();
         self.reset_virtual_editor(paste.content.as_str());
         if let Some(index) = self
