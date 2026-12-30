@@ -517,7 +517,9 @@ fn run_discovery_frame_with_modifiers(
 
 fn make_app() -> TestHarness {
     let (cmd_tx, cmd_rx) = unbounded();
-    let (_evt_tx, evt_rx) = unbounded();
+    // A quiet worker still owns its reply channel. Tests that need a real
+    // reply or disconnect control the sender via make_app_with_event_tx.
+    let evt_rx = crossbeam_channel::never();
     // State and interaction tests do not need hundreds of cold grammar workers.
     // Retain the receiver so highlight dispatch still succeeds; worker tests opt in.
     let (highlight_tx, highlight_requests) = unbounded();
