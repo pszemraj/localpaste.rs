@@ -282,7 +282,7 @@ pub(super) struct PreparedQuery<'a> {
     pub(super) literal: Cow<'a, str>,
     pub(super) case_sensitive: bool,
     canonical: String,
-    terms: HashSet<String>,
+    terms: Vec<(String, String)>,
 }
 
 impl<'a> PreparedQuery<'a> {
@@ -302,15 +302,21 @@ impl<'a> PreparedQuery<'a> {
             Cow::Owned(query.to_lowercase())
         };
         let score_metadata = matches!(scope, SearchScope::All | SearchScope::Metadata);
-        let canonical = if score_metadata && !case_sensitive {
-            crate::detection::canonical::canonicalize(&literal)
-        } else {
-            String::new()
+        let language_key = |text: &str| {
+            if score_metadata && !case_sensitive {
+                crate::detection::canonical::canonicalize(text)
+            } else {
+                String::new()
+            }
         };
+        let canonical = language_key(&literal);
         let terms = if score_metadata {
             split_meta_query_terms(query, case_sensitive)
+                .into_iter()
+                .map(|term| (language_key(&term), term))
+                .collect()
         } else {
-            HashSet::new()
+            Vec::new()
         };
         Self {
             literal,
@@ -419,7 +425,7 @@ pub(super) fn score_meta_match(
 
     // Metadata search still uses derived semantic hints so multi-term retrieval
     // stays useful without scanning full content in hot paths.
-    for term in &query.terms {
+    for (canonical, term) in &query.terms {
         let term = term.as_str();
         let mut term_matched = false;
 
@@ -447,7 +453,7 @@ pub(super) fn score_meta_match(
             score += 1;
             term_matched = true;
         }
-        if language_matches_query(meta.language.as_deref(), term, term, case_sensitive) {
+        if language_matches_query(meta.language.as_deref(), term, canonical, case_sensitive) {
             score += 1;
             term_matched = true;
         }
@@ -813,7 +819,8 @@ mod tests {
 
         let csharp = PreparedQuery::new("csharp", false, SearchScope::Metadata);
         let cs = PreparedQuery::new("cs", false, SearchScope::Metadata);
-        assert_eq!(score_meta_match(&cs_meta, &csharp, true), 2);
+        // The whole label and its single term score in either alias direction.
+        assert_eq!(score_meta_match(&cs_meta, &csharp, true), 3);
         assert_eq!(score_meta_match(&csharp_meta, &cs, true), 3);
         assert_eq!(score_meta_match(&css_meta, &csharp, true), 0);
     }

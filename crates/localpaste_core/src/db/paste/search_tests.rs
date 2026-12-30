@@ -56,6 +56,38 @@ fn scopes_match_only_their_fields_and_preserve_case_policy() {
 }
 
 #[test]
+fn language_aliases_match_individual_query_terms() {
+    let (db, _dir) = crate::test_support::setup_temp_db();
+    let paste = Paste::new_with_language(
+        "ordinary body".into(),
+        "sample".into(),
+        Some("javascript".into()),
+        true,
+    );
+    db.pastes.create(&paste).unwrap();
+    for scope in [SearchScope::Metadata, SearchScope::All] {
+        let search = |query, case_sensitive| {
+            db.pastes
+                .search_scoped_with_options(
+                    query,
+                    10,
+                    None,
+                    None,
+                    SearchOptions { case_sensitive },
+                    scope,
+                )
+                .unwrap()
+        };
+        let canonical = search("javascript zzzzz", false);
+        assert_eq!(canonical[0].id, paste.id);
+        for alias in ["js zzzzz", "js!", "JS zzzzz"] {
+            assert_eq!(search(alias, false), canonical, "{scope:?} {alias}");
+            assert!(search(alias, true).is_empty(), "{scope:?} {alias}");
+        }
+    }
+}
+
+#[test]
 fn title_and_metadata_scopes_do_not_deserialize_canonical_bodies() {
     let dir = TempDir::new().unwrap();
     let raw = Arc::new(crate::db::Connection::unmanaged(
