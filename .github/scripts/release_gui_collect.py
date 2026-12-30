@@ -15,6 +15,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+from release_notices import NOTICE_NAME
 from release_versioning import VersionValidationError, fail, packaging_parser, parse_packaging_version
 from release_windows_runtime import runtime_dlls
 
@@ -55,8 +56,10 @@ def collect_windows(
 
     stage_binary = stage_dir / "localpaste.exe"
     stage_license = stage_dir / "LICENSE"
+    notices = stage_dir / NOTICE_NAME
     ensure_non_empty(stage_binary)
     ensure_non_empty(stage_license)
+    ensure_non_empty(notices)
 
     try:
         dlls = runtime_dlls(stage_dir)
@@ -67,6 +70,7 @@ def collect_windows(
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(stage_binary, arcname="localpaste.exe")
         archive.write(stage_license, arcname="LICENSE")
+        archive.write(notices, arcname=NOTICE_NAME)
         for dll in dlls:
             archive.write(dll, arcname=dll.name)
 
@@ -90,13 +94,16 @@ def collect_linux(
 
     stage_binary = stage_dir / "localpaste"
     stage_license = stage_dir / "LICENSE"
+    notices = stage_dir / NOTICE_NAME
     ensure_non_empty(stage_binary)
     ensure_non_empty(stage_license)
+    ensure_non_empty(notices)
 
     tar_path = release_dir / f"localpaste-{tag}-{asset_suffix}.tar.gz"
     with tarfile.open(tar_path, "w:gz") as archive:
         archive.add(stage_binary, arcname="localpaste")
         archive.add(stage_license, arcname="LICENSE")
+        archive.add(notices, arcname=NOTICE_NAME)
 
     ensure_non_empty(appimage_target)
     ensure_non_empty(tar_path)
@@ -106,6 +113,7 @@ def collect_linux(
 def collect_macos(tag: str, asset_suffix: str, packager_out: Path, release_dir: Path) -> list[str]:
     dmg_source = find_first(packager_out, ("*.dmg", "*.DMG"))
     app_bundle = find_first(packager_out, ("*.app",), directories=True)
+    ensure_non_empty(app_bundle / "Contents" / "Resources" / NOTICE_NAME)
 
     dmg_target = release_dir / f"localpaste-{tag}-{asset_suffix}.dmg"
     shutil.copy2(dmg_source, dmg_target)

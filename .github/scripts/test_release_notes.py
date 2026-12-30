@@ -116,7 +116,7 @@ else:
                 result, state = self.run_step("Original notes", failure=failure)
                 self.assertEqual(state["body"], "Original notes")
                 self.assertIn("::warning::", result.stdout)
-                self.assertIn("Release assets remain published", result.stdout)
+                self.assertIn("docs/release-gui.md#macos-gatekeeper", result.stdout)
                 self.assertIn(f"simulated GitHub {failure} failure", result.stderr)
                 self.assertEqual(len(state["calls"]), 1 if failure == "read" else 2)
 
@@ -128,7 +128,7 @@ else:
                 self.assertEqual(len(state["calls"]), 1)
                 self.assertIn("::warning::", result.stdout)
 
-    def test_validator_requires_assets_before_optional_notes(self):
+    def test_validator_requires_draft_upload_before_publication(self):
         data = load_workflow()
         self.assertEqual(validate_workflow.validate_release_note_rules(WORKFLOW_PATH, data), [])
 
@@ -136,22 +136,31 @@ else:
             ("notes required", "macOS release-note update must use continue-on-error: true"),
             ("upload optional", "release asset upload must remain required"),
             ("job optional", "publish job must fail when required publishing fails"),
-            ("notes before upload", "macOS release-note update must follow asset upload"),
+            ("notes before upload", "draft checks, upload, notes, and publication are required in order"),
+            ("public upload", "upload must keep the release in draft"),
+            ("publication optional", "publication must remain required"),
+            ("publication before upload", "draft checks, upload, notes, and publication are required in order"),
         ):
             with self.subTest(case=case):
                 data = load_workflow()
                 job = data["jobs"]["publish"]
                 note = validate_workflow.find_step(job, step_id="mac_gatekeeper")
                 upload = validate_workflow.find_step(job, step_id="publish_release")
+                finish = validate_workflow.find_step(job, step_id="publish_draft")
                 if case == "notes required":
                     note["continue-on-error"] = False
                 elif case == "upload optional":
                     upload["continue-on-error"] = True
                 elif case == "job optional":
                     job["continue-on-error"] = True
+                elif case == "public upload":
+                    upload["with"]["draft"] = False
+                elif case == "publication optional":
+                    finish["continue-on-error"] = True
                 else:
-                    job["steps"].remove(note)
-                    job["steps"].insert(0, note)
+                    step = note if case == "notes before upload" else finish
+                    job["steps"].remove(step)
+                    job["steps"].insert(0, step)
                 errors = validate_workflow.validate_release_note_rules(WORKFLOW_PATH, data)
                 self.assertTrue(any(diagnostic in error for error in errors), errors)
 

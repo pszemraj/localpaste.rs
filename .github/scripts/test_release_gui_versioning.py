@@ -15,6 +15,7 @@ from unittest import mock
 import normalize_packaging_tag
 import release_gui_collect
 import release_gui_prepare
+from release_notices import NOTICE_NAME
 from release_windows_runtime import REQUIRED_DLLS
 from release_versioning import VersionValidationError, parse_packaging_version
 
@@ -59,6 +60,10 @@ def create_packager_fixture(
     target_dir = root / "target" / target / "release"
     target_dir.mkdir(parents=True)
     (target_dir / binary_name).write_text("binary\n", encoding="utf-8")
+    suffix = "macos-aarch64" if platform == "macos" else f"{platform}-x86_64"
+    staging = root / "dist" / "stage" / suffix
+    staging.mkdir(parents=True)
+    (staging / NOTICE_NAME).write_text("third-party notice fixture\n", encoding="utf-8")
 
     (config_dir / icon_name).write_text("icon\n", encoding="utf-8")
     if platform == "macos":
@@ -176,6 +181,7 @@ class ReleaseGuiCollectTests(unittest.TestCase):
                     stage_dir.mkdir(parents=True)
                     (stage_dir / "localpaste").write_text("binary\n", encoding="utf-8")
                     (stage_dir / "LICENSE").write_text("MIT\n", encoding="utf-8")
+                    (stage_dir / NOTICE_NAME).write_text("third-party notice fixture\n", encoding="utf-8")
 
                     with working_directory(root):
                         argv = [
@@ -206,4 +212,4 @@ class ReleaseGuiCollectTests(unittest.TestCase):
 
                     with tarfile.open(tarball, "r:gz") as archive:
                         names = sorted(archive.getnames())
-                    self.assertEqual(names, ["LICENSE", "localpaste"])
+                    self.assertEqual(names, ["LICENSE", NOTICE_NAME, "localpaste"])

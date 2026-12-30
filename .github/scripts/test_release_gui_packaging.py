@@ -12,8 +12,10 @@ from unittest import mock
 
 import release_gui_prepare
 import release_gui_collect
+import release_gui_smoke
 import release_windows_runtime
 import validate_workflow
+from release_notices import NOTICE_NAME
 from test_release_gui_versioning import create_packager_fixture, working_directory, workspace_tempdir
 
 
@@ -27,6 +29,25 @@ def create_crt(root):
     for name in (*release_windows_runtime.REQUIRED_DLLS, "concrt140.dll"):
         (directory / name).write_bytes(f"fixture {name}".encode())
     return directory
+
+
+class GuiStartupTests(unittest.TestCase):
+    def test_smoke_requires_both_complete_gui_frame_and_api_response(self):
+        with workspace_tempdir() as root:
+            frames = root / "frames"
+            frames.write_text('{"event": "nav_probe_frame"}')
+            self.assertFalse(release_gui_smoke.first_frame(frames))
+            frames.write_text('{"event": "nav_probe_frame"}\n')
+            process = mock.Mock()
+            process.poll.return_value = None
+            with mock.patch.object(release_gui_smoke, "check_api", return_value=False):
+                with self.assertRaisesRegex(RuntimeError, "waiting for the API"):
+                    release_gui_smoke.wait_for_startup(process, root, frames, timeout=0.01)
+            with mock.patch.object(release_gui_smoke, "check_api", return_value=True):
+                release_gui_smoke.wait_for_startup(process, root, frames, timeout=1)
+                process.poll.return_value = 1
+                with self.assertRaisesRegex(RuntimeError, "exited during startup"):
+                    release_gui_smoke.wait_for_startup(process, root, frames, timeout=1)
 
 
 class WindowsPackagingTests(unittest.TestCase):
@@ -76,6 +97,7 @@ class WindowsPackagingTests(unittest.TestCase):
                 self.assertEqual(release_gui_prepare.main(), 0)
             stage = root / "dist/stage/windows-x86_64"
             expected = {path.name: path.read_bytes() for path in crt.iterdir()}
+            expected[NOTICE_NAME] = (stage / NOTICE_NAME).read_bytes()
             effective = json.loads(config.with_name("packager.effective.json").read_text())
             self.assertEqual({item["target"] for item in effective["resources"]}, set(expected))
             for resource in effective["resources"]:
@@ -98,6 +120,7 @@ class WindowsPackagingTests(unittest.TestCase):
             stage = create_crt(root)
             (stage / "localpaste.exe").write_bytes(b"executable fixture")
             (stage / "LICENSE").write_text("MIT")
+            (stage / NOTICE_NAME).write_text("third-party notice fixture")
             packages, release = root / "packages", root / "release"
             packages.mkdir()
             release.mkdir()
@@ -134,6 +157,7 @@ class MacosPackagingTests(unittest.TestCase):
             })
             self.assertEqual(result["macos"]["signingIdentity"], "Developer ID Application: Test")
             self.assertEqual(result["formats"], ["dmg", "app"])
+            self.assertEqual([resource["target"] for resource in result["resources"]], [NOTICE_NAME])
 
     def test_unsigned_config_ignores_partial_credentials_and_removes_stale_identity(self):
         with workspace_tempdir() as root:

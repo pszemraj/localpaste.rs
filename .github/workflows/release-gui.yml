@@ -1,7 +1,5 @@
 name: release-gui
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       source_mode:
@@ -24,7 +22,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: release-gui-${{ github.event_name }}-${{ github.ref_name || github.event.inputs.tag || github.run_id }}
+  group: release-gui-${{ inputs.source_mode == 'release_tag' && 'tagged' || github.ref_name }}
   cancel-in-progress: false
 jobs:
   resolve_tag:
@@ -44,9 +42,8 @@ jobs:
         id: resolve
         shell: bash
         env:
-          INPUT_SOURCE_MODE: ${{ github.event.inputs.source_mode }}
-          INPUT_TAG: ${{ github.event.inputs.tag }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_SOURCE_MODE: ${{ inputs.source_mode }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
 
@@ -55,21 +52,11 @@ jobs:
             exit 1
           fi
 
-          MODE="release_tag"
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            MODE="${INPUT_SOURCE_MODE:-}"
-            if [[ -z "${MODE}" ]]; then
-              MODE="current_ref"
-            fi
-          fi
+          MODE="${INPUT_SOURCE_MODE:-current_ref}"
 
           case "${MODE}" in
             release_tag)
-              if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-                TAG_INPUT="${INPUT_TAG:-}"
-              else
-                TAG_INPUT="${RELEASE_TAG:-}"
-              fi
+              TAG_INPUT="${INPUT_TAG:-}"
 
               if [[ -z "$(printf '%s' "${TAG_INPUT}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" ]]; then
                 echo "release tag cannot be empty in release_tag mode" >&2
@@ -219,7 +206,7 @@ jobs:
           ./target/debug/lpaste --timing search "release-smoke"
           ID="$(./target/debug/lpaste list --limit 1 | awk '{print $1}')"
           ./target/debug/lpaste --timing get "${ID}"
-          ./target/debug/lpaste --timing delete "${ID}"
+          ./target/debug/lpaste --timing delete --yes "${ID}"
 
           echo "persist me" | ./target/debug/lpaste --timing new --name "release-persist"
           PERSIST_ID="$(./target/debug/lpaste list --limit 1 | awk '{print $1}')"
@@ -246,7 +233,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
             asset_suffix: linux-x86_64
             packager_config: packaging/linux/packager.json
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             asset_suffix: macos-aarch64
             packager_config: packaging/macos/packager.json
@@ -272,6 +259,9 @@ jobs:
           # `pwd` turns Windows' D:\a\_temp into /d/a/_temp, which Git Bash's tar can open.
           RELEASE_SCRIPTS="$(cd "$(mktemp -d "${RUNNER_TEMP}/localpaste-release-tools.XXXXXX")" && pwd)"
           git archive --format=tar "${WORKFLOW_SHA}" .github/scripts | tar -xf - -C "${RELEASE_SCRIPTS}"
+          if command -v cygpath >/dev/null; then
+            RELEASE_SCRIPTS="$(cygpath -m "${RELEASE_SCRIPTS}")"
+          fi
           echo "RELEASE_SCRIPTS=${RELEASE_SCRIPTS}/.github/scripts" >> "$GITHUB_ENV"
       - name: Summarize build source
         shell: bash
@@ -352,7 +342,10 @@ jobs:
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
             patchelf \
-            libfuse2
+            libfuse2 \
+            xvfb \
+            xauth \
+            mesa-vulkan-drivers
       - name: Ensure WiX Toolset (major 3)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -432,6 +425,12 @@ jobs:
         run: cargo install cargo-packager --version 0.11.8 --locked
       - name: Build GUI release binary
         run: cargo build -p localpaste_gui --bin localpaste-gui --release --target ${{ matrix.target }} --locked
+      - name: Generate third-party notices
+        shell: bash
+        run: |
+          set -euo pipefail
+          python "${RELEASE_SCRIPTS}/release_notices.py" --target "${{ matrix.target }}" \
+            --out "dist/stage/${{ matrix.asset_suffix }}/THIRD-PARTY-NOTICES.txt"
       - name: Generate macOS icns icon
         if: runner.os == 'macOS'
         shell: bash
@@ -534,12 +533,20 @@ jobs:
           if ($payload.Length -le 0) {
             throw "extracted localpaste.exe is empty: $($payload.FullName)"
           }
+          $notices = Join-Path $payload.DirectoryName 'THIRD-PARTY-NOTICES.txt'
+          if (!(Test-Path $notices) -or (Get-Item $notices).Length -le 0) {
+            throw "missing or empty third-party notices in MSI: $notices"
+          }
           $requiredDlls = @('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
           foreach ($name in $requiredDlls) {
             $dll = Join-Path $payload.DirectoryName $name
             if (!(Test-Path $dll) -or (Get-Item $dll).Length -le 0) {
               throw "missing or empty runtime DLL beside extracted localpaste.exe: $dll"
             }
+          }
+          & python "${env:RELEASE_SCRIPTS}/release_gui_smoke.py" $payload.FullName
+          if ($LASTEXITCODE -ne 0) {
+            throw "GUI startup smoke failed with exit code $LASTEXITCODE"
           }
       - name: Verify Linux AppImage runtime and payload
         if: runner.os == 'Linux'
@@ -584,6 +591,11 @@ jobs:
             find squashfs-root -maxdepth 3 -type f -print >&2 || true
             exit 1
           fi
+          if [[ -z "$(find squashfs-root -type f -name 'THIRD-PARTY-NOTICES.txt' -size +0c)" ]]; then
+            echo "missing or empty third-party notices in AppImage" >&2
+            exit 1
+          fi
+          xvfb-run --auto-servernum python "${RELEASE_SCRIPTS}/release_gui_smoke.py" "squashfs-root/AppRun"
       - name: Notarize DMG and verify macOS artifacts
         if: runner.os == 'macOS' && steps.mac_signing.outputs.enabled == 'true'
         shell: bash
@@ -662,6 +674,21 @@ jobs:
             cat /tmp/localpaste-dmg-imageinfo.txt >&2
             exit 1
           fi
+          MOUNT_POINT="$(mktemp -d)"
+          cleanup() {
+            hdiutil detach "${MOUNT_POINT}" >/dev/null 2>&1 || true
+            rmdir "${MOUNT_POINT}" || true
+          }
+          trap cleanup EXIT
+          hdiutil attach "${DMG_PATH}" -mountpoint "${MOUNT_POINT}" -nobrowse -quiet
+          MOUNTED_APP="$(find "${MOUNT_POINT}" -maxdepth 3 -type d -name '*.app' | head -n 1)"
+          if [[ -z "${MOUNTED_APP}" ]]; then
+            echo "failed to find .app inside mounted DMG ${DMG_PATH}" >&2
+            exit 1
+          fi
+          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${MOUNTED_APP}/Contents/Info.plist")"
+          test -s "${MOUNTED_APP}/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+          python "${RELEASE_SCRIPTS}/release_gui_smoke.py" "${MOUNTED_APP}/Contents/MacOS/${EXECUTABLE}"
       - name: Collect release assets
         shell: bash
         run: |
@@ -678,7 +705,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   publish:
-    if: needs.resolve_tag.outputs.source_mode != 'current_ref' && (github.event_name != 'workflow_dispatch' || github.event.inputs.dry_run != 'true')
+    if: needs.resolve_tag.outputs.source_mode == 'release_tag' && !inputs.dry_run
     needs:
       - resolve_tag
       - build_package
@@ -687,12 +714,23 @@ jobs:
     permissions:
       contents: write
     env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ needs.resolve_tag.outputs.resolved_tag }}
       # Same six secrets as build_package's mac_signing gate; a signed DMG needs no Gatekeeper workaround.
       MACOS_SIGNED: >-
         ${{ secrets.APPLE_SIGNING_CERT_BASE64 != '' && secrets.APPLE_SIGNING_CERT_PASSWORD != ''
         && secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_ID != ''
         && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
     steps:
+      - name: Require a draft release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(gh release view "${RELEASE_TAG}" --json isDraft --jq .isDraft)" != "true" ]]; then
+            echo "Create a draft GitHub release for ${RELEASE_TAG} before publishing assets." >&2
+            exit 1
+          fi
       - name: Download packaged assets
         uses: actions/download-artifact@cc203385981b70ca67e1cc392babf9cc229d5806 # v4.1.9
         with:
@@ -715,13 +753,14 @@ jobs:
           else
             echo "found=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Publish release assets
+      - name: Upload assets to draft release
         id: publish_release
         # Keep v2+ here: `overwrite_files` is not supported by older major tags.
 
         uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b # v2.5.0
         with:
           tag_name: ${{ needs.resolve_tag.outputs.resolved_tag }}
+          draft: true
           overwrite_files: true
           fail_on_unmatched_files: true
           files: |
@@ -734,10 +773,6 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.resolve_tag.outputs.resolved_tag }}
         run: |
           set -euo pipefail
           # Quoted heredoc: Markdown backticks and release text are never shell commands.
@@ -810,5 +845,9 @@ jobs:
           except Exception as error:
               print(getattr(error, "stderr", None) or str(error), file=sys.stderr)
               print(f"::warning::Could not update macOS installation instructions ({type(error).__name__}). "
-                    "Release assets remain published. See docs/release-gui.md#macos-gatekeeper.")
+                    "See docs/release-gui.md#macos-gatekeeper.")
           PYTHON
+      - name: Publish verified release
+        id: publish_draft
+        shell: bash
+        run: gh release edit "${RELEASE_TAG}" --draft=false --verify-tag

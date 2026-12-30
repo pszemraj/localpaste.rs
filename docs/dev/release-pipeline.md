@@ -4,7 +4,7 @@
 
 ## Workflows
 
-[`release-gui.yml`](../../.github/workflows/release-gui.yml) runs on GitHub Release publication or manual dispatch. It checks server and CLI operations and restart persistence on Linux, then packages the GUI and verifies the artifacts on three platforms in parallel. The [publish job](#source-modes) requires all three platform jobs to pass.
+[`release-gui.yml`](../../.github/workflows/release-gui.yml) runs on manual dispatch. It checks server and CLI operations and restart persistence on Linux, then packages and starts the GUI on three platforms in parallel. The [publish job](#source-modes) requires all three platform jobs to pass.
 
 [`workflow-lint.yml`](../../.github/workflows/workflow-lint.yml) runs when a pull request is opened, reopened, or updated with changes to YAML files in `.github/workflows/` or Python and shell scripts in `.github/scripts/`. It also runs on manual dispatch. The job checks workflow syntax and invariants and runs the release helper tests. Run the [same checks locally](devlog.md#validation-loop) before submission.
 
@@ -14,22 +14,24 @@ In `release_tag` mode the tag must be an existing stable `vX.Y.Z` that matches `
 
 In `current_ref` mode the run builds packages from the selected commit and keeps them as workflow artifacts. Artifact names keep the full workspace version, including any prerelease and build metadata. The prepare script passes only its numeric `major.minor.patch` to WiX.
 
-Release publication selects `release_tag` and runs the workflow at the tag's commit, which must contain the release trigger. Manual runs default to `current_ref` with `dry_run` enabled. To publish manually, select `release_tag`, enter the tag, and disable `dry_run`.
+Manual runs default to `current_ref` with `dry_run` enabled. To publish, select `release_tag`, enter the tag and disable `dry_run`. The publish job requires an existing draft release.
 
 ## Cutting a release
 
 1. Set the workspace version in [`Cargo.toml`](../../Cargo.toml), build once to record it in [`Cargo.lock`](../../Cargo.lock), and merge both. Release builds use `--locked`.
 2. To rehearse, start `release-gui` manually on the branch with the defaults. Workflow artifacts are available for one day.
-3. In GitHub Releases, choose **Draft a new release**, select or create the tag `vX.Y.Z` on the merged release commit, and write the notes. Save the draft if you need to return to it later.
-4. Click **Publish release**. The workflow uploads the packages, archives, and `checksums.sha256` to that release.
+3. Create and push the tag `vX.Y.Z` on the merged release commit. In GitHub Releases, choose **Draft a new release**, select that tag and save the draft with the release notes. Use [the v0.5.3 notes](../releases/v0.5.3.md) for the store move and CLI changes.
+4. Dispatch `release-gui` from the branch with the current workflow, using the [publish settings](#source-modes). The workflow uploads the packages, archives and `checksums.sha256` to the draft before making it public.
 
-If the build fails after publication, the release stays public without the new assets. Merge workflow or helper fixes and retry using the [manual publish settings](#source-modes) with the same tag. A retry replaces same-named assets. Rust source fixes need a new version.
+If the build or upload fails, the draft remains private. Merge workflow or helper fixes and retry using the same tag. A retry replaces same-named draft assets. Rust source fixes need a new version.
 
 ## Packaging
 
 Each job builds `localpaste-gui` in release mode. The prepare helper stages it as `localpaste` (`localpaste.exe` on Windows) beside the license and fills the release version into the platform's packager config. After `cargo-packager` builds the installer, the collect helper creates the archive and assigns the [release asset names](../release-gui.md).
 
-Before upload, the Windows job uses administrative extraction to check that the MSI places `localpaste.exe` beside the required runtime DLLs. The Linux job checks the AppImage runtime version, the extracted executable and the desktop entry. The macOS job verifies the DMG image and checks signing when enabled.
+The [notice generator](../../.github/scripts/release_notices.py) collects license texts and source links for the target's locked GUI dependencies. It also includes the bundled font's license and ONNX Runtime's upstream license and notices. The installer and archive both carry `THIRD-PARTY-NOTICES.txt`.
+
+Before upload, the Windows job uses administrative extraction to check that the MSI places `localpaste.exe` beside the required runtime DLLs. The Linux job checks the AppImage runtime version, the extracted executable and the desktop entry. The macOS job verifies the DMG image and checks signing when enabled. Each runner launches the packaged payload with a disposable store and waits for a GUI frame and an embedded API response. Linux uses Xvfb.
 
 Look in `dist/stage/<asset-suffix>` for the inputs, `dist/packager/<asset-suffix>` for packager output, and `dist/release/<asset-suffix>` for collected assets. The workflow summary lists the source commit, resolved version, and packager outputs to help match a failure to the relevant files.
 
@@ -53,7 +55,7 @@ Both source modes enable signing when all six repository secrets are set. The ef
 
 The packager signs, notarizes, and staples the app before putting it in the DMG, then signs the DMG. The workflow notarizes and staples the DMG and verifies the signature and staple of the mounted app. The mounted app stays unchanged.
 
-Without all six secrets, packaging and publication can proceed unsigned. After asset upload, the publish job adds the [Gatekeeper instructions](../release-gui.md#macos-gatekeeper) to the release notes when it finds an unsigned DMG. A rerun updates only the generated instructions. Release-note errors produce a warning. Asset upload errors fail the job.
+Without all six secrets, packaging and publication can proceed unsigned. After uploading an unsigned DMG to the draft, the publish job adds the [Gatekeeper instructions](../release-gui.md#macos-gatekeeper) to the release notes. A rerun updates only the generated instructions. Release-note errors produce a warning. Asset upload errors fail the job before publication.
 
 ## Integrity controls
 

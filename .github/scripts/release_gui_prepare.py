@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from release_notices import NOTICE_NAME
 from release_versioning import VersionValidationError, fail, packaging_parser, parse_packaging_version
 from release_windows_runtime import discover_vc_runtime
 
@@ -277,13 +278,18 @@ def main() -> int:
 
     stage_runtime_binary(runner_os=runner_os, target=args.target, asset_suffix=args.asset_suffix)
 
+    stage_dir = Path("dist") / "stage" / args.asset_suffix
+    notice = stage_dir / NOTICE_NAME
+    if not notice.is_file() or notice.stat().st_size <= 0:
+        fail(f"staged third-party notices are missing or empty: {notice}")
+    resources = config.setdefault("resources", [])
+    resources.append({"src": str(notice.resolve()), "target": NOTICE_NAME})
+
     if runner_os == "Windows":
-        stage_dir = Path("dist") / "stage" / args.asset_suffix
         try:
             dlls = discover_vc_runtime()
         except ValueError as exc:
             fail(str(exc))
-        resources = config.setdefault("resources", [])
         for dll in dlls:
             staged = stage_dir / dll.name
             shutil.copy2(dll, staged)

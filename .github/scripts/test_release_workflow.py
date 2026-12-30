@@ -37,34 +37,40 @@ def load_workflow():
 
 
 class ReleaseTriggerTests(unittest.TestCase):
-    def test_release_workflow_accepts_only_published_and_manual_triggers(self):
+    def test_release_workflow_accepts_only_manual_dispatch(self):
         data = load_workflow()
-        self.assertEqual(set(validate_workflow.find_on_section(data)), {"release", "workflow_dispatch"})
+        self.assertEqual(set(validate_workflow.find_on_section(data)), {"workflow_dispatch"})
         self.assertEqual(validate_workflow.validate_release_trigger_rules(WORKFLOW_PATH, data), [])
 
-        removed = object()
-        cases = [
-            (event, {}, f"must not define {event} trigger")
-            for event in ("schedule", "push", "pull_request", "workflow_run")
-        ]
-        cases.extend(
-            ("release", {"types": types}, "release.types: [published]")
-            for types in (None, ["created"], ["edited"], ["published", "edited"])
-        )
-        cases.append(("release", removed, "release.types: [published]"))
-        for trigger, section, diagnostic in cases:
-            with self.subTest(trigger=trigger, section="missing" if section is removed else section):
+        for trigger in ("release", "schedule", "push", "pull_request", "workflow_run"):
+            with self.subTest(trigger=trigger):
                 data = load_workflow()
                 on = validate_workflow.find_on_section(data)
-                if section is removed:
-                    del on[trigger]
-                else:
-                    on[trigger] = section
+                on[trigger] = {"types": ["published"]} if trigger == "release" else {}
                 errors = validate_workflow.validate_release_trigger_rules(WORKFLOW_PATH, data)
-                self.assertTrue(any(diagnostic in error for error in errors), errors)
+                self.assertTrue(any(f"must not define {trigger} trigger" in error for error in errors), errors)
 
 
 class ReleaseShapeTests(unittest.TestCase):
+    def test_workflow_discovery_rejects_empty_directory_among_valid_inputs(self):
+        with tempfile.TemporaryDirectory() as empty:
+            with self.assertRaisesRegex(ValueError, "no workflow files found in"):
+                validate_workflow.discover_workflow_paths([str(WORKFLOW_PATH), empty])
+
+    def test_gui_payload_startup_and_notices_are_checked_before_upload(self):
+        job = load_workflow()["jobs"]["build_package"]
+        upload = validate_workflow.find_step(job, step_name="Upload release assets")
+        for name in (
+            "Verify Windows MSI extraction and payload",
+            "Verify Linux AppImage runtime and payload",
+            "Verify macOS DMG usability",
+        ):
+            with self.subTest(platform_check=name):
+                check = validate_workflow.find_step(job, step_name=name)
+                self.assertIn("release_gui_smoke.py", check["run"])
+                self.assertIn("THIRD-PARTY-NOTICES.txt", check["run"])
+                self.assertLess(job["steps"].index(check), job["steps"].index(upload))
+
     def test_invalid_jobs_mapping_does_not_interrupt_validation(self):
         for value in (None, [], "invalid"):
             with self.subTest(value=value):
@@ -131,7 +137,7 @@ class ReleaseSourceTests(unittest.TestCase):
         env = self.env | {
             "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(self.root / "summary"),
             "GITHUB_SHA": self.current_sha, "GITHUB_REF_NAME": "main",
-            "INPUT_SOURCE_MODE": "", "INPUT_TAG": "", "RELEASE_TAG": "", **inputs,
+            "INPUT_SOURCE_MODE": "", "INPUT_TAG": "", **inputs,
         }
         script = step["run"].replace("python3", shlex.quote(Path(sys.executable).as_posix()))
         result = subprocess.run(
@@ -143,18 +149,10 @@ class ReleaseSourceTests(unittest.TestCase):
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
         return result, outputs
 
-    def test_published_release_and_manual_retry_build_the_existing_tag_commit(self):
-        cases = {
-            "published release": {"GITHUB_EVENT_NAME": "release", "RELEASE_TAG": "v0.5.0"},
-            "manual retry": {
-                "GITHUB_EVENT_NAME": "workflow_dispatch",
-                "INPUT_SOURCE_MODE": "release_tag",
-                "INPUT_TAG": "0.5.0",
-            },
-        }
-        for case, inputs in cases.items():
-            with self.subTest(case=case):
-                result, outputs = self.resolve(**inputs)
+    def test_manual_release_builds_the_existing_tag_commit(self):
+        for tag in ("0.5.0", "v0.5.0"):
+            with self.subTest(tag=tag):
+                result, outputs = self.resolve(INPUT_SOURCE_MODE="release_tag", INPUT_TAG=tag)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(outputs, {
                     "source_mode": "release_tag", "resolved_tag": "v0.5.0", "source_ref": self.release_sha,
@@ -162,14 +160,14 @@ class ReleaseSourceTests(unittest.TestCase):
                 self.assertNotEqual(outputs["source_ref"], self.current_sha)
 
     def test_manual_rehearsal_defaults_to_current_ref(self):
-        result, outputs = self.resolve(GITHUB_EVENT_NAME="workflow_dispatch")
+        result, outputs = self.resolve()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(outputs, {
             "source_mode": "current_ref", "resolved_tag": "v0.5.1", "source_ref": self.current_sha,
         })
 
     def test_missing_release_tag_fails_before_building(self):
-        result, outputs = self.resolve(GITHUB_EVENT_NAME="release", RELEASE_TAG="v0.9.9")
+        result, outputs = self.resolve(INPUT_SOURCE_MODE="release_tag", INPUT_TAG="v0.9.9")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("release tag does not exist: v0.9.9", result.stderr)
         self.assertEqual(outputs, {})
