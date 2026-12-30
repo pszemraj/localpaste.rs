@@ -15,7 +15,7 @@ use crate::constants::{
 mod default_store;
 mod migration;
 use default_store::default_db_path;
-pub use default_store::is_default_db_path;
+pub use default_store::{is_default_db_path, is_platform_store_path};
 
 /// Runtime configuration for LocalPaste.
 #[derive(Debug, Clone, Deserialize)]

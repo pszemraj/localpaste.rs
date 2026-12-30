@@ -238,23 +238,44 @@ pub(super) fn path_string(path: PathBuf) -> Result<String, String> {
 /// # Returns
 /// `true` when `db_path` resolves to the same location as the default path.
 pub fn is_default_db_path(db_path: &str) -> bool {
-    default_db_path().is_ok_and(|default| resolve_location(db_path) == resolve_location(&default))
+    default_db_path().is_ok_and(|default| {
+        resolve_location(&PathBuf::from(expand_tilde(db_path.to_owned())))
+            == resolve_location(&PathBuf::from(default))
+    })
+}
+
+/// Reports whether `db_path` names a current or former platform data directory.
+///
+/// Both locations remain protected when default-store selection would fail due
+/// to a migration conflict.
+pub fn is_platform_store_path(db_path: &str) -> bool {
+    let location = resolve_location(&PathBuf::from(expand_tilde(db_path.to_owned())));
+    if location == resolve_location(&persistent_store()) {
+        return true;
+    }
+    #[cfg(not(windows))]
+    {
+        location == resolve_location(&cache_store())
+    }
+    #[cfg(windows)]
+    {
+        false
+    }
 }
 
 /// Resolves `db_path` to the location that store comparisons use.
 ///
 /// # Returns
 /// The canonical path when `db_path` exists, otherwise its absolute form.
-fn resolve_location(db_path: &str) -> PathBuf {
-    let path = PathBuf::from(expand_tilde(db_path.to_string()));
-    std::fs::canonicalize(&path)
-        .or_else(|_| std::path::absolute(&path))
-        .unwrap_or(path)
+fn resolve_location(path: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{default_db_path, is_default_db_path};
+    use super::{default_db_path, is_default_db_path, is_platform_store_path};
     use crate::config::db_path_from_env_or_default;
     use crate::env::{env_lock, EnvGuard};
     use std::path::{Path, PathBuf};
@@ -299,6 +320,7 @@ mod tests {
             let alias = home.join("alias-db");
             std::os::unix::fs::symlink(&default, &alias).expect("symlink");
             assert!(is_default_db_path(alias.to_str().expect("alias path")));
+            assert!(is_platform_store_path(alias.to_str().expect("alias path")));
 
             // Walk up from the test's working directory to `/`, then down to the store.
             let cwd = std::env::current_dir().expect("cwd");
@@ -315,6 +337,25 @@ mod tests {
             let sibling = home.join(".cache").join("localpaste").join("db-copy");
             std::fs::create_dir_all(&sibling).expect("create sibling dir");
             assert!(!is_default_db_path(sibling.to_str().expect("sibling path")));
+        });
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn platform_store_path_protects_both_directories_when_selection_fails() {
+        with_temp_default_store(|home, default| {
+            let cache = home.join(".cache/localpaste/db");
+            for store in [&default, &cache] {
+                std::fs::create_dir_all(store).expect("create store directory");
+                std::fs::write(store.join(crate::db::tables::REDB_FILE_NAME), b"fixture")
+                    .expect("write test marker");
+            }
+            assert!(default_db_path().is_err());
+            assert!(is_platform_store_path(
+                default.to_str().expect("default path")
+            ));
+            assert!(is_platform_store_path("~/.cache/localpaste/db"));
+            assert!(!is_platform_store_path("scratch-db"));
         });
     }
 }

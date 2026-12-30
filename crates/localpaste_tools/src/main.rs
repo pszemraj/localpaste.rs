@@ -21,7 +21,7 @@
 
 use clap::Parser;
 use localpaste_core::{
-    config::resolve_db_path_with_explicit_or_env,
+    config::{is_platform_store_path, resolve_db_path_with_explicit_or_env},
     db::{Database, TransactionOps},
     folder_ops::{delete_folder_tree_and_migrate, verify_folder_paste_counts},
     models::folder::Folder,
@@ -43,7 +43,7 @@ struct Args {
     #[arg(long)]
     db_path: Option<String>,
 
-    /// Allow writing to the platform-default LocalPaste database path.
+    /// Allow writing to the current or former platform-default database directory.
     ///
     /// By default this tool requires `--db-path` or `DB_PATH` so test-data
     /// generation does not silently mutate the main app database.
@@ -612,8 +612,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_target(false)
         .init();
 
-    let db_path =
-        resolve_db_path_with_explicit_or_env(args.db_path.clone(), args.allow_default_db)?;
+    let db_path = fixture_db_path(&args)?;
     println!("Using database at: {}", db_path);
 
     let db = Database::new(&db_path)?;
@@ -729,6 +728,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Resolves the target before opening the store and checks default paths even
+/// when they were supplied explicitly.
+fn fixture_db_path(args: &Args) -> Result<String, String> {
+    let path = resolve_db_path_with_explicit_or_env(args.db_path.clone(), args.allow_default_db)?;
+    if !args.allow_default_db && is_platform_store_path(&path) {
+        return Err(format!(
+            "Database path '{path}' is a platform store. Choose a disposable directory or pass --allow-default-db."
+        ));
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -769,8 +780,8 @@ mod tests {
         let _db_path = EnvGuard::remove("DB_PATH");
         let args = Args::try_parse_from(["generate-test-data", "--count", "1"])
             .expect("arg parse should succeed");
-        let err = resolve_db_path_with_explicit_or_env(args.db_path.clone(), args.allow_default_db)
-            .expect_err("default db path should require explicit opt-in");
+        let err =
+            fixture_db_path(&args).expect_err("default db path should require explicit opt-in");
         assert!(err.contains("--db-path"));
         assert!(err.contains("--allow-default-db"));
     }
@@ -779,6 +790,11 @@ mod tests {
     fn validate_args_accepts_explicit_db_path_and_default_opt_in() {
         let _lock = env_lock().lock().expect("env lock");
         let _db_path = EnvGuard::remove("DB_PATH");
+        let home = TempDir::new().expect("temp home");
+        let home = home.path().to_str().expect("Unicode path");
+        let _home = EnvGuard::set("HOME", home);
+        let _local = EnvGuard::set("LOCALAPPDATA", home);
+        let _xdg = EnvGuard::remove("XDG_DATA_HOME");
         let explicit = Args::try_parse_from([
             "generate-test-data",
             "--db-path",
@@ -787,24 +803,26 @@ mod tests {
             "1",
         ])
         .expect("explicit db path parse");
-        assert_eq!(
-            resolve_db_path_with_explicit_or_env(
-                explicit.db_path.clone(),
-                explicit.allow_default_db
-            )
-            .expect("explicit path should resolve"),
-            "scratch-db"
-        );
+        assert_eq!(fixture_db_path(&explicit).unwrap(), "scratch-db");
 
         let allow_default =
             Args::try_parse_from(["generate-test-data", "--allow-default-db", "--count", "1"])
                 .expect("default opt-in parse");
-        let resolved = resolve_db_path_with_explicit_or_env(
-            allow_default.db_path.clone(),
-            allow_default.allow_default_db,
-        )
-        .expect("default db path should resolve when explicitly allowed");
-        assert!(!resolved.trim().is_empty());
+        let default = fixture_db_path(&allow_default).expect("default opt-in should resolve");
+        let mut explicit = Args {
+            db_path: Some(default.clone()),
+            ..explicit
+        };
+        assert!(fixture_db_path(&explicit)
+            .unwrap_err()
+            .contains("--allow-default-db"));
+        let _db_path = EnvGuard::set("DB_PATH", &default);
+        explicit.db_path = None;
+        assert!(fixture_db_path(&explicit)
+            .unwrap_err()
+            .contains("--allow-default-db"));
+        explicit.allow_default_db = true;
+        assert_eq!(fixture_db_path(&explicit).unwrap(), default);
     }
 
     #[test]
