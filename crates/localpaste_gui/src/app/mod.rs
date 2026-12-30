@@ -162,6 +162,8 @@ pub(crate) struct LocalPasteApp {
     virtual_pointer_press_modifiers: Option<egui::Modifiers>,
     /// Last native modifier change, before discovery defers any events.
     native_modifiers: egui::Modifiers,
+    /// A close arrived with editor input that eframe has yet to deliver to a UI pass.
+    close_has_native_input: bool,
     virtual_viewport_height: f32,
     virtual_line_height: f32,
     virtual_wrap_width: f32,
@@ -357,7 +359,8 @@ struct StatusMessage {
 
 struct ToastMessage {
     text: String,
-    expires_at: Instant,
+    /// Warnings start their timer on first display. Undo follows the backend deadline.
+    expires_at: Option<Instant>,
     action: Option<ToastAction>,
 }
 
@@ -475,6 +478,14 @@ impl LocalPasteApp {
 
 impl eframe::App for LocalPasteApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // eframe retains the whole batch on logic-only frames. Splitting it
+        // here would prepend the deferred suffix to the unrendered prefix
+        // next time. Inspect only the close risk until a UI can consume it.
+        self.close_has_native_input =
+            input.viewport().close_requested() && self.has_editor_input(ctx, &input.events);
+        if input.viewport().visible() == Some(false) {
+            return;
+        }
         Self::stage_native_paste_shortcuts(input, &mut self.native_modifiers);
         self.stage_discovery_input(ctx, input);
         // Staging can move a payload ahead of its shortcut marker on replay.
@@ -497,6 +508,7 @@ impl eframe::App for LocalPasteApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.close_has_native_input = false;
         let ctx = &ui.ctx().clone();
         self.ensure_style(ctx);
         ui.set_style(ctx.global_style());

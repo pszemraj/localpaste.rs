@@ -110,6 +110,7 @@ enum PendingInput {
     Insert,
     Save,
     Edit,
+    Navigation,
     ChangeFocus,
     NewPaste,
     PointerElsewhere,
@@ -152,7 +153,17 @@ impl PendingInput {
                         | VirtualInputCommand::ImeCommit(_)
                         | VirtualInputCommand::ImeDeleteSurrounding { .. },
                     ) => Self::Insert,
-                    Some(_) => Self::Edit,
+                    Some(
+                        VirtualInputCommand::Backspace { .. }
+                        | VirtualInputCommand::DeleteForward { .. }
+                        | VirtualInputCommand::DeleteToLineStart
+                        | VirtualInputCommand::DeleteToLineEnd
+                        | VirtualInputCommand::Unindent
+                        | VirtualInputCommand::Cut
+                        | VirtualInputCommand::Undo
+                        | VirtualInputCommand::Redo,
+                    ) => Self::Edit,
+                    Some(_) => Self::Navigation,
                     None => Self::Other,
                 },
             },
@@ -265,6 +276,48 @@ fn targets_draft_input(ctx: &egui::Context, pos: egui::Pos2) -> bool {
 }
 
 impl LocalPasteApp {
+    /// Inspect native input before a close, without consuming the retained batch.
+    ///
+    /// # Arguments
+    /// - `ctx`: Keyboard focus from the last rendered frame.
+    /// - `events`: Ordered input awaiting a UI pass.
+    ///
+    /// # Returns
+    /// Whether the batch can still change a draft.
+    pub(super) fn has_editor_input(&self, ctx: &egui::Context, events: &[egui::Event]) -> bool {
+        // Tab traverses single-line fields. A focus change earlier in this
+        // batch can route it back to the editor, where it changes indentation.
+        let mut field_focused = ctx.egui_wants_keyboard_input()
+            && !self.editor_owns_paste(ctx)
+            && self.pending_editor_open.is_none();
+        events.iter().any(|event| {
+            let input = PendingInput::from_event(ctx, event);
+            if field_focused
+                && matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Tab,
+                        pressed: true,
+                        ..
+                    }
+                )
+            {
+                field_focused = false;
+                return false;
+            }
+            match input {
+                PendingInput::Insert | PendingInput::Edit | PendingInput::NewPaste => true,
+                PendingInput::ChangeFocus
+                | PendingInput::PointerElsewhere
+                | PendingInput::Cancel => {
+                    field_focused = false;
+                    false
+                }
+                _ => false,
+            }
+        })
+    }
+
     /// # Returns
     /// Whether abandoning this failed switch would discard accepted editor input.
     pub(super) fn repair_has_queued_input(&self) -> bool {
@@ -401,7 +454,9 @@ impl LocalPasteApp {
                 match input {
                     // Only a failed outgoing save makes correction keys a repair
                     // gesture. Otherwise wait for an explicit change of focus.
-                    PendingInput::Edit if opening.phase == EditorOpenPhase::TargetUnavailable => {
+                    PendingInput::Edit | PendingInput::Navigation
+                        if opening.phase == EditorOpenPhase::TargetUnavailable =>
+                    {
                         if opening.after_replay.is_empty() {
                             retained.push(event);
                         } else {

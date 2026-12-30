@@ -358,7 +358,10 @@ fn native_close_drains_ordered_discovery_input_before_persisting() {
 
         // eframe renders one frame for a native Close, then exits unless that
         // frame emits CancelClose. Repaints alone cannot drain an input suffix.
-        let mut events = vec![key_event(egui::Key::F1, egui::Modifiers::NONE)];
+        let mut events = vec![
+            egui::Event::Text("head".into()),
+            key_event(egui::Key::F1, egui::Modifiers::NONE),
+        ];
         if !query_text.is_empty() {
             events.push(egui::Event::Text(query_text.into()));
         }
@@ -366,7 +369,21 @@ fn native_close_drains_ordered_discovery_input_before_persisting() {
             key_event(egui::Key::F1, egui::Modifiers::NONE),
             egui::Event::Text("tail".into()),
         ]);
-        let output = run_full_update_with_input(&mut harness.app, &ctx, native_close_input(events));
+        // A hidden eframe tick retains the entire unrendered input batch.
+        // Running another hook on show must not move F1 ahead of "head".
+        let mut hidden = native_close_input(events);
+        hidden
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .occluded = Some(true);
+        harness.app.raw_input_hook(&ctx, &mut hidden);
+        let _ = ctx.run_logic(&hidden, |ctx| {
+            harness.app.logic(ctx, &mut eframe::Frame::_new_kittest())
+        });
+        assert!(harness.app.deferred_discovery_events.is_empty());
+        let output =
+            run_full_update_with_input(&mut harness.app, &ctx, native_close_input(hidden.events));
         assert!(
             output.viewport_output[&egui::ViewportId::ROOT]
                 .commands
@@ -384,10 +401,17 @@ fn native_close_drains_ordered_discovery_input_before_persisting() {
             if title_focus {
                 "existing"
             } else {
-                "existingtail"
+                "existingheadtail"
             }
         );
-        assert_eq!(saved.name, if title_focus { "Alphatail" } else { "Alpha" });
+        assert_eq!(
+            saved.name,
+            if title_focus {
+                "Alphaheadtail"
+            } else {
+                "Alpha"
+            }
+        );
     }
 }
 
@@ -521,7 +545,20 @@ fn failed_blank_new_allows_close_until_typing_starts() {
 
 #[test]
 fn minimized_close_honors_pending_work_without_a_ui_pass() {
-    for work in ["backup", "restore", "input"] {
+    for work in [
+        "backup",
+        "restore",
+        "input",
+        "native text",
+        "native paste",
+        "native IME",
+        "armed",
+        "navigation",
+        "tab",
+        "shift-tab",
+        "indent",
+        "clean",
+    ] {
         let (mut harness, _events) = make_app_with_event_tx();
         let app = &mut harness.app;
         let ctx = egui::Context::default();
@@ -534,6 +571,38 @@ fn minimized_close_honors_pending_work_without_a_ui_pass() {
         match work {
             "backup" => app.backup_pending = true,
             "restore" => app.version_ui.history_restore_in_flight_paste_id = Some("alpha".into()),
+            "navigation" => input
+                .events
+                .push(key_event(egui::Key::ArrowLeft, egui::Modifiers::NONE)),
+            "tab" | "shift-tab" | "indent" => {
+                let id = if work == "indent" {
+                    VIRTUAL_EDITOR_ID
+                } else {
+                    TITLE_INPUT_ID
+                };
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(id)));
+                let modifiers = if work == "shift-tab" {
+                    egui::Modifiers::SHIFT
+                } else {
+                    egui::Modifiers::NONE
+                };
+                input.events.push(key_event(egui::Key::Tab, modifiers));
+            }
+            "armed" => {
+                app.deferred_close_started_at = Some(Instant::now() - SHUTDOWN_SAVE_FLUSH_TIMEOUT);
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .events
+                    .clear();
+            }
+            "native text" => input.events.push(egui::Event::Text("queued".into())),
+            "native paste" => input.events.push(egui::Event::Paste("queued".into())),
+            "native IME" => input
+                .events
+                .push(egui::Event::Ime(egui::ImeEvent::Commit("字".into()))),
+            "clean" => input.events.push(egui::Event::WindowFocused(false)),
             _ => {
                 app.create_new_paste();
                 input.events.push(egui::Event::Text("queued".into()));
@@ -543,11 +612,12 @@ fn minimized_close_honors_pending_work_without_a_ui_pass() {
         let output = ctx.run_logic(&input, |ctx| {
             app.logic(ctx, &mut eframe::Frame::_new_kittest());
         });
-        assert!(
+        assert_eq!(
             output
                 .viewport_commands
                 .get(&egui::ViewportId::ROOT)
                 .is_some_and(|commands| commands.contains(&egui::ViewportCommand::CancelClose)),
+            !matches!(work, "clean" | "navigation" | "tab" | "shift-tab"),
             "{work}"
         );
         assert!(app.deferred_close_started_at.is_none());

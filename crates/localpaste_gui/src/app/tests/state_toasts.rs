@@ -149,19 +149,19 @@ fn toast_expiration_prunes_all_expired_entries_and_uses_earliest_live_deadline()
 
     harness.app.toasts.push_back(ToastMessage {
         text: "undo".to_string(),
-        expires_at: now + Duration::from_secs(5),
+        expires_at: Some(now + Duration::from_secs(5)),
         action: Some(ToastAction::UndoDelete {
             undo_token: "undo-alpha".to_string(),
         }),
     });
     harness.app.toasts.push_back(ToastMessage {
         text: "expired middle".to_string(),
-        expires_at: now - Duration::from_secs(1),
+        expires_at: Some(now - Duration::from_secs(1)),
         action: None,
     });
     harness.app.toasts.push_back(ToastMessage {
         text: "expired tail".to_string(),
-        expires_at: now - Duration::from_secs(1),
+        expires_at: Some(now - Duration::from_secs(1)),
         action: None,
     });
 
@@ -174,7 +174,7 @@ fn toast_expiration_prunes_all_expired_entries_and_uses_earliest_live_deadline()
     );
     harness.app.toasts.push_back(ToastMessage {
         text: "short status".to_string(),
-        expires_at: now + Duration::from_secs(1),
+        expires_at: Some(now + Duration::from_secs(1)),
         action: None,
     });
 
@@ -182,6 +182,20 @@ fn toast_expiration_prunes_all_expired_entries_and_uses_earliest_live_deadline()
         harness.app.next_toast_expiration(),
         Some(now + Duration::from_secs(1))
     );
+
+    harness.app.notify("Autosave failed while hidden", None);
+    harness
+        .app
+        .prune_expired_toasts(now + UNDO_DELETE_TOAST_TTL);
+    assert_eq!(harness.app.toasts.len(), 1);
+    assert_eq!(harness.app.toasts[0].text, "Autosave failed while hidden");
+    assert_eq!(harness.app.next_toast_expiration(), None);
+    let shown = Instant::now();
+    run_full_update(&mut harness.app, &egui::Context::default(), vec![]);
+    let deadline = harness.app.next_toast_expiration().unwrap();
+    assert!(deadline >= shown + TOAST_TTL);
+    harness.app.prune_expired_toasts(deadline);
+    assert!(harness.app.toasts.is_empty());
 }
 
 #[test]
@@ -202,12 +216,16 @@ fn paste_deleted_toast_carries_undo_action_for_restore_window() {
             undo_token: "undo-alpha".to_string()
         })
     );
+    let duration = toast
+        .expires_at
+        .expect("undo timer")
+        .saturating_duration_since(before);
     assert!(
-        toast.expires_at.saturating_duration_since(before) >= UNDO_DELETE_TOAST_TTL,
+        duration >= UNDO_DELETE_TOAST_TTL,
         "undo toast should stay visible for the GUI restore window"
     );
     assert!(
-        toast.expires_at.saturating_duration_since(before) < Duration::from_secs(10),
+        duration < Duration::from_secs(10),
         "GUI undo affordance should expire within the local bundle restore window"
     );
 }

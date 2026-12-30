@@ -6,7 +6,7 @@
 use super::state_ops::filters::{export_filename, language_extension};
 use super::{
     ExportCompletion, LocalPasteApp, StatusMessage, ToastAction, ToastMessage, DELETE_UNDO_LIMIT,
-    STATUS_TTL, TOAST_LIMIT, TOAST_TTL, UNDO_DELETE_TOAST_TTL,
+    STATUS_TTL, TOAST_LIMIT, UNDO_DELETE_TOAST_TTL,
 };
 use crate::backend::CoreCmd;
 use std::time::Instant;
@@ -33,15 +33,12 @@ impl LocalPasteApp {
     pub(super) fn notify(&mut self, text: impl Into<String>, action: Option<ToastAction>) {
         let text = text.into();
         self.show_status(text.clone(), true);
-        let now = Instant::now();
-        let ttl = if action.is_some() {
-            UNDO_DELETE_TOAST_TTL
-        } else {
-            TOAST_TTL
-        };
+        let expires_at = action
+            .is_some()
+            .then(|| Instant::now() + UNDO_DELETE_TOAST_TTL);
         if let Some(last) = self.toasts.back_mut() {
             if last.text == text && last.action == action {
-                last.expires_at = now + ttl;
+                last.expires_at = expires_at;
                 return;
             }
         }
@@ -64,14 +61,15 @@ impl LocalPasteApp {
         }
         self.toasts.push_back(ToastMessage {
             text,
-            expires_at: now + ttl,
+            expires_at,
             action,
         });
     }
 
     /// Removes every toast whose expiration has passed.
     pub(super) fn prune_expired_toasts(&mut self, now: Instant) {
-        self.toasts.retain(|toast| now < toast.expires_at);
+        self.toasts
+            .retain(|toast| toast.expires_at.is_none_or(|deadline| now < deadline));
     }
 
     /// Removes any pending undo-delete toast for a consumed or expired token.
@@ -87,9 +85,12 @@ impl LocalPasteApp {
     /// Returns the next toast expiration time, regardless of queue order.
     ///
     /// # Returns
-    /// Earliest toast expiration, or `None` when no toasts are queued.
+    /// Earliest toast expiration, or `None` when no timer has started.
     pub(super) fn next_toast_expiration(&self) -> Option<Instant> {
-        self.toasts.iter().map(|toast| toast.expires_at).min()
+        self.toasts
+            .iter()
+            .filter_map(|toast| toast.expires_at)
+            .min()
     }
 
     /// Requests restoration of a recently deleted paste from an undo token.

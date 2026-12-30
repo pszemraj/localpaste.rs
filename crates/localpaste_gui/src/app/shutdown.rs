@@ -21,6 +21,7 @@ impl LocalPasteApp {
     fn close_awaits_editor(&self) -> bool {
         self.restore_transition_active()
             || self.creation_in_flight()
+            || self.close_has_native_input
             || !self.deferred_discovery_events.is_empty()
             || self.has_queued_editor_input()
     }
@@ -32,7 +33,9 @@ impl LocalPasteApp {
     /// Live replay preserves widget ownership and delivers clipboard output before
     /// saving a cut. A stalled load cancels closing without discarding its input.
     pub(super) fn defer_native_close(&mut self, ctx: &egui::Context) {
-        if !self.backup_pending
+        let closing = self.deferred_close_started_at.is_some();
+        if !closing
+            && !self.backup_pending
             && !self.close_awaits_editor()
             && self.draft_status() == SaveStatus::Saved
         {
@@ -42,13 +45,16 @@ impl LocalPasteApp {
         // in the frame, but must not rearm a close canceled by an error.
         let Some(visible) = ctx.input_mut(|input| {
             let viewport = input.raw.viewports.get_mut(&egui::ViewportId::ROOT)?;
-            if !viewport.close_requested() {
+            // Cancel an earlier close if the window hides before the reply.
+            // A late acknowledgement must never close it on reactivation.
+            let visible = viewport.visible() != Some(false);
+            if !viewport.close_requested() && (!closing || visible) {
                 return None;
             }
             viewport
                 .events
                 .retain(|event| *event != egui::ViewportEvent::Close);
-            Some(viewport.visible() != Some(false))
+            Some(visible)
         }) else {
             return;
         };
