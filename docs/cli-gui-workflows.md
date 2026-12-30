@@ -46,7 +46,7 @@ Pass a UTF-8 file to `new` or [pipe text on stdin](../README.md#server-and-cli).
 lpaste --json new --file notes.txt --name "meeting notes"
 ```
 
-`new` rejects empty input. For piped input, the CLI attempts to write a private recovery file as it reads each chunk. A full or unavailable temporary directory still allows submission. If submission fails and the temporary copy could not be kept, the CLI tries to save a private copy in your home directory. On Unix this includes a temporary file removed or replaced during submission. Use `lpaste new --recovery-dir "<writable-directory>"` to select an existing directory for recovery, including one on another volume. The CLI removes temporary copies after confirmed creation.
+`new` rejects empty input. For piped input, the CLI attempts to write a private recovery file as it reads each chunk. A full or unavailable temporary directory still allows submission. If submission fails and the temporary copy could not be kept, the CLI tries to save a private copy in your home directory. On Unix this includes a temporary file removed or replaced during submission. Use `lpaste new --recovery-dir "<writable-directory>"` to keep both the initial copy and any retry in an existing directory of your choice, including one on another volume. The CLI removes temporary copies after confirmed creation.
 
 On failure, look for `Captured stdin kept at` in the error output. If no file could be kept, the diagnostic tells you to save the input at its source or use another recovery directory. For an invalid UTF-8 stream, convert the file to UTF-8 first.
 

@@ -311,7 +311,12 @@ fn stdin_submission_does_not_depend_on_the_system_temp_directory() {
 fn stdin_recovery_and_cleanup_require_the_original_spool() {
     let fallback = tempfile::tempdir().expect("isolate home directory fallback");
     let unrelated = Some(b"unrelated file".as_slice());
-    for (replacement, created) in [(None, false), (unrelated, false), (unrelated, true)] {
+    for (replacement, created, explicit) in [
+        (None, false, false),
+        (None, false, true),
+        (unrelated, false, false),
+        (unrelated, true, false),
+    ] {
         let root = tempfile::tempdir().expect("isolate original spool");
         let spool_dir = root.path().to_path_buf();
         let (api, url) = listener();
@@ -338,12 +343,20 @@ fn stdin_recovery_and_cleanup_require_the_original_spool() {
         });
         let mut cmd = command(root.path(), Some(&url));
         cmd.env("HOME", fallback.path()).arg("new");
+        if explicit {
+            cmd.arg("--recovery-dir").arg(root.path());
+        }
         let output = piped(cmd, BODY);
         let spool = server.join().unwrap();
         if created {
             assert!(output.status.success());
         } else {
-            assert_recovery(&output, BODY, fallback.path());
+            let destination = if explicit {
+                root.path()
+            } else {
+                fallback.path()
+            };
+            assert_recovery(&output, BODY, destination);
         }
         if let Some(bytes) = replacement {
             assert_eq!(std::fs::read(spool).unwrap(), bytes);

@@ -81,7 +81,7 @@ pub(super) async fn create(
         }
         Err(message) => {
             let recovery_hint = recovery.map_or_else(String::new, |staged| {
-                let fallback = recovery_dir.is_none().then(std::env::home_dir).flatten();
+                let fallback = recovery_dir.map(Path::to_owned).or_else(std::env::home_dir);
                 retain_input(staged, &stdin, fallback.as_deref())
             });
             return Err(format!("New failed: {message}{recovery_hint}").into());
@@ -140,7 +140,10 @@ fn retain_input(
                 }) {
                     Ok(path) => return format!("\nCaptured stdin kept at {}", path.display()),
                     Err(fallback_err) => {
-                        format!("{err}. Home directory fallback failed: {fallback_err}")
+                        format!(
+                            "{err}. Recovery in '{}' failed: {fallback_err}",
+                            directory.display()
+                        )
                     }
                 }
             } else {
