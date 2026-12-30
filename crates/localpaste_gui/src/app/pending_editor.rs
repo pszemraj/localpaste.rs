@@ -49,6 +49,14 @@ pub(super) enum EditorOpenPhase {
 }
 
 impl PendingEditorOpen {
+    /// A failed prerequisite needs a deliberate retry before selection can change.
+    pub(super) fn waiting_for_retry(&self) -> bool {
+        matches!(
+            self.phase,
+            EditorOpenPhase::SaveFailed | EditorOpenPhase::Repairing
+        )
+    }
+
     /// Creates an editor open with any input already accepted for its target.
     ///
     /// # Arguments
@@ -143,23 +151,27 @@ impl LocalPasteApp {
         let Some(opening) = self.pending_editor_open.as_mut() else {
             return;
         };
-        let failed = self.pending_selection_id.is_some()
-            && matches!(
-                opening.phase,
-                EditorOpenPhase::SaveFailed | EditorOpenPhase::Repairing
-            );
+        let failed = opening.waiting_for_retry();
         if failed {
-            if events.iter().any(discovery_escape) {
-                self.clear_pending_selection_request();
-                return;
-            }
             if self.focus_editor_next || opening.phase == EditorOpenPhase::Repairing {
                 opening.phase = EditorOpenPhase::Repairing;
+                if events.iter().any(discovery_escape) {
+                    self.clear_pending_selection_request();
+                }
                 return;
             }
-        } else if !opening.after_replay.is_empty() {
-            opening.after_replay.append(events);
-            return;
+        } else {
+            // Coordinates describe the outgoing layout. Replaying a press
+            // after the rows move can select or delete a different paste.
+            if !matches!(opening.target, EditorOpenTarget::Picker { .. }) {
+                events.retain(|event| {
+                    !matches!(event, egui::Event::PointerButton { pressed: true, .. })
+                });
+            }
+            if !opening.after_replay.is_empty() {
+                opening.after_replay.append(events);
+                return;
+            }
         }
         let mut incoming = std::mem::take(events).into_iter();
         let mut retained = Vec::new();
@@ -178,10 +190,20 @@ impl LocalPasteApp {
                         // Retry the prerequisite now and save the queued edits on replay.
                         events.push(event.clone());
                     }
+                    PendingInput::Cancel => {
+                        // A prefix typed for the target stays discarded with it.
+                        self.clear_pending_selection_request();
+                        events.extend(incoming);
+                        return;
+                    }
                     _ => {
                         opening.phase = EditorOpenPhase::Repairing;
                         events.push(event);
                         events.extend(incoming);
+                        if events.iter().any(discovery_escape) {
+                            self.clear_pending_selection_request();
+                            return;
+                        }
                         break;
                     }
                 }

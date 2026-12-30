@@ -10,6 +10,13 @@ use tracing::warn;
 const BACKEND_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl LocalPasteApp {
+    /// Whether a pending editor still owns input that must reach the live UI.
+    pub(super) fn has_queued_editor_input(&self) -> bool {
+        self.pending_editor_open
+            .as_ref()
+            .is_some_and(|opening| !opening.input_batches.is_empty())
+    }
+
     /// Defers a native close until accepted input finishes in the live UI.
     ///
     /// eframe exits after the close-request frame unless it emits `CancelClose`;
@@ -27,10 +34,7 @@ impl LocalPasteApp {
         }
         let pending_input = self.restore_transition_active()
             || !self.deferred_discovery_events.is_empty()
-            || self
-                .pending_editor_open
-                .as_ref()
-                .is_some_and(|opening| !opening.input_batches.is_empty());
+            || self.has_queued_editor_input();
         if !pending_input {
             if self.deferred_close_started_at.take().is_some() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

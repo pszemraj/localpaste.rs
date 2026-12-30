@@ -74,6 +74,8 @@ impl LocalPasteApp {
             self.status = None;
         }
         self.prune_expired_toasts(now);
+        let closing_with_input =
+            self.has_queued_editor_input() && ctx.input(|i| i.viewport().close_requested());
         loop {
             match self.backend.evt_rx.try_recv() {
                 Ok(event) => self.apply_event(event),
@@ -83,6 +85,11 @@ impl LocalPasteApp {
                     break;
                 }
             }
+        }
+        // Successful loads retain input until the UI pass. A failure in
+        // this same frame can discard it before close deferral even starts.
+        if closing_with_input && !self.has_queued_editor_input() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.poll_export_result();
         while let Ok(reply) = self.highlight_worker.rx.try_recv() {
@@ -212,8 +219,11 @@ impl LocalPasteApp {
         if self.backup_pending {
             self.finish_database_backup(Err("backend unavailable".into()));
         }
-        self.pending_editor_open = None;
-        self.pending_picker_selection_pin = None;
+        if self.has_queued_editor_input() {
+            self.deferred_close_started_at = None;
+            self.notify("Could not open paste: backend unavailable.", None);
+        }
+        self.clear_pending_selection_request();
         let picker_delete_pending = self.picker_delete_transition_active();
         self.picker_delete_transition = None;
         self.cancel_pending_delete();

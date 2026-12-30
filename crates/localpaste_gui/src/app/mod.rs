@@ -804,8 +804,7 @@ impl eframe::App for LocalPasteApp {
 
         // Save includes earlier edits replayed into this frame.
         if save_requested {
-            self.save_now();
-            self.save_metadata_now();
+            self.save_current_draft();
         }
         self.render_toasts(ui);
         self.maybe_dispatch_search(SearchSurface::Picker);

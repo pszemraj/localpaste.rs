@@ -4,6 +4,13 @@ use super::{LocalPasteApp, SaveStatus};
 use std::time::Instant;
 
 impl LocalPasteApp {
+    /// Save both fields and resume a failed switch, even if autosave completed the repair.
+    pub(super) fn save_current_draft(&mut self) {
+        self.save_now();
+        self.save_metadata_now();
+        self.resume_failed_switch();
+    }
+
     /// Dispatches outstanding saves before a selection or delete transition.
     ///
     /// # Returns

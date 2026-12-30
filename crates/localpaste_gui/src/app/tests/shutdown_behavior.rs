@@ -281,6 +281,71 @@ fn native_close_drains_ordered_discovery_input_before_persisting() {
 }
 
 #[test]
+fn native_close_is_canceled_when_a_queued_editor_fails() {
+    for failure in ["content", "metadata", "load", "missing", "disconnect"] {
+        for same_frame in [false, true] {
+            let (mut harness, events) = make_app_with_event_tx();
+            let ctx = egui::Context::default();
+            let app = &mut harness.app;
+            if failure == "content" {
+                app.mark_dirty();
+            } else if failure == "metadata" {
+                app.edit_tags = "pending".into();
+                app.refresh_metadata_dirty();
+            }
+            app.open_palette_selection("picked".into());
+            let input = || native_close_input(vec![egui::Event::Text("queued".into())]);
+            if !same_frame {
+                run_full_update_with_input(app, &ctx, input());
+                assert!(app.deferred_close_started_at.is_some());
+            }
+            let selection_epoch = app.active_buffer_epoch;
+            if failure == "disconnect" {
+                drop(events);
+            } else {
+                events
+                    .send(match failure {
+                        "content" | "metadata" => CoreEvent::Error {
+                            source: if failure == "content" {
+                                crate::backend::CoreErrorSource::SaveContent
+                            } else {
+                                crate::backend::CoreErrorSource::SaveMetadata
+                            },
+                            message: "save failed".into(),
+                        },
+                        "load" => CoreEvent::PasteLoadFailed {
+                            id: "picked".into(),
+                            selection_epoch,
+                            message: "load failed".into(),
+                        },
+                        _ => CoreEvent::PasteSelectionMissing {
+                            id: "picked".into(),
+                            selection_epoch,
+                        },
+                    })
+                    .unwrap();
+            }
+            let output = if same_frame {
+                run_full_update_with_input(app, &ctx, input())
+            } else {
+                run_discovery_frame_once(app, &ctx, vec![])
+            };
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert!(
+                !commands.contains(&egui::ViewportCommand::Close),
+                "{failure}"
+            );
+            assert!(
+                !same_frame || commands.contains(&egui::ViewportCommand::CancelClose),
+                "{failure}"
+            );
+            assert!(app.deferred_close_started_at.is_none());
+            assert!(app.pending_editor_open.is_none());
+        }
+    }
+}
+
+#[test]
 fn native_close_drains_loading_editor_input_before_saving() {
     for (stalled_load, cut) in [(false, true), (true, true), (false, false), (true, false)] {
         let (mut harness, _event_tx) = make_app_with_event_tx();

@@ -218,8 +218,7 @@ impl LocalPasteApp {
                 self.command_palette_open = false;
             }
             CommandPaletteAction::SaveNow => {
-                self.save_now();
-                self.save_metadata_now();
+                self.save_current_draft();
                 self.command_palette_open = false;
             }
             CommandPaletteAction::SaveMetadata => {
@@ -548,16 +547,22 @@ impl LocalPasteApp {
             self.set_picker_delete_transition_blocked_status();
             return;
         }
-        // Reopening the same target must keep its queued edits and recovery state.
-        let opening = self
-            .pending_editor_open
-            .as_ref()
-            .filter(|opening| {
-                opening.id() == Some(id.as_str()) && !opening.input_batches.is_empty()
-            })
-            .cloned()
-            .unwrap_or_else(|| {
-                PendingEditorOpen::new(
+        // The selected target can still be loading or between replay
+        // frames. Reselection must not clear its caret or remaining input.
+        if self.selected_id.as_deref() == Some(&id)
+            && self.has_queued_editor_input()
+            && self
+                .pending_editor_open
+                .as_ref()
+                .and_then(PendingEditorOpen::id)
+                == Some(&id)
+        {
+            self.close_paste_picker();
+            return;
+        }
+        if self.select_paste(id.clone()) {
+            if !self.has_queued_editor_input() {
+                self.pending_editor_open = Some(PendingEditorOpen::new(
                     EditorOpenTarget::Picker {
                         id: id.clone(),
                         query: self.paste_picker_query.trim().to_owned(),
@@ -565,10 +570,8 @@ impl LocalPasteApp {
                         case_sensitive: env_flag_enabled("LOCALPASTE_SEARCH_CASE_SENSITIVE"),
                     },
                     Vec::new(),
-                )
-            });
-        if self.select_paste(id.clone()) {
-            self.pending_editor_open = Some(opening);
+                ));
+            }
             self.pending_picker_selection_pin = self
                 .pending_selection_id
                 .as_ref()

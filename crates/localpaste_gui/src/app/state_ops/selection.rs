@@ -69,6 +69,7 @@ impl LocalPasteApp {
     /// # Arguments
     /// - `message`: The failure reported by the backend.
     pub(super) fn handle_failed_switch_save(&mut self, message: String) {
+        self.deferred_close_started_at = None;
         if let Some(opening) = self.pending_editor_open.as_mut() {
             if matches!(opening.phase, EditorOpenPhase::Ready(_)) {
                 // A replayed Save failed in the loaded target. Later input still belongs there.
@@ -87,7 +88,6 @@ impl LocalPasteApp {
                     }
                     // Wait for another edit or explicit Save before retrying.
                     self.last_edit_at = None;
-                    self.deferred_close_started_at = None;
                     self.notify(
                         format!(
                             "{}. Click to edit this draft. Save to resume queued input or Escape to cancel.",
@@ -203,20 +203,11 @@ impl LocalPasteApp {
         if !needs_save && !save_in_progress {
             return self.apply_selection_now(id);
         }
-        if needs_save {
-            let previous_pending_selection = self.pending_selection_id.clone();
-            let previous_editor_open = self.pending_editor_open.clone();
-            let previous_picker_pin = self.pending_picker_selection_pin.clone();
-            self.queue_pending_selection(id);
-            if !self.dispatch_deferred_saves() {
-                self.pending_selection_id = previous_pending_selection;
-                self.pending_editor_open = previous_editor_open;
-                self.pending_picker_selection_pin = previous_picker_pin;
-                return false;
-            }
-        } else {
-            self.queue_pending_selection(id);
+        if needs_save && !self.dispatch_deferred_saves() {
+            return false;
         }
+        self.queue_pending_selection(id);
+        self.resume_failed_switch();
         self.cancel_pending_delete();
         self.set_status("Saving current paste before switching...");
         true
@@ -322,6 +313,7 @@ impl LocalPasteApp {
                 .is_some_and(|opening| opening.id() == Some(id.as_str()))
             {
                 // A failed target must not keep capturing editor input.
+                self.deferred_close_started_at = None;
                 self.pending_editor_open = None;
             }
             return false;
@@ -333,12 +325,12 @@ impl LocalPasteApp {
         } else {
             self.picker_selection_pin = None;
         }
-        if self
-            .pending_editor_open
-            .as_ref()
-            .is_some_and(|opening| opening.id() != Some(id.as_str()))
-        {
-            self.pending_editor_open = None;
+        if let Some(opening) = &mut self.pending_editor_open {
+            if opening.id() == Some(id.as_str()) {
+                opening.phase = EditorOpenPhase::Opening;
+            } else {
+                self.pending_editor_open = None;
+            }
         }
         if let Some(prev) = self.selected_id.replace(id.clone()) {
             self.release_paste_lock(prev.as_str(), true);
@@ -348,11 +340,22 @@ impl LocalPasteApp {
             id,
             selection_epoch: self.active_buffer_epoch,
         }) {
+            self.deferred_close_started_at = None;
             self.clear_selection();
             self.notify("Get paste failed: backend unavailable.", None);
             return false;
         }
         true
+    }
+
+    /// Explicit Save or reselection gives the queued editor ownership of subsequent typing.
+    pub(in crate::app) fn resume_failed_switch(&mut self) {
+        if let Some(opening) = self.pending_editor_open.as_mut() {
+            if opening.waiting_for_retry() {
+                opening.phase = EditorOpenPhase::Opening;
+                self.try_apply_pending_selection();
+            }
+        }
     }
 
     /// Applies a queued selection switch once save and workflow fences have cleared.
@@ -361,7 +364,13 @@ impl LocalPasteApp {
         {
             return;
         }
-        if self.save_in_flight || self.metadata_save_in_flight {
+        if self.save_in_flight
+            || self.metadata_save_in_flight
+            || self
+                .pending_editor_open
+                .as_ref()
+                .is_some_and(PendingEditorOpen::waiting_for_retry)
+        {
             return;
         }
         if self.save_status == SaveStatus::Saving {
@@ -370,13 +379,7 @@ impl LocalPasteApp {
         if self.save_status == SaveStatus::Dirty || self.metadata_dirty {
             // A newer draft may have been staged while the previous save ran.
             // In particular, metadata has no timer to send a follow-up save.
-            if !self.pending_editor_open.as_ref().is_some_and(|opening| {
-                matches!(
-                    opening.phase,
-                    EditorOpenPhase::SaveFailed | EditorOpenPhase::Repairing
-                )
-            }) && !self.dispatch_deferred_saves()
-            {
+            if !self.dispatch_deferred_saves() {
                 self.handle_failed_switch_save("Could not save before switching.".into());
             }
             return;
@@ -414,6 +417,7 @@ impl LocalPasteApp {
             .as_ref()
             .is_some_and(|opening| opening.id() == Some(id))
         {
+            self.deferred_close_started_at = None;
             self.pending_editor_open = None;
         }
     }

@@ -386,6 +386,52 @@ fn new_and_explicit_clipboard_create_keep_the_following_edits_in_order() {
 }
 
 #[test]
+fn delayed_creation_never_replays_clicks_at_moved_rows_or_delete() {
+    for label in ["Charlie", "Delete"] {
+        let (mut h, _events) = make_app_with_event_tx();
+        let ctx = egui::Context::default();
+        let app = &mut h.app;
+        let now = Utc::now();
+        let rows = ["Alpha", "Charlie", "Delta"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                test_summary_at(
+                    &name.to_lowercase(),
+                    name,
+                    None,
+                    7,
+                    now - chrono::Duration::seconds(index as i64 + 1),
+                )
+            })
+            .collect();
+        app.apply_event(CoreEvent::PasteList { items: rows });
+        let output = run_frames(3, || run_discovery_frame_once(app, &ctx, vec![]));
+        let pos = label_rects(&output, label, |_| true)
+            .pop()
+            .unwrap()
+            .center();
+        app.create_new_paste();
+        let CoreCmd::CreatePaste { request_id, .. } = recv_cmd(&h.cmd_rx) else {
+            panic!("expected creation");
+        };
+        run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("my note".into())]);
+        click_primary(pos, None, |events| {
+            run_discovery_frame_once(app, &ctx, events)
+        });
+        let new = Paste::new(String::new(), "New".into());
+        let id = new.id.clone();
+        finish_creation(app, &h.cmd_rx, new, Some(request_id));
+        run_frames(4, || run_discovery_frame_once(app, &ctx, vec![]));
+        assert_eq!(app.selected_id.as_ref(), Some(&id));
+        assert_eq!(app.active_snapshot(), "my note");
+        assert!(app.pending_selection_id.is_none(), "{label}");
+        assert!(app.pending_delete_id.is_none(), "{label}");
+        assert!(h.cmd_rx.is_empty(), "{label}");
+    }
+}
+
+#[test]
 fn new_editor_replays_edits_before_a_click_or_search_shortcut() {
     for search in [true, false] {
         let (mut harness, _events) = make_app_with_event_tx();
