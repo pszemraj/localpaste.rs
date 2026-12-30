@@ -2519,6 +2519,8 @@ dependencies = [
  "egui_extras",
  "localpaste_core",
  "localpaste_server",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "reqwest",
  "rfd",
  "ropey",

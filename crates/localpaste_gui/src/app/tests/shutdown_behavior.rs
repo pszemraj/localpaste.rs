@@ -268,8 +268,9 @@ fn native_close_keeps_failed_body_or_metadata_available_for_repair() {
             .commands
             .contains(&egui::ViewportCommand::CancelClose));
         assert_eq!(app.draft_status(), SaveStatus::Saving);
-        if disconnect {
+        let replies = if disconnect {
             drop(replies);
+            None
         } else {
             replies
                 .send(CoreEvent::Error {
@@ -281,7 +282,8 @@ fn native_close_keeps_failed_body_or_metadata_available_for_repair() {
                     message: "write failed".into(),
                 })
                 .unwrap();
-        }
+            Some(replies)
+        };
         let output = run_discovery_frame_once(app, &ctx, vec![]);
         assert!(!app.save_in_flight && !app.metadata_save_in_flight);
         assert!(!output.viewport_output[&egui::ViewportId::ROOT]
@@ -295,6 +297,23 @@ fn native_close_keeps_failed_body_or_metadata_available_for_repair() {
         }
         if !metadata || combined {
             assert_eq!(app.active_snapshot(), "oversize");
+        }
+        if let Some(replies) = replies.filter(|_| !metadata) {
+            // A second application quit request must go through the guard
+            // again, even after a failed close left the same draft open.
+            let retry = run_full_update_with_input(app, &ctx, native_close_input(vec![]));
+            assert!(retry.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::CancelClose));
+            replies
+                .send(CoreEvent::Error {
+                    source: crate::backend::CoreErrorSource::SaveContent,
+                    message: "still too large".into(),
+                })
+                .unwrap();
+            let _ = run_discovery_frame_once(app, &ctx, vec![]);
+            assert_eq!(app.active_snapshot(), "oversize");
+            assert!(app.deferred_close_started_at.is_none());
         }
         let saved = app.selected_paste.clone().unwrap();
         for label in ["Discard edits…", "Discard unsaved edits"] {

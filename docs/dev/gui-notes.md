@@ -194,7 +194,7 @@ The palette offers Duplicate once the selected paste body has loaded. It copies 
 
 The palette, picker, and help are mutually exclusive. Their query owns the keyboard. `Escape` or the toggle shortcut returns focus to the originating input if it still exists. Input batched around transitions keeps arrival order. `Enter` applies the preceding query before routing later input, and commands that open another workflow keep that workflow's focus.
 
-Closing the window waits for paste creation, retained input or an active restore before [saving on exit](../architecture.md#gui-save-pipeline). The window stays open if a prerequisite save, load or restore fails, the wait exceeds two seconds, or a backup is in progress. If the window is minimized or occluded, closing is canceled while any of that work is pending. If the worker disconnects during a save, the draft stays unsaved so you can copy it before confirming **Discard edits…**. Close the window again after checking the draft. A Cut must reach the clipboard before the app saves its deletion. If input is still queued when the app saves on exit, it applies only the edits before the first pending Cut.
+On macOS, Cmd+Q and Quit request a normal window close. Closing the window waits for paste creation, retained input or an active restore before [saving on exit](../architecture.md#gui-save-pipeline). The window stays open if a prerequisite save, load or restore fails, the wait exceeds two seconds, or a backup is in progress. If the window is minimized or occluded, closing is canceled while any of that work is pending. If the worker disconnects during a save, the draft stays unsaved so you can copy it before confirming **Discard edits…**. Close the window again after checking the draft. A Cut must reach the clipboard before the app saves its deletion. If input is still queued when the app saves on exit, it applies only the edits before the first pending Cut.
 
 Discovery blocks background New, Paste into Editor, Save, Delete, sidebar focus, and Properties shortcuts. It also cancels delayed **Paste as new paste** replies. Commands chosen in the palette remain available. See [Diff and History restrictions](#diff-and-history-workflows).
 
@@ -326,6 +326,8 @@ Start the [GUI](devlog.md#build-and-run) with the [disposable fixture dataset](g
 
 ### Editing and paste
 
+- On macOS, launch with `MAX_PASTE_SIZE=80`, enter more than 80 bytes and press `Cmd+Q`. Check that the error and draft remain visible. Shorten the draft, quit again and reopen the same store to verify the corrected text.
+- Type in a new paste and immediately hide the app with `Cmd+H` or minimize the window. After the autosave delay, use [the CLI](../cli-gui-workflows.md#connect-to-the-running-gui) to verify the saved text before revealing the window.
 - Edit the title using `Enter` and blur. Clear the title and wait past autosave, then press `Escape` to restore it. Edit the name, tags, and language in Properties, save, and verify the list projection.
 - Double-click **Delete** in the sidebar or editor. The status bar should ask to delete one named paste, with no changes to the store yet. Confirm **Delete paste** and verify only that paste disappears.
 - Paste a 20-30 line block near the bottom of the visible editor. Check that the inserted tail and caret appear.

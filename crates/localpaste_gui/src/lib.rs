@@ -7,6 +7,8 @@ mod app;
 /// Backend worker + protocol types used by the GUI and headless tests.
 pub mod backend;
 mod lock_owner;
+#[cfg(target_os = "macos")]
+mod native_quit;
 mod text_search;
 
 use app::LocalPasteApp;
@@ -349,6 +351,8 @@ pub fn run() -> eframe::Result<()> {
         "LocalPaste.rs",
         options,
         Box::new(move |cc| {
+            #[cfg(target_os = "macos")]
+            native_quit::install();
             let mut app = app;
             app.ensure_style(&cc.egui_ctx);
             app.attach_highlight_repaint_context(&cc.egui_ctx);
