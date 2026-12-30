@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 import release_gui_prepare
+import release_gui_assets
 import release_gui_collect
 import release_gui_smoke
 import release_windows_runtime
@@ -20,6 +21,54 @@ from test_release_gui_versioning import create_packager_fixture, working_directo
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class ReleaseAssetTests(unittest.TestCase):
+    def test_publish_stages_only_the_complete_set_for_the_requested_tag(self):
+        tag = "v0.5.3"
+        for failure, diagnostic in (
+            (None, None),
+            ("expired", "Cannot read release manifest"),
+            ("different-tag", "Release manifest does not match"),
+            ("missing", "Missing or empty release asset"),
+            ("empty", "Missing or empty release asset"),
+        ):
+            with self.subTest(failure=failure), workspace_tempdir() as root:
+                downloads, destination = root / "downloads", root / "verified"
+                all_names = []
+                for runner_os, suffix, names in (
+                    ("Linux", "linux-x86_64", ["AppImage", "tar.gz"]),
+                    ("Windows", "windows-x86_64", ["msi", "zip"]),
+                    ("macOS", "macos-aarch64", ["dmg", "app.tar.gz"]),
+                ):
+                    paths = [f"localpaste-{tag}-{suffix}.{extension}" for extension in names]
+                    all_names.extend(paths)
+                    if runner_os == "macOS" and failure == "expired":
+                        continue
+                    directory = downloads / f"release-assets-{suffix}"
+                    directory.mkdir(parents=True)
+                    manifest = {
+                        "tag": "v0.5.2" if runner_os == "macOS" and failure == "different-tag" else tag,
+                        "asset_suffix": suffix,
+                        "runner_os": runner_os,
+                        "artifacts": paths,
+                    }
+                    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                    for name in paths:
+                        if name.endswith(".dmg") and failure == "missing":
+                            continue
+                        content = b"" if name.endswith(".dmg") and failure == "empty" else name.encode()
+                        (directory / name).write_bytes(content)
+                    (directory / "localpaste-stale.zip").write_bytes(b"extra")
+                if diagnostic:
+                    with self.assertRaisesRegex(ValueError, diagnostic):
+                        release_gui_assets.stage_release(tag, downloads, destination)
+                    self.assertFalse(destination.exists())
+                else:
+                    release_gui_assets.stage_release(tag, downloads, destination)
+                    self.assertCountEqual([path.name for path in destination.iterdir()], all_names)
+                    for name in all_names:
+                        self.assertEqual((destination / name).read_bytes(), name.encode())
 
 
 def create_crt(root):

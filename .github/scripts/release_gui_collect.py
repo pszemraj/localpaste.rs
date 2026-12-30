@@ -15,6 +15,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+from release_gui_assets import asset_names
 from release_notices import NOTICE_NAME
 from release_versioning import VersionValidationError, fail, packaging_parser, parse_packaging_version
 from release_windows_runtime import runtime_dlls
@@ -50,8 +51,9 @@ def collect_windows(
     stage_dir: Path,
 ) -> list[str]:
     # Be tolerant to filename casing changes.
+    installer, archive_name = asset_names(tag, asset_suffix, "Windows")
     msi_source = find_first(packager_out, ("*.msi", "*.MSI"))
-    msi_target = release_dir / f"localpaste-{tag}-{asset_suffix}.msi"
+    msi_target = release_dir / installer
     shutil.copy2(msi_source, msi_target)
 
     stage_binary = stage_dir / "localpaste.exe"
@@ -66,7 +68,7 @@ def collect_windows(
     except ValueError as exc:
         fail(str(exc))
 
-    zip_path = release_dir / f"localpaste-{tag}-{asset_suffix}.zip"
+    zip_path = release_dir / archive_name
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(stage_binary, arcname="localpaste.exe")
         archive.write(stage_license, arcname="LICENSE")
@@ -88,8 +90,9 @@ def collect_linux(
 ) -> list[str]:
     # cargo-packager historically produced ".AppImage" (capital A/I) but this has
     # changed in other tooling ecosystems. Be resilient.
+    installer, archive_name = asset_names(tag, asset_suffix, "Linux")
     appimage_source = find_first(packager_out, ("*.AppImage", "*.appimage"))
-    appimage_target = release_dir / f"localpaste-{tag}-{asset_suffix}.AppImage"
+    appimage_target = release_dir / installer
     shutil.copy2(appimage_source, appimage_target)
 
     stage_binary = stage_dir / "localpaste"
@@ -99,7 +102,7 @@ def collect_linux(
     ensure_non_empty(stage_license)
     ensure_non_empty(notices)
 
-    tar_path = release_dir / f"localpaste-{tag}-{asset_suffix}.tar.gz"
+    tar_path = release_dir / archive_name
     with tarfile.open(tar_path, "w:gz") as archive:
         archive.add(stage_binary, arcname="localpaste")
         archive.add(stage_license, arcname="LICENSE")
@@ -111,14 +114,15 @@ def collect_linux(
 
 
 def collect_macos(tag: str, asset_suffix: str, packager_out: Path, release_dir: Path) -> list[str]:
+    installer, archive_name = asset_names(tag, asset_suffix, "macOS")
     dmg_source = find_first(packager_out, ("*.dmg", "*.DMG"))
     app_bundle = find_first(packager_out, ("*.app",), directories=True)
     ensure_non_empty(app_bundle / "Contents" / "Resources" / NOTICE_NAME)
 
-    dmg_target = release_dir / f"localpaste-{tag}-{asset_suffix}.dmg"
+    dmg_target = release_dir / installer
     shutil.copy2(dmg_source, dmg_target)
 
-    app_tar = release_dir / f"localpaste-{tag}-{asset_suffix}.app.tar.gz"
+    app_tar = release_dir / archive_name
     with tarfile.open(app_tar, "w:gz") as archive:
         archive.add(app_bundle, arcname=app_bundle.name)
 

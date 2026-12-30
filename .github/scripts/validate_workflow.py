@@ -600,11 +600,25 @@ def validate_release_note_rules(path: Path, data: dict[str, Any]) -> list[str]:
         return []
     errors: list[str] = []
     draft_check = find_step(publish, step_name="Require a draft release")
+    download = find_step(publish, step_name="Download packaged assets")
+    verify = find_step(publish, step_id="verify_release_assets")
     upload = find_step(publish, step_id="publish_release")
     note = find_step(publish, step_id="mac_gatekeeper")
     finish = find_step(publish, step_id="publish_draft")
     if publish.get("continue-on-error") not in (None, False):
         errors.append(f"{path}: publish job must fail when required publishing fails")
+    downloaded = download.get("with") if download else None
+    if not isinstance(downloaded, dict) or downloaded.get("merge-multiple") is not False:
+        errors.append(f"{path}: downloaded release artifacts must keep separate platform directories")
+    if (
+        verify is None
+        or verify.get("if") is not None
+        or verify.get("continue-on-error") not in (None, False)
+        or "release_gui_assets.py" not in str(verify.get("run", ""))
+        or upload is None
+        or publish["steps"].index(verify) >= publish["steps"].index(upload)
+    ):
+        errors.append(f"{path}: release asset verification must run before and gate draft upload")
     if upload is None or upload.get("continue-on-error") not in (None, False):
         errors.append(f"{path}: release asset upload must remain required")
     settings = upload.get("with") if upload else None

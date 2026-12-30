@@ -736,6 +736,11 @@ jobs:
         && secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_ID != ''
         && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
     steps:
+      - name: Load release verifier from workflow commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
       - name: Require a draft release
         shell: bash
         run: |
@@ -748,24 +753,19 @@ jobs:
         uses: actions/download-artifact@cc203385981b70ca67e1cc392babf9cc229d5806 # v4.1.9
         with:
           pattern: release-assets-*
-          path: dist/release-assets
-          merge-multiple: true
-      - name: Generate checksums
+          path: dist/downloaded-release-assets
+          merge-multiple: false
+      - name: Verify assets and generate checksums
+        id: verify_release_assets
         shell: bash
         run: |
           set -euo pipefail
+          python3 .github/scripts/release_gui_assets.py \
+            --tag "${RELEASE_TAG}" \
+            --downloads dist/downloaded-release-assets \
+            --destination dist/release-assets
           cd dist/release-assets
           sha256sum localpaste-* > checksums.sha256
-      - name: Detect macOS DMG asset
-        id: mac_dmg
-        shell: bash
-        run: |
-          set -euo pipefail
-          if compgen -G "dist/release-assets/localpaste-*.dmg" > /dev/null; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "found=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: Upload assets to draft release
         id: publish_release
         # Keep v2+ here: `overwrite_files` is not supported by older major tags.
@@ -781,7 +781,7 @@ jobs:
             dist/release-assets/checksums.sha256
       - name: Update macOS Gatekeeper instructions
         id: mac_gatekeeper
-        if: steps.mac_dmg.outputs.found == 'true' && env.MACOS_SIGNED != 'true'
+        if: env.MACOS_SIGNED != 'true'
         # Install guidance must never turn a successful asset upload into a failed release.
         continue-on-error: true
         timeout-minutes: 2

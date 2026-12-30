@@ -52,6 +52,24 @@ class ReleaseTriggerTests(unittest.TestCase):
 
 
 class ReleaseShapeTests(unittest.TestCase):
+    def test_draft_upload_requires_all_platform_artifacts(self):
+        for failure in ("merged", "optional", "reordered"):
+            with self.subTest(failure=failure):
+                data = load_workflow()
+                publish = data["jobs"]["publish"]
+                download = validate_workflow.find_step(publish, step_name="Download packaged assets")
+                verify = validate_workflow.find_step(publish, step_id="verify_release_assets")
+                upload = validate_workflow.find_step(publish, step_id="publish_release")
+                self.assertEqual(validate_workflow.validate_release_note_rules(WORKFLOW_PATH, data), [])
+                if failure == "merged":
+                    download["with"]["merge-multiple"] = True
+                elif failure == "optional":
+                    verify["continue-on-error"] = True
+                else:
+                    publish["steps"].remove(verify)
+                    publish["steps"].insert(publish["steps"].index(upload) + 1, verify)
+                self.assertTrue(validate_workflow.validate_release_note_rules(WORKFLOW_PATH, data))
+
     def test_workflow_discovery_rejects_empty_directory_among_valid_inputs(self):
         with tempfile.TemporaryDirectory() as empty:
             with self.assertRaisesRegex(ValueError, "no workflow files found in"):
