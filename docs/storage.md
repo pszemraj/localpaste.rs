@@ -4,7 +4,7 @@ LocalPaste keeps pastes, folders, and version history in one redb database under
 
 ## Choosing a database
 
-Set [`DB_PATH`](config_reference.env) to a nonblank directory path to disable automatic migration. Leave it unset to use the platform default.
+Set [`DB_PATH`](config_reference.env) to a nonblank directory path to disable automatic migration. Leave it unset to use the platform default. In a shell, write `DB_PATH="/path with spaces/db"` so the shell removes the quotes. For a launcher or settings panel that sets environment values directly, enter the path without surrounding quotes.
 
 | Platform | Database directory |
 | --- | --- |
@@ -14,11 +14,11 @@ Set [`DB_PATH`](config_reference.env) to a nonblank directory path to disable au
 
 On Linux and macOS, the GUI or standalone server migrates a lone redb store from `~/.cache/localpaste/db` on startup. It locks both locations, stages a copy in the destination and runs [startup repair](#startup-repair) on that copy. It then renames the original to `data.redb.before-migration` in the old directory and publishes the copy as `data.redb` in the destination. Copy the recovery file and any existing backups out of the cache before clearing it.
 
-- Allow room for the staged database and, if the schema needs repair, a [pre-repair backup](#startup-repair). Together they can require about twice the current database size in free space. An interrupted attempt can leave another copy. If the disk fills, free space outside both store directories before restarting. Keep the recovery files until you have verified the migrated data.
+- Allow space for the staged database and any growth during repair. The retained original is the pre-repair copy. A retry after an interruption discards failed staging attempts only while the same readable source database remains at its original path. If the disk fills, free space outside both store directories before restarting.
 - A busy source or destination blocks migration. Close the other writer and retry. If staging fails while the destination is empty, LocalPaste logs a warning and uses the original.
 - If a move is interrupted, start the GUI or standalone server again. A temporary hard link named `.data.redb.migration-source` identifies the original cache database, so a retry includes later edits to that file. If the original was already retired, startup finishes publishing the prepared copy.
 - If the cache disappears or is replaced during a move, startup and CLI discovery can stop with a recovery path. Follow the [backup restore steps](deployment.md#restore-a-backup) with the indicated file (`.data.redb.migrating` in the destination or the source link in the cache) as the snapshot. Keep both directories until you verify the copy.
-- If the locations contain distinct stores, startup and CLI discovery stop and report both paths. This can happen when an older version creates an empty cache database after migration. Set `DB_PATH` to the directory you want to open. For the migrated store, use the path in the table above. Give `lpaste` the same `DB_PATH` for GUI discovery or [set the server URL explicitly](cli-gui-workflows.md#connect-to-the-running-gui).
+- If the locations contain distinct stores, startup and CLI discovery stop and report both paths. The message identifies an empty recreated cache when the recovery file exists and LocalPaste can verify the cache contents. Set `DB_PATH` to the directory you want to open. For the migrated store, use the path in the table above. Give `lpaste` the same `DB_PATH` for GUI discovery or [set the server URL explicitly](cli-gui-workflows.md#connect-to-the-running-gui).
 - If the migrated store is missing and only the recovery file remains, default startup stops. Check the prior home directory or `XDG_DATA_HOME` first, since `data.redb.before-migration` contains only data from before the move. Apply the [backup restore steps](deployment.md#restore-a-backup) to inspect a copy in a separate directory.
 
 The GUI shows a dialog if startup cannot select, migrate or open the database.
@@ -76,13 +76,15 @@ If a historical body is missing, the GUI completes the deletion without Undo and
 
 LocalPaste can reject older databases or leave individual pastes unreadable. Moving the default directory leaves row formats intact. Legacy sled directories without `data.redb` are refused. If an existing database is rejected, point `DB_PATH` at a fresh directory.
 
-Restore a zero-byte or truncated database, or one missing its authoritative `pastes` table, from a [verified backup](deployment.md#restore-a-backup).
+An older build may discard snapshots above its lower per-paste retention limit on the next edit. To run an older build, first take a [database backup](deployment.md#backups) and set `DB_PATH` in that build to a separate copy.
+
+LocalPaste initializes a new store in a private staging directory and publishes `data.redb` after initialization is complete. On filesystems without exclusive rename, a retry can resume publication from a completed `.data.redb.initialized` file. For a damaged `data.redb` in an existing store, restore a [verified backup](deployment.md#restore-a-backup). An abandoned `.localpaste-initialization-*` directory from an interrupted first launch is safe to remove after closing the writer.
 
 Before creating a database or migrating a cache store into an apparently empty directory, LocalPaste checks for evidence of an earlier database. An initialization record, adjacent backup, GUI state, API discovery data, migration file or completed snapshot in the matching [managed backup series](deployment.md#backups) stops startup. The check covers the database directory and the currently configured backup destination, so an empty replacement cannot take over that series and prune the recovery copy. An interrupted [migration](#choosing-a-database) can still resume with its staged copy.
 
 ### Startup repair
 
-If a supporting table is missing or the projection schema marker is missing or stale, startup backs up the existing database beside `data.redb` before repairing it. The backup uses the [normal filename format](deployment.md#backups) and bypasses configured backup destinations and retention. Startup aborts if the backup fails.
+If a supporting table is missing or the projection schema marker is missing or stale, startup backs up the existing database before repairing it. Startup aborts if the backup fails. The copy uses the [normal filename format](deployment.md#backups) in `.localpaste-schema-backups` under the database directory. Startup retains the two most recent completed snapshots in this series. Configured backup destinations and retention apply separately to normal backups. To preserve a schema backup indefinitely, copy it out of the series. During a default-store move, the original database serves as the pre-repair backup.
 
 If either `pastes_meta` or `pastes_by_updated` is missing, startup rebuilds both indexes even when the schema marker was current. Rebuilding leaves the source rows intact and uses the [detection and retrieval rules](language-detection.md#filter-and-search-semantics). When a paste cannot be decoded, LocalPaste logs its ID, keeps any previous metadata without body-derived fields, and continues rebuilding the readable rows.
 
@@ -96,7 +98,7 @@ Use the current schema and a fresh `DB_PATH` for development builds. Keep tempor
 
 A [write transaction](../crates/localpaste_core/src/db/transactions.rs) commits changes to [pastes](../crates/localpaste_core/src/db/paste/mod.rs), history, [folder counts](../crates/localpaste_core/src/db/folder.rs) and indexes together. Readers see the state before or after the commit. redb makes the changes durable on commit.
 
-Before committing a write, LocalPaste checks that the database path still points to the file it opened. If the file was moved or replaced, the save fails. Keep the draft open and restore the original file to its path before retrying.
+Before committing a write, LocalPaste checks that the database path still points to the file it opened. If a sync or backup tool moves or replaces the file, keep any unsaved draft and restore the original file to its path before retrying. Stop or reconfigure tools that replace database files while LocalPaste is running.
 
 After an I/O failure, fix the storage problem and retry the save or request. Once active transactions have finished, the next read or write reopens the same file under the existing owner lock. LocalPaste never replays a failed write automatically.
 

@@ -33,9 +33,7 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 - [ ] Track folder-count drift with a persistent repair marker and run `reconcile_folder_invariants` in long-lived processes. [Count updates](../../crates/localpaste_core/src/db/transactions.rs) roll back with the paste write on error, but decrementing an already-zero count silently keeps it at zero.
 - [ ] Add an explicit runtime reconcile entrypoint/scheduler for metadata indexes so degraded states are repaired without restart.
 - [ ] Add low-cost semantic drift detection for `pastes_meta` rows (without full content deserialization in list/search hot paths), e.g. metadata hash/version marker validation at write/reconcile time.
-- [ ] Add schema-repair backup retention/rotation so repeated upgrades cannot accumulate unbounded snapshots in the DB directory.
-- [ ] Reuse validated migration staging copies and reclaim failed attempts when the original is still readable, without ever deleting the only recoverable copy. Schema repair currently requires both the staged database and a separate pre-repair snapshot.
-- [ ] Verify the backup publication fallback and retention on a mounted exFAT volume on macOS. The automated test simulates an unsupported exclusive rename.
+- [ ] Verify first-store publication, backup publication and retention on a mounted exFAT volume on macOS. Automated tests exercise the reservation and interrupted-publication paths.
 - [ ] Replace real `sleep(1100ms)` version-history/retention test waits with an injectable clock or deterministic snapshot timestamp hook across core and server tests.
 
 ## Language detection
@@ -67,7 +65,7 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 The production-only visibility scan omits sibling tests. The following helpers need parent-module visibility.
 
 - CLI [discovery tests](../../crates/localpaste_cli/src/tests.rs) use `normalize_server`, `resolve_server_with_source`, `matches_api_identity`, `discovered_server_from_file_with_reachability` and `default_resolution_connect_hint`.
-- [Migration tests](../../crates/localpaste_core/src/config/migration.rs) use `stage_copy`, `open_staged_copy` and `retire_original` to interrupt a move at each durable boundary.
+- [Migration tests](../../crates/localpaste_core/src/config/migration/tests.rs) use `stage_copy`, `open_staged_copy` and `retire_original` to interrupt a move at each durable boundary.
 - GUI [restore tests](../../crates/localpaste_gui/src/app/tests/history_restore.rs) use `rollback_deferred_save_dispatches`, and [worker tests](../../crates/localpaste_gui/src/backend/worker/tests.rs) use `start_backup` to block publication while processing other commands.
 
 Restore and hard reset have distinct HTTP behavior. The [handlers](../../crates/localpaste_server/src/handlers/paste.rs) share locking and error handling in `with_version_mutation`. The AST audit also matches the separate Axum wrappers.

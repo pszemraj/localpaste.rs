@@ -215,8 +215,15 @@ fn database_new_creates_backup_before_existing_schema_repair() {
 fn database_new_does_not_backup_current_schema_on_normal_reopen() {
     let (_temp_dir, db_path_str) = setup_temp_db_path("db");
     let db_path = Path::new(&db_path_str).to_path_buf();
+    std::fs::create_dir_all(&db_path).unwrap();
+    // First startup can stop while initializing a file in its private staging directory.
+    let unfinished = db_path.join(".localpaste-initialization-crash1");
+    std::fs::create_dir(&unfinished).unwrap();
+    std::fs::write(unfinished.join(REDB_FILE_NAME), [0; 64]).unwrap();
 
     let db = open_test_database(&db_path_str);
+    let paste = Paste::new("saved after retry".into(), "first paste".into());
+    db.pastes.create(&paste).unwrap();
     drop(db);
     assert!(
         startup_backup_files(&db_path).is_empty(),
@@ -224,6 +231,10 @@ fn database_new_does_not_backup_current_schema_on_normal_reopen() {
     );
 
     let reopened = open_test_database(&db_path_str);
+    assert_eq!(
+        reopened.pastes.get(&paste.id).unwrap().unwrap().content,
+        paste.content,
+    );
     let read_txn = reopened.db.begin_read().expect("begin read");
     let meta_state = read_txn
         .open_table(PASTES_META_STATE)
@@ -242,6 +253,103 @@ fn database_new_does_not_backup_current_schema_on_normal_reopen() {
         startup_backup_files(&db_path).is_empty(),
         "current-schema reopen should not create a compatibility backup"
     );
+}
+
+#[test]
+fn first_launch_resumes_from_a_complete_copy_and_an_empty_reservation() {
+    let (root, source) = setup_temp_db_path("complete");
+    drop(open_test_database(&source));
+    for reserved in [false, true] {
+        let destination = root
+            .path()
+            .join(if reserved { "reserved" } else { "prepared" });
+        std::fs::create_dir(&destination).unwrap();
+        let ready = destination.join(crate::db::initialize::PREPARED_FILE);
+        std::fs::copy(Path::new(&source).join(REDB_FILE_NAME), &ready).unwrap();
+        if reserved {
+            std::fs::File::create(destination.join(REDB_FILE_NAME)).unwrap();
+        }
+        let db = open_test_database(destination.to_str().unwrap());
+        assert!(!ready.exists());
+        let paste = Paste::new("finished startup".into(), "kept".into());
+        db.pastes.create(&paste).unwrap();
+        drop(db);
+        let reopened = open_test_database(destination.to_str().unwrap());
+        assert_eq!(
+            reopened.pastes.get(&paste.id).unwrap().unwrap().content,
+            paste.content
+        );
+        drop(reopened);
+        std::fs::copy(Path::new(&source).join(REDB_FILE_NAME), &ready).unwrap();
+        std::fs::write(destination.join(REDB_FILE_NAME), []).unwrap();
+        let error = open_test_database_result(destination.to_str().unwrap())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("initialized store"), "{error}");
+        assert!(ready.exists());
+        assert_eq!(
+            destination.join(REDB_FILE_NAME).metadata().unwrap().len(),
+            0
+        );
+    }
+}
+
+#[test]
+fn repeated_schema_repair_keeps_bounded_recovery_backups() {
+    let (_temp_dir, path) = setup_temp_db_path("db");
+    let data = Path::new(&path).join(REDB_FILE_NAME);
+    let manual = Path::new(&path).join("data.redb.backup.1.redb");
+    let db = open_test_database(&path);
+    let paste = Paste::new("initial".into(), "kept".into());
+    db.pastes.create(&paste).unwrap();
+    drop(db);
+    std::fs::copy(&data, &manual).unwrap();
+    let mut current = open_test_database(&path);
+    for contents in ["first edit", "second edit", "third edit"] {
+        current
+            .pastes
+            .update(
+                &paste.id,
+                update_request(Some(contents), None, None, None),
+                None,
+            )
+            .unwrap();
+        let write = current.db.begin_write().unwrap();
+        write
+            .open_table(PASTES_META_STATE)
+            .unwrap()
+            .remove(META_SCHEMA_VERSION_KEY)
+            .unwrap();
+        write.commit().unwrap();
+        drop(current);
+        current = open_test_database(&path);
+        assert_eq!(
+            current.pastes.get(&paste.id).unwrap().unwrap().content,
+            contents
+        );
+    }
+    assert!(manual.is_file());
+    let mut kept = startup_backup_files(Path::new(&path))
+        .iter()
+        .map(|path| {
+            let db = redb::ReadOnlyDatabase::open(path).unwrap();
+            let read = db.begin_read().unwrap();
+            let table = read.open_table(PASTES).unwrap();
+            bincode::deserialize::<Paste>(table.get(paste.id.as_str()).unwrap().unwrap().value())
+                .unwrap()
+                .content
+        })
+        .collect::<Vec<_>>();
+    kept.sort();
+    assert_eq!(kept, ["second edit", "third edit"]);
+    drop(current);
+    std::fs::remove_file(data).unwrap();
+    std::fs::remove_file(manual).unwrap();
+    std::fs::remove_file(crate::db::lock::owner_lock_path(&path)).unwrap();
+    let error = open_test_database_result(&path).err().unwrap();
+    assert!(error
+        .to_string()
+        .contains(crate::db::backup::STARTUP_BACKUP_DIR));
 }
 
 #[test]

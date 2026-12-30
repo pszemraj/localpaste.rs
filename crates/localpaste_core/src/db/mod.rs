@@ -6,6 +6,7 @@ mod connection;
 mod delete_undo;
 /// Folder storage helpers.
 pub mod folder;
+mod initialize;
 /// Lock handling helpers.
 pub mod lock;
 /// Paste storage helpers.
@@ -338,7 +339,7 @@ fn needs_startup_schema_snapshot(db: &Connection) -> Result<bool, AppError> {
 }
 
 fn create_startup_schema_snapshot(db_file: &Path, db: &Connection) -> Result<(), AppError> {
-    let backup_manager = backup::BackupManager::for_source_file(db_file);
+    let backup_manager = backup::BackupManager::for_startup_repair(db_file);
     let backup_path = backup_manager.create_backup(db)?;
     if !backup_path.is_empty() {
         tracing::info!(
@@ -395,6 +396,10 @@ pub(crate) fn open_existing_redb(path: &Path) -> Result<OpenDatabase, AppError> 
         .write(true)
         .open(path)
         .map_err(redb::StorageError::Io)?;
+    #[cfg(unix)]
+    if let Err(error) = restrict_database_file_permissions(&file) {
+        tracing::warn!(path = %path.display(), "Could not restrict database permissions: {error}");
+    }
     let db = std::panic::catch_unwind(|| OpenDatabase::from_file(file, false))
         .map_err(|_| {
             AppError::StorageMessage(format!(
@@ -402,22 +407,24 @@ pub(crate) fn open_existing_redb(path: &Path) -> Result<OpenDatabase, AppError> 
                 path.display()
             ))
         })??;
-    #[cfg(unix)]
-    if let Err(error) = restrict_database_file_permissions(path) {
-        tracing::warn!(path = %path.display(), "Could not restrict database permissions: {error}");
-    }
     Ok(db)
 }
 
 /// Remove group and world permissions from a database file created by an older version.
+///
+/// # Returns
+/// Success once the open file grants access only to its owner.
+///
+/// # Errors
+/// Returns an error when the permissions cannot be inspected or set.
 #[cfg(unix)]
-fn restrict_database_file_permissions(path: &Path) -> std::io::Result<()> {
+pub(crate) fn restrict_database_file_permissions(file: &fs::File) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let mut permissions = fs::metadata(path)?.permissions();
+    let mut permissions = file.metadata()?.permissions();
     let mode = permissions.mode();
     if mode & 0o077 != 0 {
         permissions.set_mode(mode & !0o077);
-        fs::set_permissions(path, permissions)?;
+        file.set_permissions(permissions)?;
     }
     Ok(())
 }
@@ -646,21 +653,20 @@ impl Database {
         let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(path)?);
         validate()?;
         let db_file = guard.db_dir.join(REDB_FILE_NAME);
-        let (opened, existed) = match fs::symlink_metadata(&db_file) {
-            Ok(_) => (open_existing_redb(&db_file), true),
+        if initialize::resume_if_prepared(&db_file, &guard)? {
+            return Self::open_locked(guard).map(|db| (db, false));
+        }
+        match fs::symlink_metadata(&db_file) {
+            Ok(_) => Self::open_locked(guard).map(|db| (db, true)),
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 check_for_missing_store(&guard.db_dir)?;
-                (create_new_redb(&db_file), false)
+                initialize::initialize_store(&db_file, guard).map(|db| (db, false))
             }
-            Err(error) => {
-                return Err(AppError::StorageMessage(format!(
-                    "Could not inspect database '{}': {error}",
-                    db_file.display()
-                )));
-            }
-        };
-        let db = Self::finish_open(&db_file, guard, opened, existed)?;
-        Ok((db, existed))
+            Err(error) => Err(AppError::StorageMessage(format!(
+                "Could not inspect database '{}': {error}",
+                db_file.display()
+            ))),
+        }
     }
 
     /// Open an existing store under its owner lock without creating a missing database.
@@ -675,13 +681,15 @@ impl Database {
     /// Returns an error if the file disappeared, redb refuses it or startup repairs fail.
     pub(crate) fn open_locked(guard: Arc<lock::OwnerLockGuard>) -> Result<Self, AppError> {
         let db_file = guard.db_dir.join(REDB_FILE_NAME);
-        Self::open_locked_file(&db_file, guard)
+        let database = Self::finish_open(&db_file, guard, open_existing_redb(&db_file), true)?;
+        database.mark_open_published();
+        Ok(database)
     }
 
-    /// Open and repair an existing file under the directory's owner lock.
+    /// Open and repair a staged file while retaining its source as the pre-repair backup.
     ///
-    /// Migration can open the staged copy before publishing it as `data.redb`.
-    /// Any startup backup goes beside the file in the locked directory.
+    /// The migration caller must keep the original file, and mark the new store
+    /// initialized only after publishing the staged copy as `data.redb`.
     ///
     /// # Arguments
     /// - `db_file`: Existing database file in the locked directory.
@@ -692,18 +700,19 @@ impl Database {
     ///
     /// # Errors
     /// Returns an error if the file cannot be opened or startup repair fails.
-    pub(crate) fn open_locked_file(
+    #[cfg(unix)]
+    pub(crate) fn open_staged_migration(
         db_file: &Path,
         guard: Arc<lock::OwnerLockGuard>,
     ) -> Result<Self, AppError> {
-        Self::finish_open(db_file, guard, open_existing_redb(db_file), true)
+        Self::finish_open(db_file, guard, open_existing_redb(db_file), false)
     }
 
     fn finish_open(
         db_file: &Path,
         guard: Arc<lock::OwnerLockGuard>,
         opened: Result<OpenDatabase, AppError>,
-        db_file_existed: bool,
+        needs_backup: bool,
     ) -> Result<Self, AppError> {
         let db = match opened {
             Ok(db) => Arc::new(Connection::owned(db, db_file, guard.clone())?),
@@ -742,7 +751,7 @@ impl Database {
             }
         };
 
-        if db_file_existed && needs_startup_schema_snapshot(db.as_ref())? {
+        if needs_backup && needs_startup_schema_snapshot(db.as_ref())? {
             create_startup_schema_snapshot(db_file, db.as_ref()).map_err(|err| {
                 AppError::StorageMessage(format!(
                     "Failed to create startup backup before database schema repair: {}",
@@ -752,16 +761,21 @@ impl Database {
         }
 
         let folder_txn_lock = Self::shared_folder_txn_lock_for_db(&db)?;
-        let database =
-            Self::from_shared_with_coordination(db, Some(guard.clone()), folder_txn_lock)?;
-        database.db.use_published_path();
+        Self::from_shared_with_coordination(db, Some(guard), folder_txn_lock)
+    }
+
+    /// Bind recovery to the final name and record that the store is initialized.
+    pub(crate) fn mark_open_published(&self) {
+        self.db.use_published_path();
+        let Some(guard) = self.owner_lock_guard.as_deref() else {
+            return;
+        };
         if let Err(error) = guard.mark_store_initialized() {
             tracing::warn!(
-                path = %db_file.display(),
+                path = %guard.db_dir.display(),
                 "Could not record that the database was initialized: {error}"
             );
         }
-        Ok(database)
     }
 
     /// Compatibility no-op. redb durability is guaranteed on commit.

@@ -62,12 +62,16 @@ pub(super) fn install_stale_meta_projection(
 /// Backup paths in sorted order.
 ///
 /// # Panics
-/// Panics if the database directory cannot be read.
+/// Panics if the schema backup directory exists but cannot be read.
 pub(super) fn startup_backup_files(db_path: &Path) -> Vec<PathBuf> {
     let prefix = format!("{REDB_FILE_NAME}.backup.");
 
-    let mut paths = std::fs::read_dir(db_path)
-        .expect("read db dir")
+    let entries = match std::fs::read_dir(db_path.join(crate::db::backup::STARTUP_BACKUP_DIR)) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(err) => panic!("read startup backup dir: {err}"),
+    };
+    let mut paths = entries
         .map(|entry| entry.expect("backup entry").path())
         .filter(|path| {
             path.file_name()

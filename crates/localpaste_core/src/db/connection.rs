@@ -155,7 +155,7 @@ impl Recovery {
         })?;
         if current != self.identity {
             return Err(io::Error::other(format!(
-                "Database '{}' changed while LocalPaste was open. Check storage and retry.",
+                "Database '{}' was replaced while LocalPaste was open. Keep any unsaved draft and restore the original file to this path before retrying.",
                 path.display()
             )));
         }
@@ -481,7 +481,8 @@ mod tests {
         std::fs::rename(&file, &moved).unwrap();
         assert!(db.pastes.create(&rejected).is_err());
         std::fs::write(&file, "replacement").unwrap();
-        assert!(db.pastes.create(&rejected).is_err());
+        let failure = db.pastes.create(&rejected).unwrap_err().to_string();
+        assert!(failure.contains("restore the original file"), "{failure}");
         assert_eq!(std::fs::read(&file).unwrap(), b"replacement");
         std::fs::rename(&moved, &file).unwrap();
         db.pastes.create(&saved).unwrap();

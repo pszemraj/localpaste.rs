@@ -17,6 +17,8 @@ use std::time::SystemTime;
 use tempfile::{PathPersistError, TempPath};
 
 const BACKUP_DIR: &str = "LOCALPASTE_BACKUP_DIR";
+/// Startup's bounded backup series, independent of manual backups.
+pub(crate) const STARTUP_BACKUP_DIR: &str = ".localpaste-schema-backups";
 
 fn managed_directory(source: &Path, destination: &Path) -> PathBuf {
     let location = blake3::hash(source.as_os_str().as_encoded_bytes());
@@ -89,6 +91,17 @@ impl BackupManager {
         }
     }
 
+    /// Give startup repairs their own bounded series, separate from manual backups.
+    ///
+    /// # Returns
+    /// A manager for the two newest completed repair snapshots in this store.
+    pub(super) fn for_startup_repair(db_file: &Path) -> Self {
+        let mut manager = Self::for_source_file(db_file);
+        manager.backup_dir = manager.backup_dir.join(STARTUP_BACKUP_DIR);
+        manager.retention_limit = NonZeroUsize::new(2);
+        manager
+    }
+
     /// Read the backup destination and retention settings for an open database.
     ///
     /// With either `LOCALPASTE_BACKUP_DIR` or `LOCALPASTE_BACKUP_RETENTION_LIMIT`
@@ -145,8 +158,13 @@ impl BackupManager {
             .map(crate::config::expand_tilde)
             .map(PathBuf::from);
         let mut manager = Self::new(source);
-        for root in std::iter::once(source).chain(destination.as_deref()) {
-            manager.backup_dir = managed_directory(source, root);
+        let directories = std::iter::once(source.join(STARTUP_BACKUP_DIR)).chain(
+            std::iter::once(source)
+                .chain(destination.as_deref())
+                .map(|root| managed_directory(source, root)),
+        );
+        for directory in directories {
+            manager.backup_dir = directory;
             match manager.managed_backups() {
                 Ok(mut snapshots) => {
                     if let Some((_, path)) = snapshots.pop() {
@@ -364,19 +382,38 @@ fn publish_snapshot_file(
     publish_direct: impl FnOnce(TempPath, &Path) -> Result<(), PathPersistError>,
 ) -> Result<(), PathPersistError> {
     match publish_direct(staged, destination) {
-        Err(PathPersistError { error, path })
-            if error.kind() == ErrorKind::Unsupported
-                // Darwin can surface ENOTSUP directly for renamex_np(RENAME_EXCL).
-                || (cfg!(target_os = "macos") && error.raw_os_error() == Some(45)) =>
-        {
+        Err(PathPersistError { error, path }) if needs_publication_reservation(&error) => {
             publish_reserved_snapshot(path, destination)
         }
         result => result,
     }
 }
 
+/// Whether exclusive rename is unsupported on the destination filesystem.
+///
+/// # Returns
+/// True when the caller may try reservation and replacement instead.
+pub(super) fn needs_publication_reservation(error: &io::Error) -> bool {
+    error.kind() == ErrorKind::Unsupported
+        // Darwin can surface ENOTSUP directly for renamex_np(RENAME_EXCL).
+        || (cfg!(target_os = "macos") && error.raw_os_error() == Some(45))
+}
+
 /// Reserve a name on filesystems such as exFAT that lack exclusive rename and hard links.
-fn publish_reserved_snapshot(staged: TempPath, destination: &Path) -> Result<(), PathPersistError> {
+///
+/// # Arguments
+/// - `staged`: Completed file ready to publish.
+/// - `destination`: Unoccupied name for the published file.
+///
+/// # Returns
+/// Success when the reserved name refers to the completed file.
+///
+/// # Errors
+/// Returns an existing destination or a failed reservation or rename.
+pub(super) fn publish_reserved_snapshot(
+    staged: TempPath,
+    destination: &Path,
+) -> Result<(), PathPersistError> {
     // create_new arbitrates between publishers. Rename replaces only our empty
     // reservation so readers never see a partially copied database.
     let reservation = match OpenOptions::new()
@@ -392,6 +429,26 @@ fn publish_reserved_snapshot(staged: TempPath, destination: &Path) -> Result<(),
             })
         }
     };
+    publish_over_empty_reservation(staged, destination, reservation)
+}
+
+/// Replace an empty reservation only while its path still identifies the same file.
+///
+/// # Arguments
+/// - `staged`: Completed file ready to publish.
+/// - `destination`: Name expected to refer to the reserved file.
+/// - `reservation`: Open handle to the empty reservation.
+///
+/// # Returns
+/// Success when the reserved name refers to the completed file.
+///
+/// # Errors
+/// Returns an error when the reservation changed or the rename failed.
+pub(super) fn publish_over_empty_reservation(
+    staged: TempPath,
+    destination: &Path,
+    reservation: fs::File,
+) -> Result<(), PathPersistError> {
     let owner = match same_file::Handle::from_file(reservation) {
         Ok(owner) => owner,
         Err(error) => {

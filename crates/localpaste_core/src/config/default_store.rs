@@ -184,8 +184,13 @@ fn select_default_store() -> Result<String, String> {
                     .map_err(|e| format!("Cannot resolve '{}': {e}", dir.display()))
             };
             if has_store(&cached)? && canonical(&cached)? != canonical(&persistent)? {
+                let cache_information = if retired && cache_has_no_rows(&cached) {
+                    " The former cache database is empty. An older LocalPaste may have recreated it after migration."
+                } else {
+                    ""
+                };
                 return Err(format!(
-                    "Found LocalPaste databases in '{}' and '{}'. Set DB_PATH to the store you want to open. Neither store was changed.",
+                    "Found LocalPaste databases in the former cache '{}' and current data directory '{}'.{cache_information} Set DB_PATH to the store you want to open. Neither store was changed.",
                     cached.display(), persistent.display()));
             }
         } else if pin
@@ -214,6 +219,46 @@ fn select_default_store() -> Result<String, String> {
         }
     }
     path_string(persistent)
+}
+
+/// Describe a recreated cache only when redb can verify the contents read-only.
+#[cfg(unix)]
+fn cache_has_no_rows(cache: &Path) -> bool {
+    use crate::db::tables::{
+        DELETED_PASTES, DELETED_PASTE_VERSIONS_CONTENT, DELETED_PASTE_VERSIONS_META, FOLDERS,
+        PASTES, PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META,
+    };
+    use redb::{ReadOnlyDatabase, ReadableDatabase, ReadableTableMetadata};
+
+    // Busy, malformed, or unfamiliar databases remain ambiguous.
+    std::panic::catch_unwind(|| -> Option<bool> {
+        let db = ReadOnlyDatabase::open(cache.join(REDB_FILE_NAME)).ok()?;
+        let read = db.begin_read().ok()?;
+        Some(
+            read.open_table(PASTES).ok()?.is_empty().ok()?
+                && read.open_table(FOLDERS).ok()?.is_empty().ok()?
+                && read.open_table(PASTE_VERSIONS_META).ok()?.is_empty().ok()?
+                && read
+                    .open_table(PASTE_VERSIONS_CONTENT)
+                    .ok()?
+                    .is_empty()
+                    .ok()?
+                && read.open_table(DELETED_PASTES).ok()?.is_empty().ok()?
+                && read
+                    .open_table(DELETED_PASTE_VERSIONS_META)
+                    .ok()?
+                    .is_empty()
+                    .ok()?
+                && read
+                    .open_table(DELETED_PASTE_VERSIONS_CONTENT)
+                    .ok()?
+                    .is_empty()
+                    .ok()?,
+        )
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(false)
 }
 
 /// Convert a database path without a lossy substitution.
