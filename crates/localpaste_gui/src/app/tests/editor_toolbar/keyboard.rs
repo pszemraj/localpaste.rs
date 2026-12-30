@@ -89,6 +89,49 @@ fn properties_waits_for_the_selected_paste_before_accepting_edits() {
 }
 
 #[test]
+fn autosave_keeps_the_focused_tag_text_and_caret_between_keystrokes() {
+    for (prefix, suffix, expected) in [
+        ("rust, ", "python", vec!["rust", "python"]),
+        (r#""New York, "#, r#"NY""#, vec!["New York, NY"]),
+    ] {
+        let (mut harness, events) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        app.properties_drawer_open = true;
+        click_field(app, &ctx, PROPERTIES_TAGS_INPUT_ID, None);
+        let _ = type_keys(app, &ctx, prefix, KEYSTROKE_GAP);
+        assert_eq!(app.edit_tags, prefix);
+
+        // Let the idle timer expire while the caret is still in the Tags field.
+        app.metadata_edit_at = Some(Instant::now() - app.autosave_delay);
+        let _ = render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH);
+        let CoreCmd::UpdatePasteMeta {
+            tags: Some(tags), ..
+        } = recv_cmd(&harness.cmd_rx)
+        else {
+            panic!("expected tag autosave");
+        };
+        let mut paste = app.selected_paste.clone().unwrap();
+        paste.tags = tags;
+        events.send(CoreEvent::PasteMetaSaved { paste }).unwrap();
+        let _ = render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH);
+        assert!(field_focused(&ctx, PROPERTIES_TAGS_INPUT_ID));
+        assert_eq!(app.edit_tags, prefix);
+        assert!(!app.metadata_dirty);
+        assert!(app.edited_tags().is_none());
+
+        let _ = type_keys(app, &ctx, suffix, KEYSTROKE_GAP);
+        assert_eq!(app.edit_tags, format!("{prefix}{suffix}"));
+        assert!(app.metadata_dirty);
+        app.metadata_edit_at = Some(Instant::now() - app.autosave_delay);
+        let _ = render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH);
+        assert!(matches!(recv_cmd(&harness.cmd_rx),
+            CoreCmd::UpdatePasteMeta { tags: Some(tags), .. } if tags == expected
+        ));
+    }
+}
+
+#[test]
 fn escape_in_the_title_restores_its_name_and_saves_nothing() {
     let mut harness = make_app();
     let ctx = egui::Context::default();

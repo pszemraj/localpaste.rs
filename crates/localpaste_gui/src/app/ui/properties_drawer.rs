@@ -367,7 +367,7 @@ impl LocalPasteApp {
             self.metadata_dirty = self.edit_name != paste.name
                 || self.edit_language != paste.language
                 || self.edit_language_is_manual != paste.language_is_manual
-                || self.edit_tags != format_tags_csv(&paste.tags);
+                || self.edited_tags().is_some();
         }
     }
 
@@ -553,6 +553,7 @@ impl LocalPasteApp {
 
     /// Renders the side drawer used for less-frequent metadata edits.
     pub(crate) fn render_properties_drawer(&mut self, ui: &mut egui::Ui) {
+        self.focused_tags_epoch = None;
         if !self.properties_drawer_open || self.selected_id.is_none() {
             return;
         }
@@ -607,7 +608,7 @@ impl LocalPasteApp {
 
                     ui.add_space(6.0);
                     ui.label(RichText::new("Tags").small().color(COLOR_TEXT_MUTED));
-                    self.render_metadata_text_field(
+                    let (tags, _) = self.render_metadata_text_field(
                         ui,
                         egui::Id::new(PROPERTIES_TAGS_INPUT_ID),
                         MetadataTextField::Tags,
@@ -616,6 +617,9 @@ impl LocalPasteApp {
                                 .muted_hint("comma,separated,tags")
                         },
                     );
+                    if tags.has_focus() {
+                        self.focused_tags_epoch = Some(self.active_buffer_epoch);
+                    }
                 });
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {

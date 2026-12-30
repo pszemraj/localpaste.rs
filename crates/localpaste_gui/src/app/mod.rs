@@ -90,6 +90,8 @@ pub(crate) struct LocalPasteApp {
     edit_language: Option<String>,
     edit_language_is_manual: bool,
     edit_tags: String,
+    /// Buffer whose Tags field held focus at the last render.
+    focused_tags_epoch: Option<u64>,
     metadata_dirty: bool,
     metadata_save_in_flight: bool,
     metadata_save_request: Option<MetadataDraftSnapshot>,

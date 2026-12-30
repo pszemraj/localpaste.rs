@@ -682,16 +682,16 @@ impl LocalPasteApp {
         }
     }
 
-    /// Only parse tags the user edited. API tags can contain commas or differ by case.
+    /// Compare tag values so a focused field's trailing delimiter is not a pending edit.
     ///
     /// # Returns
     /// Replacement tags, including an empty list for an explicit clear.
     pub(super) fn edited_tags(&self) -> Option<Vec<String>> {
-        let changed = self
-            .selected_paste
+        let tags = parse_tags_csv(&self.edit_tags);
+        self.selected_paste
             .as_ref()
-            .is_none_or(|paste| self.edit_tags != format_tags_csv(&paste.tags));
-        changed.then(|| parse_tags_csv(&self.edit_tags))
+            .is_none_or(|paste| tags != paste.tags)
+            .then_some(tags)
     }
 
     /// Copies persisted paste metadata into editable metadata fields.
@@ -699,7 +699,17 @@ impl LocalPasteApp {
         self.edit_name = paste.name.clone();
         self.edit_language = paste.language.clone();
         self.edit_language_is_manual = paste.language_is_manual;
-        self.edit_tags = format_tags_csv(&paste.tags);
+        // Reformatting a live field can remove a separator or escape an
+        // unfinished quote under the caret. Keep the text this save confirmed.
+        let keep_tag_text = self.focused_tags_epoch == Some(self.active_buffer_epoch)
+            && self
+                .selected_paste
+                .as_ref()
+                .is_some_and(|loaded| loaded.id == paste.id)
+            && parse_tags_csv(&self.edit_tags) == paste.tags;
+        if !keep_tag_text {
+            self.edit_tags = format_tags_csv(&paste.tags);
+        }
         self.metadata_dirty = false;
     }
 

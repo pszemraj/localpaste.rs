@@ -112,6 +112,7 @@ impl LocalPasteApp {
             edit_language: None,
             edit_language_is_manual: false,
             edit_tags: String::new(),
+            focused_tags_epoch: None,
             metadata_dirty: false,
             metadata_save_in_flight: false,
             metadata_save_request: None,
