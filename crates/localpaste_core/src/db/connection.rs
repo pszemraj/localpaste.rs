@@ -2,29 +2,165 @@
 
 use super::{lock::OwnerLockGuard, REDB_FILE_NAME};
 use crate::AppError;
-use redb::{Database, ReadableDatabase, StorageError, TransactionError};
+use redb::{
+    backends::FileBackend, Database, ReadableDatabase, StorageBackend, StorageError,
+    TransactionError,
+};
 use std::{
+    fs::File,
+    io,
     ops::Deref,
-    path::Path,
-    sync::{Arc, Mutex},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
 };
 
 /// Share one redb connection and its recovery state across database accessors.
 pub struct Connection {
     inner: Mutex<Option<Arc<OpenDatabase>>>,
-    recovery: Option<Recovery>,
+    recovery: Option<Arc<Recovery>>,
 }
 
 /// Drop redb before releasing its writer lock, even if a transaction outlives its accessor.
-struct OpenDatabase {
+pub(crate) struct OpenDatabase {
     inner: Database,
-    _owner: Option<Arc<OwnerLockGuard>>,
+    failed: Arc<AtomicBool>,
+    identity: Option<same_file::Handle>,
+    recovery: Option<Arc<Recovery>>,
+}
+
+impl Deref for OpenDatabase {
+    type Target = Database;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+/// redb can satisfy begin_read from cache after an I/O error, then fail on
+/// every uncached row. Observe the actual backend error before the next request.
+#[derive(Debug)]
+struct TrackedBackend<B> {
+    inner: B,
+    failed: Arc<AtomicBool>,
+    create: bool,
+}
+
+impl<B> TrackedBackend<B> {
+    fn track<T>(&self, result: io::Result<T>) -> io::Result<T> {
+        result.inspect_err(|_| self.failed.store(true, Ordering::Release))
+    }
+}
+
+impl<B: StorageBackend> StorageBackend for TrackedBackend<B> {
+    fn len(&self) -> io::Result<u64> {
+        // create_with_backend can initialize an empty file. Only a freshly
+        // created file is eligible, never a truncated existing store.
+        self.track(match self.inner.len() {
+            Ok(0) if !self.create => Err(io::ErrorKind::InvalidData.into()),
+            result => result,
+        })
+    }
+
+    fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+        self.track(self.inner.read(offset, out))
+    }
+
+    fn set_len(&self, len: u64) -> io::Result<()> {
+        self.track(self.inner.set_len(len))
+    }
+
+    fn sync_data(&self) -> io::Result<()> {
+        self.track(self.inner.sync_data())
+    }
+
+    fn write(&self, offset: u64, data: &[u8]) -> io::Result<()> {
+        self.track(self.inner.write(offset, data))
+    }
+
+    fn close(&self) -> io::Result<()> {
+        self.inner.close()
+    }
+}
+
+impl OpenDatabase {
+    /// Open redb on its normal locking file backend and observe I/O failures.
+    ///
+    /// # Arguments
+    /// - `file`: Read-write handle to the database file.
+    /// - `create`: Allow initialization only when this caller created the file exclusively.
+    ///
+    /// # Returns
+    /// The open database, with initialization allowed only for a new file.
+    ///
+    /// # Errors
+    /// Returns file locking or database initialization errors.
+    pub(super) fn from_file(file: File, create: bool) -> Result<Self, AppError> {
+        // Pin the descriptor handed to redb, even if a rename races startup.
+        let identity = file
+            .try_clone()
+            .and_then(same_file::Handle::from_file)
+            .map_err(StorageError::Io)?;
+        Self::from_backend(
+            &Database::builder(),
+            FileBackend::new(file)?,
+            identity,
+            create,
+        )
+    }
+
+    fn from_backend(
+        builder: &redb::Builder,
+        inner: impl StorageBackend,
+        identity: same_file::Handle,
+        create: bool,
+    ) -> Result<Self, AppError> {
+        let failed = Arc::new(AtomicBool::new(false));
+        let inner = builder.create_with_backend(TrackedBackend {
+            inner,
+            failed: Arc::clone(&failed),
+            create,
+        })?;
+        Ok(Self {
+            inner,
+            failed,
+            identity: Some(identity),
+            recovery: None,
+        })
+    }
 }
 
 /// Preserve ownership and file identity while replacing redb's failed handle.
 struct Recovery {
     owner: Arc<OwnerLockGuard>,
     identity: same_file::Handle,
+    opening_path: PathBuf,
+    published: OnceLock<PathBuf>,
+}
+
+impl Recovery {
+    /// Refuse commits through an unlinked descriptor or into a different store.
+    fn checked_path(&self) -> io::Result<&Path> {
+        let path = self.published.get().unwrap_or(&self.opening_path);
+        let current = same_file::Handle::from_path(path).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "Cannot verify database '{}': {error}. Check storage and retry.",
+                    path.display()
+                ),
+            )
+        })?;
+        if current != self.identity {
+            return Err(io::Error::other(format!(
+                "Database '{}' changed while LocalPaste was open. Check storage and retry.",
+                path.display()
+            )));
+        }
+        Ok(path)
+    }
 }
 
 impl Connection {
@@ -37,7 +173,9 @@ impl Connection {
         Self {
             inner: Mutex::new(Some(Arc::new(OpenDatabase {
                 inner: db,
-                _owner: None,
+                failed: Arc::new(AtomicBool::new(false)),
+                identity: None,
+                recovery: None,
             }))),
             recovery: None,
         }
@@ -56,23 +194,34 @@ impl Connection {
     /// # Errors
     /// Returns an error if the file identity cannot be read.
     pub(super) fn owned(
-        db: Database,
+        mut db: OpenDatabase,
         path: &Path,
         owner: Arc<OwnerLockGuard>,
     ) -> Result<Self, AppError> {
-        let identity = same_file::Handle::from_path(path).map_err(|error| {
-            AppError::StorageMessage(format!(
-                "Could not identify database '{}': {error}",
-                path.display()
-            ))
-        })?;
+        let identity = db
+            .identity
+            .take()
+            .ok_or_else(|| AppError::StorageMessage("Missing database file identity".into()))?;
+        let recovery = Arc::new(Recovery {
+            owner,
+            identity,
+            opening_path: path.to_owned(),
+            published: OnceLock::new(),
+        });
+        db.recovery = Some(Arc::clone(&recovery));
         Ok(Self {
-            inner: Mutex::new(Some(Arc::new(OpenDatabase {
-                inner: db,
-                _owner: Some(owner.clone()),
-            }))),
-            recovery: Some(Recovery { owner, identity }),
+            inner: Mutex::new(Some(Arc::new(db))),
+            recovery: Some(recovery),
         })
+    }
+
+    /// After startup repairs, a staged migration publishes the same inode as data.redb.
+    pub(super) fn use_published_path(&self) {
+        if let Some(recovery) = &self.recovery {
+            recovery
+                .published
+                .get_or_init(|| recovery.owner.db_dir.join(REDB_FILE_NAME));
+        }
     }
 
     /// Begin a consistent read and retain the connection until the transaction drops.
@@ -99,13 +248,10 @@ impl Connection {
     /// A write transaction that holds the connection until commit or drop.
     pub fn begin_write(&self) -> Result<WriteTransaction, AppError> {
         let (inner, owner) = self.begin(Database::begin_write)?;
-        Ok(WriteTransaction {
-            inner,
-            _owner: owner,
-        })
+        Ok(WriteTransaction { inner, owner })
     }
 
-    /// Retry transaction creation once after closing an idle failed handle.
+    /// Close an idle failed handle before accepting the next request.
     /// A transaction that may have reached commit is never replayed.
     fn begin<T>(
         &self,
@@ -115,33 +261,12 @@ impl Connection {
             .inner
             .lock()
             .map_err(|_| AppError::StorageMessage("Database connection lock poisoned".into()))?;
-        if current.is_none() {
-            *current = Some(Arc::new(self.reopen()?));
-        }
-        let db = current.as_ref().expect("connection initialized").clone();
-        drop(current);
-        let failure = match start(&db.inner) {
-            Ok(txn) => return Ok((txn, db)),
-            Err(error @ TransactionError::Storage(StorageError::PreviousIo))
-                if self.recovery.is_some() =>
-            {
-                error
-            }
-            Err(error) => return Err(error.into()),
-        };
-
-        let failed = Arc::downgrade(&db);
-        drop(db);
-        let mut current = self
-            .inner
-            .lock()
-            .map_err(|_| AppError::StorageMessage("Database connection lock poisoned".into()))?;
         if let Some(active) = current.as_ref() {
-            if failed.as_ptr() == Arc::as_ptr(active) {
+            if active.failed.load(Ordering::Acquire) {
                 // redb closes the file even if transactions are still alive.
                 // Wait for callers to release their leases before replacing it.
                 if Arc::strong_count(active) > 1 {
-                    return Err(failure.into());
+                    return Err(StorageError::PreviousIo.into());
                 }
                 *current = None;
             }
@@ -161,23 +286,23 @@ impl Connection {
             .recovery
             .as_ref()
             .expect("only an owned connection can require reopening");
-        let path = recovery.owner.db_dir.join(REDB_FILE_NAME);
-        let open_error = |error: &dyn std::fmt::Display| {
+        let path = recovery
+            .checked_path()
+            .map_err(|error| AppError::StorageMessage(error.to_string()))?;
+        let mut db = super::open_existing_redb(path).map_err(|error| {
             AppError::StorageMessage(format!(
                 "Could not reopen database '{}': {error}. Check storage and retry",
                 path.display()
             ))
-        };
-        let identity = same_file::Handle::from_path(&path).map_err(|error| open_error(&error))?;
-        if identity != recovery.identity {
-            return Err(open_error(
-                &"the database file changed while LocalPaste was open",
-            ));
+        })?;
+        if db.identity.take().as_ref() != Some(&recovery.identity) {
+            return Err(AppError::StorageMessage(format!(
+                "Database '{}' changed while reopening",
+                path.display()
+            )));
         }
-        Ok(OpenDatabase {
-            inner: super::open_existing_redb(&path).map_err(|error| open_error(&error))?,
-            _owner: Some(recovery.owner.clone()),
-        })
+        db.recovery = Some(Arc::clone(recovery));
+        Ok(db)
     }
 }
 
@@ -198,18 +323,21 @@ impl Deref for ReadTransaction {
 /// A write transaction holding a lease until it commits or drops.
 pub struct WriteTransaction {
     inner: redb::WriteTransaction,
-    _owner: Arc<OpenDatabase>,
+    owner: Arc<OpenDatabase>,
 }
 
 impl WriteTransaction {
     /// Make the changes durable before releasing the database lease.
     ///
     /// # Errors
-    /// Returns the original redb error if the commit fails.
+    /// Returns an error if the file disappeared, changed identity or redb cannot commit.
     ///
     /// # Returns
     /// Success once redb has committed the write.
     pub fn commit(self) -> Result<(), redb::CommitError> {
+        if let Some(recovery) = &self.owner.recovery {
+            recovery.checked_path().map_err(StorageError::Io)?;
+        }
         self.inner.commit()
     }
 }
@@ -226,21 +354,18 @@ impl Deref for WriteTransaction {
 mod tests {
     use super::*;
     use crate::{db::lock::acquire_owner_lock_for_lifetime, models::paste::Paste};
-    use redb::StorageBackend;
-    use std::{
-        fs::{File, OpenOptions},
-        io::{self, Read, Seek, SeekFrom, Write},
-        sync::atomic::{AtomicBool, Ordering},
-    };
+    use redb::TableDefinition;
+    use std::fs::OpenOptions;
 
-    /// A real file that can reject writes without filling the machine's disk.
+    /// A real file that can reject I/O without affecting other tests or the host.
     #[derive(Debug)]
-    struct FullDisk {
-        file: Mutex<File>,
+    struct FaultingFile {
+        file: FileBackend,
         full: Arc<AtomicBool>,
+        fail_reads: Arc<AtomicBool>,
     }
 
-    impl FullDisk {
+    impl FaultingFile {
         fn writable(&self) -> io::Result<()> {
             if self.full.load(Ordering::SeqCst) {
                 return Err(io::ErrorKind::StorageFull.into());
@@ -249,55 +374,133 @@ mod tests {
         }
     }
 
-    impl StorageBackend for FullDisk {
+    impl StorageBackend for FaultingFile {
         fn len(&self) -> io::Result<u64> {
-            Ok(self.file.lock().unwrap().metadata()?.len())
+            self.file.len()
         }
 
         fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
-            let mut file = self.file.lock().unwrap();
-            file.seek(SeekFrom::Start(offset))?;
-            file.read_exact(out)
+            if self.fail_reads.load(Ordering::SeqCst) {
+                return Err(io::Error::other("interrupted read"));
+            }
+            self.file.read(offset, out)
         }
 
         fn set_len(&self, len: u64) -> io::Result<()> {
             self.writable()?;
-            self.file.lock().unwrap().set_len(len)
+            self.file.set_len(len)
         }
 
         fn sync_data(&self) -> io::Result<()> {
             self.writable()?;
-            self.file.lock().unwrap().sync_data()
+            self.file.sync_data()
         }
 
         fn write(&self, offset: u64, data: &[u8]) -> io::Result<()> {
             self.writable()?;
-            let mut file = self.file.lock().unwrap();
-            file.seek(SeekFrom::Start(offset))?;
-            file.write_all(data)
+            self.file.write(offset, data)
         }
+
+        fn close(&self) -> io::Result<()> {
+            self.file.close()
+        }
+    }
+
+    fn faulting_connection(
+        dir: &tempfile::TempDir,
+    ) -> (Arc<Connection>, Arc<AtomicBool>, Arc<AtomicBool>) {
+        let db_path = dir.path().to_str().unwrap();
+        let guard = Arc::new(acquire_owner_lock_for_lifetime(db_path).unwrap());
+        let path = dir.path().join(REDB_FILE_NAME);
+        let full = Arc::new(AtomicBool::new(false));
+        let fail_reads = Arc::new(AtomicBool::new(false));
+        let file = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let identity = same_file::Handle::from_file(file.try_clone().unwrap()).unwrap();
+        let backend = FaultingFile {
+            file: FileBackend::new(file).unwrap(),
+            full: full.clone(),
+            fail_reads: fail_reads.clone(),
+        };
+        let faulting = OpenDatabase::from_backend(
+            Database::builder().set_cache_size(256 * 1024),
+            backend,
+            identity,
+            true,
+        )
+        .unwrap();
+        let connection = Arc::new(Connection::owned(faulting, &path, guard).unwrap());
+        (connection, full, fail_reads)
+    }
+
+    #[test]
+    fn cold_read_recovers_without_an_intervening_write() {
+        const TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("bodies");
+        let dir = tempfile::TempDir::new().unwrap();
+        let (connection, _, fail_reads) = faulting_connection(&dir);
+        let write = connection.begin_write().unwrap();
+        {
+            let mut table = write.open_table(TABLE).unwrap();
+            for key in 0..18 {
+                table
+                    .insert(key, vec![key as u8; 90_000].as_slice())
+                    .unwrap();
+            }
+        }
+        write.commit().unwrap();
+
+        let read = |key| -> Result<u8, AppError> {
+            let txn = connection.begin_read()?;
+            let table = txn.open_table(TABLE)?;
+            Ok(table.get(key)?.unwrap().value()[0])
+        };
+        assert_eq!(read(17).unwrap(), 17);
+        fail_reads.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            read(0),
+            Err(AppError::Database(redb::Error::Io(_)))
+        ));
+        fail_reads.store(false, Ordering::SeqCst);
+        assert_eq!(read(0).unwrap(), 0);
+        assert!(acquire_owner_lock_for_lifetime(dir.path().to_str().unwrap()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_require_the_open_database_at_its_original_path() {
+        let (_root, path) = crate::test_support::setup_temp_db_path("store");
+        let db = crate::test_support::open_test_database(&path);
+        let file = Path::new(&path).join(REDB_FILE_NAME);
+        let moved = file.with_file_name("moved");
+        let rejected = Paste::new("unsaved draft".into(), "rejected".into());
+        let saved = Paste::new("saved after retry".into(), "saved".into());
+        std::fs::rename(&file, &moved).unwrap();
+        assert!(db.pastes.create(&rejected).is_err());
+        std::fs::write(&file, "replacement").unwrap();
+        assert!(db.pastes.create(&rejected).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"replacement");
+        std::fs::rename(&moved, &file).unwrap();
+        db.pastes.create(&saved).unwrap();
+        drop(db);
+        let db = crate::test_support::open_test_database(&path);
+        assert!(db.pastes.get(&rejected.id).unwrap().is_none());
+        assert_eq!(
+            db.pastes.get(&saved.id).unwrap().unwrap().content,
+            saved.content
+        );
+        std::fs::remove_file(file).unwrap();
+        assert!(db.pastes.create(&rejected).is_err());
     }
 
     #[test]
     fn next_write_recovers_after_disk_full_without_releasing_owner_lock() {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = dir.path().to_str().unwrap();
-        let guard = Arc::new(acquire_owner_lock_for_lifetime(db_path).unwrap());
-        let path = dir.path().join(REDB_FILE_NAME);
-        let full = Arc::new(AtomicBool::new(false));
-        let backend = FullDisk {
-            file: Mutex::new(
-                OpenOptions::new()
-                    .create_new(true)
-                    .read(true)
-                    .write(true)
-                    .open(&path)
-                    .unwrap(),
-            ),
-            full: full.clone(),
-        };
-        let faulting = Database::builder().create_with_backend(backend).unwrap();
-        let connection = Arc::new(Connection::owned(faulting, &path, guard).unwrap());
+        let (connection, full, _) = faulting_connection(&dir);
         let db = crate::Database::from_shared(connection).unwrap();
         let another = db.share().unwrap();
         let saved = Paste::new("before disk full".into(), "saved".into());

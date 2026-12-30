@@ -90,7 +90,9 @@ Use the current schema and a fresh `DB_PATH` for development builds. Keep tempor
 
 A [write transaction](../crates/localpaste_core/src/db/transactions.rs) commits changes to [pastes](../crates/localpaste_core/src/db/paste/mod.rs), history, [folder counts](../crates/localpaste_core/src/db/folder.rs) and indexes together. Readers see the state before or after the commit. redb makes the changes durable on commit.
 
-After an I/O failure, fix the storage problem and retry the save or request. If redb has disabled the connection, LocalPaste reopens the same file under the existing owner lock once its active transactions have finished. The failed write is not replayed automatically.
+Before committing a write, LocalPaste checks that the database path still points to the file it opened. If the file was moved or replaced, the save fails. Keep the draft open and restore the original file to its path before retrying.
+
+After an I/O failure, fix the storage problem and retry the save or request. Once active transactions have finished, the next read or write reopens the same file under the existing owner lock. LocalPaste never replays a failed write automatically.
 
 ## Operational expectations
 

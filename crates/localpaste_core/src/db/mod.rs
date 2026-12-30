@@ -23,7 +23,7 @@ use crate::db::tables::{
 };
 use crate::error::AppError;
 use crate::folder_ops::reconcile_folder_invariants;
-use redb::Database as RedbDatabase;
+use connection::OpenDatabase;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
@@ -358,7 +358,7 @@ fn create_startup_schema_snapshot(db_file: &Path, db: &Connection) -> Result<(),
 ///
 /// # Errors
 /// Returns an error if exclusive creation or initialization fails.
-pub(super) fn create_new_redb(path: &Path) -> Result<RedbDatabase, AppError> {
+pub(super) fn create_new_redb(path: &Path) -> Result<OpenDatabase, AppError> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
@@ -372,11 +372,10 @@ pub(super) fn create_new_redb(path: &Path) -> Result<RedbDatabase, AppError> {
             path.display()
         ))
     })?;
-    RedbDatabase::builder().create_file(file).map_err(|error| {
+    OpenDatabase::from_file(file, true).inspect_err(|_| {
         if let Err(cleanup) = fs::remove_file(path) {
             tracing::warn!(path = %path.display(), "Could not remove incomplete database: {cleanup}");
         }
-        error.into()
     })
 }
 
@@ -390,15 +389,19 @@ pub(super) fn create_new_redb(path: &Path) -> Result<RedbDatabase, AppError> {
 ///
 /// # Errors
 /// Returns an error if the file is missing, damaged or unavailable.
-pub(crate) fn open_existing_redb(path: &Path) -> Result<RedbDatabase, AppError> {
-    let db = std::panic::catch_unwind(|| RedbDatabase::open(path))
+pub(crate) fn open_existing_redb(path: &Path) -> Result<OpenDatabase, AppError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(redb::StorageError::Io)?;
+    let db = std::panic::catch_unwind(|| OpenDatabase::from_file(file, false))
         .map_err(|_| {
             AppError::StorageMessage(format!(
                 "Could not open database '{}': the file is corrupt or truncated. Keep it and restore a verified backup to a separate directory.",
                 path.display()
             ))
-        })?
-        .map_err(AppError::from)?;
+        })??;
     #[cfg(unix)]
     if let Err(error) = restrict_database_file_permissions(path) {
         tracing::warn!(path = %path.display(), "Could not restrict database permissions: {error}");
@@ -686,7 +689,7 @@ impl Database {
     fn finish_open(
         db_file: &Path,
         guard: Arc<lock::OwnerLockGuard>,
-        opened: Result<RedbDatabase, AppError>,
+        opened: Result<OpenDatabase, AppError>,
         db_file_existed: bool,
     ) -> Result<Self, AppError> {
         let db = match opened {
@@ -738,6 +741,7 @@ impl Database {
         let folder_txn_lock = Self::shared_folder_txn_lock_for_db(&db)?;
         let database =
             Self::from_shared_with_coordination(db, Some(guard.clone()), folder_txn_lock)?;
+        database.db.use_published_path();
         if let Err(error) = guard.mark_store_initialized() {
             tracing::warn!(
                 path = %db_file.display(),
