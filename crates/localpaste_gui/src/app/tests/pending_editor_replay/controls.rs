@@ -11,9 +11,32 @@ fn escape_after_palette_find_dismisses_only_find() {
     one_frame(&mut h.app, &ctx, vec![]);
     switch_waiting_for_save(&mut h, &ctx, "queued");
     fail_outgoing_save(&mut h.app);
-    one_frame(&mut h.app, &ctx, vec![command_key_event(egui::Key::K)]);
+    // Opening and dismissing the palette in one batch must not discard the draft.
+    one_frame(
+        &mut h.app,
+        &ctx,
+        vec![
+            command_key_event(egui::Key::K),
+            key_event(egui::Key::Escape, egui::Modifiers::NONE),
+        ],
+    );
+    one_frame(&mut h.app, &ctx, vec![]);
+    assert!(!h.app.command_palette_open);
+    assert!(h.app.repair_has_queued_input());
+
+    one_frame(
+        &mut h.app,
+        &ctx,
+        vec![
+            command_key_event(egui::Key::K),
+            command_key_event(egui::Key::S),
+            egui::Event::Text("Find in paste".into()),
+        ],
+    );
     assert!(h.app.command_palette_open);
-    h.app.command_palette_query = "Find in paste".into();
+    one_frame(&mut h.app, &ctx, vec![]);
+    assert_eq!(h.app.command_palette_query, "Find in paste");
+    assert!(h.cmd_rx.is_empty());
     one_frame(
         &mut h.app,
         &ctx,

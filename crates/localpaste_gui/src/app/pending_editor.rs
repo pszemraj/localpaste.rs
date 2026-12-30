@@ -1,6 +1,6 @@
 //! Retain and replay input while ownership moves to a new editor.
 
-use super::ui::shortcut_help::discovery_escape;
+use super::ui::shortcut_help::{discovery_escape, opens_input_owner};
 use super::*;
 
 /// The editor target and its initial caret placement after loading.
@@ -183,17 +183,28 @@ fn field_owns_escape(ctx: &egui::Context) -> bool {
 /// # Arguments
 /// - `ctx`: Focus and popup state from the previous frame.
 /// - `events`: Deferred and fresh native events in arrival order.
+/// - `discovery_open`: Whether a palette, picker or help query owns Escape.
 ///
 /// # Returns
 /// The number of events to process now, or `None` to keep the batch together.
 pub(super) fn repair_control_boundary<'a>(
     ctx: &egui::Context,
     events: impl Iterator<Item = &'a egui::Event>,
+    discovery_open: bool,
 ) -> Option<usize> {
     let popup_open = egui::Popup::is_any_open(ctx);
     let mut has_input = false;
     let mut pressed_control = false;
     for (index, event) in events.enumerate() {
+        // A shortcut changes who owns a later Save or Escape. The general
+        // discovery pass only runs after we have retained pending edits.
+        if opens_input_owner(event) {
+            return Some(if has_input || pressed_control {
+                index
+            } else {
+                index + 1
+            });
+        }
         match event {
             egui::Event::PointerButton {
                 button: egui::PointerButton::Primary,
@@ -215,7 +226,7 @@ pub(super) fn repair_control_boundary<'a>(
                 ..
             } if modifiers.is_none()
                 && match key {
-                    egui::Key::Escape => popup_open || field_owns_escape(ctx),
+                    egui::Key::Escape => discovery_open || popup_open || field_owns_escape(ctx),
                     egui::Key::Enter => popup_open,
                     _ => false,
                 } =>

@@ -30,9 +30,11 @@ impl LocalPasteApp {
             .as_ref()
             .is_some_and(PendingEditorOpen::waiting_for_retry)
         {
-            if let Some(end) =
-                pending_editor::repair_control_boundary(ctx, events.iter().chain(&input.events))
-            {
+            if let Some(end) = pending_editor::repair_control_boundary(
+                ctx,
+                events.iter().chain(&input.events),
+                self.discovery_open(),
+            ) {
                 if end < events.len() {
                     after_control = events.split_off(end);
                     after_control.append(&mut input.events);
@@ -458,8 +460,11 @@ impl LocalPasteApp {
     }
 }
 
+/// Identify shortcuts that change where subsequent input goes.
+///
+/// # Returns
 /// Whether a shortcut starts a new editor or transfers focus to a query.
-fn opens_input_owner(event: &egui::Event) -> bool {
+pub(in crate::app) fn opens_input_owner(event: &egui::Event) -> bool {
     matches!(
         shortcuts::runtime_shortcut_action(event),
         Some(

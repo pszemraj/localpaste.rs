@@ -454,7 +454,7 @@ fn escape_during_a_failed_switch_never_types_the_canceled_prefix_into_the_old_dr
 
 #[test]
 fn repairing_the_outgoing_draft_waits_for_explicit_save_or_escape_after_autosave() {
-    for cancel in [false, true] {
+    for (cancel, from_palette) in [(false, false), (false, true), (true, false)] {
         let (mut h, _events) = make_app_with_event_tx();
         let ctx = egui::Context::default();
         switch_waiting_for_save(&mut h, &ctx, "queued");
@@ -511,15 +511,22 @@ fn repairing_the_outgoing_draft_waits_for_explicit_save_or_escape_after_autosave
             assert!(app.pending_editor_open.is_none());
             assert!(h.cmd_rx.is_empty());
         } else {
-            one_frame(
-                app,
-                &ctx,
-                vec![
-                    command_key_event(egui::Key::S),
-                    command_key_event(egui::Key::A),
-                    egui::Event::Text("replacement".into()),
-                ],
-            );
+            let mut retry = vec![
+                command_key_event(egui::Key::S),
+                command_key_event(egui::Key::A),
+                egui::Event::Text("replacement".into()),
+            ];
+            if from_palette {
+                one_frame(app, &ctx, vec![command_key_event(egui::Key::K)]);
+                assert!(app.command_palette_open);
+                retry.insert(0, key_event(egui::Key::Escape, egui::Modifiers::NONE));
+            }
+            one_frame(app, &ctx, retry);
+            if from_palette {
+                assert!(!app.command_palette_open);
+                assert_eq!(app.active_snapshot(), "fixed");
+                one_frame(app, &ctx, vec![]);
+            }
             assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::GetPaste { id, .. } if id == "new"));
             let mut paste = Paste::new(String::new(), "New".into());
             paste.id = "new".into();
