@@ -128,8 +128,8 @@ impl Config {
 #[cfg(not(windows))]
 mod move_store {
     use super::super::default_store::{
-        default_db_path, has_store, path_string, same_migration_file, MIGRATION_COPY,
-        MIGRATION_SOURCE, RECOVERY,
+        default_db_path, has_store, migration_file, path_string, same_migration_file,
+        MIGRATION_COPY, MIGRATION_SOURCE, RECOVERY,
     };
     use super::*;
     use crate::db::tables::PASTES;
@@ -209,9 +209,10 @@ mod move_store {
         // read-only lock. A normal write-open can repair the source in place.
         let source = fs::File::open(&original).map_err(storage)?;
         let source_meta = source.metadata().map_err(storage)?;
-        let reader = std::panic::catch_unwind(|| ReadOnlyDatabase::open(&original))
-            .ok()
-            .and_then(Result::ok);
+        let opened = std::panic::catch_unwind(|| ReadOnlyDatabase::open(&original));
+        let needs_repair = matches!(opened, Ok(Err(redb::DatabaseError::RepairAborted)));
+        let reader = opened.ok().and_then(Result::ok);
+        let mut previous = None;
         if let Some(reader) = &reader {
             reader.begin_read()?.open_table(PASTES)?;
         } else {
@@ -220,7 +221,8 @@ mod move_store {
             source.try_lock().map_err(|err| {
                 storage(format!("Could not lock '{}': {err}", original.display()))
             })?;
-            if has_staged_copy(&target)? {
+            previous = migration_file(&target.join(MIGRATION_COPY)).map_err(storage)?;
+            if previous.is_some() && !needs_repair {
                 return Err(storage(format!(
                     "Cannot verify the cache database read-only. Keep '{}' and open the cache with DB_PATH='{}' to recover it before retrying migration.",
                     target.join(MIGRATION_COPY).display(),
@@ -265,12 +267,14 @@ mod move_store {
         {
             return Err(storage("Cache database changed before staging"));
         }
-        let reclaim = if reader.is_some() {
-            reclaim_staging(&target)
-        } else {
-            Ok(())
-        };
-        if let Err(err) = reclaim.and_then(|()| stage_copy(&pin, &target)) {
+        // When the source needs crash recovery, keep the last complete copy
+        // until redb has verified a fresh one with any intervening commits.
+        let staged = reclaim_staging(&target, reader.is_some())
+            .and_then(|()| stage_copy(&pin, &target, previous.as_ref()));
+        if let Err(err) = staged {
+            if previous.is_some() {
+                return Err(err);
+            }
             drop((reader, source));
             return fallback(err);
         }
@@ -292,9 +296,9 @@ mod move_store {
         Ok(db)
     }
 
-    /// Discard disposable attempts while the verified original is still live.
-    fn reclaim_staging(target: &Path) -> Result<(), AppError> {
-        if has_staged_copy(target)? {
+    /// Partial attempts are disposable. Only a readable original supersedes a complete copy.
+    fn reclaim_staging(target: &Path, source_readable: bool) -> Result<(), AppError> {
+        if source_readable && has_staged_copy(target)? {
             fs::remove_file(target.join(MIGRATION_COPY)).map_err(storage)?;
         }
         for entry in target.read_dir().map_err(storage)? {
@@ -359,13 +363,18 @@ mod move_store {
     /// # Arguments
     /// - `original`: File in the locked cache directory.
     /// - `target`: Locked destination directory.
+    /// - `previous`: Complete staging file held during crash recovery, if any.
     ///
     /// # Returns
     /// Success once a copy is published to the staging path.
     ///
     /// # Errors
     /// Returns an error if the copy cannot be validated, synced or staged.
-    pub(super) fn stage_copy(original: &Path, target: &Path) -> Result<(), AppError> {
+    pub(super) fn stage_copy(
+        original: &Path,
+        target: &Path,
+        previous: Option<&fs::Metadata>,
+    ) -> Result<(), AppError> {
         let prepared = target.join(MIGRATION_COPY);
         let staging = tempfile::Builder::new()
             .prefix(".localpaste-migration-")
@@ -380,7 +389,14 @@ mod move_store {
         fs::File::open(&staged)
             .and_then(|file| file.sync_all())
             .map_err(storage)?;
-        staged.persist_noclobber(prepared).map_err(storage)?;
+        if let Some(previous) = previous {
+            if !same_migration_file(previous, &prepared) {
+                return Err(storage("Staged database changed during recovery"));
+            }
+            staged.persist(prepared).map_err(storage)?;
+        } else {
+            staged.persist_noclobber(prepared).map_err(storage)?;
+        }
         sync_directory(target)
     }
 

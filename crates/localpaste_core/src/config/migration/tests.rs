@@ -205,6 +205,16 @@ fn locked_source_blocks_migration_and_unwritable_destination_preserves_source() 
 
 #[test]
 fn cache_move_never_replaces_a_missing_store_or_its_last_backup() {
+    with_cache_store(|old, new, _| {
+        let backup = old.join("data.redb.backup.123.redb");
+        fs::rename(old.join(REDB_FILE_NAME), &backup).unwrap();
+        fs::remove_file(old.join(crate::DB_OWNER_LOCK_FILE_NAME)).unwrap();
+        let err = api_addr_file_path_from_env_or_default().unwrap_err();
+        assert!(err.contains("data.redb.backup.123.redb"), "{err}");
+        assert!(Config::from_env().is_err());
+        assert!(!new.exists());
+        assert!(backup.is_file());
+    });
     with_cache_store(|old, new, id| {
         let _limit = EnvGuard::set("LOCALPASTE_BACKUP_RETENTION_LIMIT", "1");
         let _backup = EnvGuard::set("AUTO_BACKUP", "true");
@@ -286,7 +296,7 @@ fn interrupted_move_resumes_at_every_publication_boundary() {
             write.commit().unwrap();
             drop(raw);
             fs::hard_link(&original, old.join(MIGRATION_SOURCE)).unwrap();
-            move_store::stage_copy(&original, new).unwrap();
+            move_store::stage_copy(&original, new, None).unwrap();
             if retired {
                 let ready =
                     move_store::open_staged_copy(new.to_str().unwrap(), Arc::clone(&new_guard))
@@ -365,7 +375,7 @@ fn interrupted_move_never_replaces_the_only_surviving_copy() {
         let mut cache_config = Config::from_env().unwrap();
         fs::create_dir_all(new).unwrap();
         let original = old.join(REDB_FILE_NAME);
-        move_store::stage_copy(&original, new).unwrap();
+        move_store::stage_copy(&original, new, None).unwrap();
         move_store::retire_original(&original, &old.join(RECOVERY)).unwrap();
         let mut prepared_config = Config::from_env().unwrap();
         let staged = new.join(MIGRATION_COPY);
@@ -396,13 +406,40 @@ fn interrupted_move_never_replaces_the_only_surviving_copy() {
 }
 
 #[test]
+fn interrupted_move_recovers_newer_commits_from_an_unclean_source() {
+    with_cache_store(|old, new, id| {
+        let original = old.join(REDB_FILE_NAME);
+        fs::create_dir_all(new).unwrap();
+        fs::hard_link(&original, old.join(MIGRATION_SOURCE)).unwrap();
+        move_store::stage_copy(&original, new, None).unwrap();
+        let extra = Paste::new("after interruption".into(), "newer".into());
+        let db = Database::new(old.to_str().unwrap()).unwrap();
+        db.pastes.create(&extra).unwrap();
+        // Capture the committed bytes before redb records a clean shutdown.
+        let dirty = fs::read(&original).unwrap();
+        drop(db);
+        fs::write(&original, &dirty).unwrap();
+        assert!(matches!(
+            redb::ReadOnlyDatabase::open(&original),
+            Err(redb::DatabaseError::RepairAborted)
+        ));
+        let mut config = Config::from_env().unwrap();
+        let migrated = config.open_database().unwrap();
+        check_saved(&migrated, id);
+        assert!(migrated.pastes.get(&extra.id).unwrap().is_some());
+        assert_eq!(Path::new(&config.db_path), new);
+        assert_eq!(fs::read(old.join(RECOVERY)).unwrap(), dirty);
+    });
+}
+
+#[test]
 fn interrupted_move_retries_edits_only_from_the_same_source_file() {
     with_cache_store(|old, new, id| {
         let mut config = Config::from_env().unwrap();
         fs::create_dir_all(new).unwrap();
         let original = old.join(REDB_FILE_NAME);
         fs::hard_link(&original, old.join(MIGRATION_SOURCE)).unwrap();
-        move_store::stage_copy(&original, new).unwrap();
+        move_store::stage_copy(&original, new, None).unwrap();
         let path = new.to_str().unwrap();
         let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(path).unwrap());
         drop(move_store::open_staged_copy(path, guard).unwrap());
@@ -480,7 +517,7 @@ fn unfinished_move_does_not_overwrite_an_independent_destination() {
         let original = old.join(REDB_FILE_NAME);
         let recovery = old.join(RECOVERY);
         fs::create_dir_all(new).unwrap();
-        move_store::stage_copy(&original, new).unwrap();
+        move_store::stage_copy(&original, new, None).unwrap();
         let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(new.to_str().unwrap()).unwrap());
         drop(move_store::open_staged_copy(new.to_str().unwrap(), guard).unwrap());
         move_store::retire_original(&original, &recovery).unwrap();

@@ -50,7 +50,14 @@ pub(super) const MIGRATION_COPY: &str = ".data.redb.migrating";
 pub(super) const MIGRATION_SOURCE: &str = ".data.redb.migration-source";
 
 #[cfg(not(windows))]
-fn migration_file(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
+/// Inspect a staging name without following links.
+///
+/// # Returns
+/// Metadata for a regular file, or `None` for an absent path.
+///
+/// # Errors
+/// Rejects other file types and unreadable paths.
+pub(super) fn migration_file(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
     use std::io::ErrorKind;
     match path.symlink_metadata() {
         Ok(file) if file.is_file() => Ok(Some(file)),
@@ -151,6 +158,15 @@ pub(super) fn default_db_path() -> Result<String, String> {
     select_default_store().or_else(|_| select_default_store())
 }
 
+#[cfg(not(windows))]
+fn check_empty_directory(path: &Path) -> Result<(), String> {
+    if path.is_dir() {
+        let dir = path.canonicalize().map_err(|e| e.to_string())?;
+        crate::db::check_for_missing_store(&dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn select_default_store() -> Result<String, String> {
     let persistent = persistent_store();
     #[cfg(not(windows))]
@@ -166,9 +182,8 @@ fn select_default_store() -> Result<String, String> {
         let exists = has_store(&persistent)?;
         // This lookup also runs under the destination lock before migration.
         // A verified staged move may already have initialized its destination.
-        if !exists && copy.is_none() && !retired && persistent.is_dir() {
-            let dir = persistent.canonicalize().map_err(|e| e.to_string())?;
-            crate::db::check_for_missing_store(&dir).map_err(|e| e.to_string())?;
+        if !exists && copy.is_none() && !retired {
+            check_empty_directory(&persistent)?;
         }
         if exists {
             // A writer may have published and unlinked staging during discovery.
@@ -216,6 +231,9 @@ fn select_default_store() -> Result<String, String> {
             ));
         } else if has_store(&cached)? {
             return path_string(cached);
+        } else {
+            // A missing cache database can look like a brand new installation.
+            check_empty_directory(&cached)?;
         }
     }
     path_string(persistent)
