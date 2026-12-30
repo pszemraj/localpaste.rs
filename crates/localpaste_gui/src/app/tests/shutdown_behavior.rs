@@ -41,6 +41,7 @@ fn on_exit_flushes_dirty_content_and_metadata() {
             Exit::StaleAcks | Exit::MissingAcks => {
                 app.save_request_revision = None;
                 app.metadata_save_request = Some(MetadataDraftSnapshot {
+                    includes_body: false,
                     name: "old-name".into(),
                     language: None,
                     language_is_manual: false,
@@ -70,18 +71,9 @@ fn on_exit_flushes_dirty_content_and_metadata() {
         }
 
         eframe::App::on_exit(app);
-        let mut content_cmd = recv_cmd(&harness.cmd_rx);
-        let mut metadata_cmd = recv_cmd(&harness.cmd_rx);
-        if !matches!(case, Exit::Ordinary) && matches!(content_cmd, CoreCmd::UpdatePasteMeta { .. })
-        {
-            std::mem::swap(&mut content_cmd, &mut metadata_cmd);
-        }
-        let CoreCmd::UpdatePasteVirtual { id, content, .. } = content_cmd else {
-            panic!("expected shutdown content save, got {content_cmd:?}");
-        };
-        assert_eq!(id, "alpha");
-        assert_eq!(content.to_string(), body);
+        let metadata_cmd = recv_cmd(&harness.cmd_rx);
         let CoreCmd::UpdatePasteMeta {
+            content: Some(content),
             id,
             name,
             language,
@@ -93,6 +85,7 @@ fn on_exit_flushes_dirty_content_and_metadata() {
             panic!("expected shutdown metadata save, got {metadata_cmd:?}");
         };
         assert_eq!(id, "alpha");
+        assert_eq!(content.to_string(), body);
         assert_eq!(name.as_deref(), Some(title));
         assert_eq!(language.as_deref(), Some("rust"));
         assert_eq!(language_is_manual, Some(true));

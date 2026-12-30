@@ -169,6 +169,7 @@ fn backend_folder_move_and_api_folder_delete_race_preserves_folder_counts() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: None,
             language: None,
@@ -351,6 +352,7 @@ fn folder_delete_marker_rejects_new_assignments_server_and_gui() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: None,
             language: None,

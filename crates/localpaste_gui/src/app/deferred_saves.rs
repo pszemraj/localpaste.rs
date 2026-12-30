@@ -7,7 +7,8 @@ impl LocalPasteApp {
     /// Save both fields and resume a failed switch, even if autosave completed the repair.
     pub(super) fn save_current_draft(&mut self) {
         if (self.save_in_flight && self.save_status == SaveStatus::Dirty)
-            || (self.metadata_save_in_flight && self.metadata_request_changed())
+            || (self.metadata_save_in_flight
+                && (self.metadata_request_changed() || self.language_and_body_changed()))
         {
             self.queued_save_epoch = Some(self.active_buffer_epoch);
             return;
@@ -32,6 +33,12 @@ impl LocalPasteApp {
     /// # Returns
     /// Whether every required save is queued or already awaits acknowledgment.
     pub(super) fn dispatch_deferred_saves(&mut self) -> bool {
+        // A combined patch must wait for both older channels. Selection, close
+        // and delete check the dirty draft again when those requests settle.
+        if self.language_and_body_changed() && (self.save_in_flight || self.metadata_save_in_flight)
+        {
+            return true;
+        }
         let save_content = self.save_status == SaveStatus::Dirty;
         let save_metadata = self.metadata_dirty;
         if save_content {

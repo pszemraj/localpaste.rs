@@ -563,6 +563,7 @@ fn backend_delete_paste_updates_folder_count() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: None,
             language: None,
@@ -743,6 +744,7 @@ fn backend_updates_paste_metadata() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: Some("Script One".to_string()),
             language: Some("python".to_string()),
@@ -802,6 +804,7 @@ fn backend_updates_paste_metadata() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: None,
             language: None,
@@ -839,6 +842,7 @@ fn backend_updates_paste_metadata() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id,
             name: None,
             language: None,

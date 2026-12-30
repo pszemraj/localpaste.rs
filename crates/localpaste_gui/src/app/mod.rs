@@ -387,6 +387,8 @@ struct ExportCompletion {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MetadataDraftSnapshot {
+    /// One content reply also acknowledges this metadata patch.
+    includes_body: bool,
     name: String,
     language: Option<String>,
     language_is_manual: bool,
@@ -808,8 +810,7 @@ impl eframe::App for LocalPasteApp {
         self.render_toasts(ui);
         self.maybe_dispatch_search(SearchSurface::Picker);
         self.maybe_dispatch_search(SearchSurface::Sidebar);
-        self.maybe_autosave_metadata(ctx);
-        self.maybe_autosave();
+        self.maybe_autosave_draft(ctx);
         // Saturates if the stamp is ahead of the clock instead of panicking.
         let since_refresh = Instant::now().saturating_duration_since(self.last_refresh_at);
         let regained_focus = last_window_focus(ctx) == Some(true);

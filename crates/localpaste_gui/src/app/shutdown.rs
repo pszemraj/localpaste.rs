@@ -242,6 +242,14 @@ impl LocalPasteApp {
     }
 
     fn force_enqueue_dirty_shutdown_snapshots(&mut self) {
+        if self.language_and_body_changed() {
+            // Queue the final choice explicitly even if it reverses a pending pin.
+            self.metadata_dirty = true;
+            self.save_in_flight = false;
+            self.metadata_save_in_flight = false;
+            self.save_metadata_now();
+            return;
+        }
         if self.save_status == SaveStatus::Dirty {
             self.save_in_flight = false;
             self.save_now();

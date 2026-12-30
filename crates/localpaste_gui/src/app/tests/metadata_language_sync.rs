@@ -76,8 +76,8 @@ impl LanguageSyncFixture {
         self.harness.app.metadata_dirty = true;
     }
 
-    /// Stops the worker and reads the paste back from a reopened store.
-    fn persisted(self) -> Paste {
+    /// Stops the worker before opening a new database handle.
+    fn reopen(self) -> (TempDir, Database) {
         let Self {
             harness,
             mut backend,
@@ -89,7 +89,12 @@ impl LanguageSyncFixture {
             .expect("backend shutdown");
         drop(backend);
         drop(harness);
-        let reopened = Database::new(&db_path).expect("reopen db");
+        (_dir, Database::new(&db_path).expect("reopen db"))
+    }
+
+    /// Reads the paste back from the reopened store.
+    fn persisted(self) -> Paste {
+        let (_dir, reopened) = self.reopen();
         reopened
             .pastes
             .get("fresh")
@@ -335,4 +340,99 @@ fn switching_a_pinned_language_back_to_auto_still_clears_it() {
     let stored = fixture.persisted();
     assert_eq!(stored.language, None);
     assert!(!stored.language_is_manual);
+}
+
+#[test]
+fn a_pending_pin_settles_before_the_next_body_save() {
+    for keep_pin in [true, false] {
+        let mut fixture = LanguageSyncFixture::new();
+        let app = &mut fixture.harness.app;
+        app.edit_language = Some("rust".into());
+        app.edit_language_is_manual = true;
+        app.refresh_metadata_dirty();
+        app.save_metadata_now();
+        let pin = fixture.forward();
+        let app = &mut fixture.harness.app;
+        set_active_content(app, PYTHON_SOURCE);
+        app.mark_dirty();
+        if keep_pin {
+            app.save_current_draft();
+        } else {
+            app.edit_language = None;
+            app.edit_language_is_manual = false;
+            app.refresh_metadata_dirty();
+            assert!(!app.metadata_dirty);
+            assert!(app.dispatch_deferred_saves());
+        }
+        assert!(fixture.harness.cmd_rx.is_empty());
+        app.apply_event(pin);
+        if !keep_pin {
+            assert!(app.dispatch_deferred_saves());
+        }
+        let ack = fixture.forward();
+        assert!(matches!(ack, CoreEvent::PasteSaved { .. }));
+        fixture.harness.app.apply_event(ack);
+        assert_eq!(fixture.harness.app.draft_status(), SaveStatus::Saved);
+        let saved = fixture.persisted();
+        assert_eq!(saved.content, PYTHON_SOURCE);
+        assert_eq!(saved.language_is_manual, keep_pin);
+        assert_eq!(
+            saved.language.as_deref(),
+            Some(if keep_pin { "rust" } else { "python" })
+        );
+    }
+}
+
+#[test]
+fn saving_a_new_body_and_language_together_preserves_the_previous_pin() {
+    for mode in ["manual", "content timer", "metadata timer", "switch"] {
+        let mut fixture = LanguageSyncFixture::new();
+        let app = &mut fixture.harness.app;
+        set_active_content(app, "fn main() {}");
+        app.mark_dirty();
+        app.edit_language = Some("rust".into());
+        app.edit_language_is_manual = true;
+        app.refresh_metadata_dirty();
+        app.save_current_draft();
+        while !fixture.harness.cmd_rx.is_empty() {
+            let ack = fixture.forward();
+            fixture.harness.app.apply_event(ack);
+        }
+
+        let app = &mut fixture.harness.app;
+        assert!(app.selected_paste.as_ref().unwrap().language_is_manual);
+        app.edit_language = None;
+        app.edit_language_is_manual = false;
+        app.refresh_metadata_dirty();
+        set_active_content(app, PYTHON_SOURCE);
+        app.mark_dirty();
+        app.metadata_edit_at = Some(Instant::now());
+        app.autosave_delay = Duration::ZERO;
+        match mode {
+            "manual" => app.save_current_draft(),
+            "content timer" => app.maybe_autosave(),
+            "metadata timer" => app.maybe_autosave_metadata(&egui::Context::default()),
+            _ => assert!(app.dispatch_deferred_saves()),
+        }
+        let ack = fixture.forward();
+        assert_python_ack(&ack);
+        assert!(fixture.harness.cmd_rx.is_empty(), "{mode} split the save");
+        let app = &mut fixture.harness.app;
+        if mode == "manual" {
+            app.edit_name = "Later".into();
+        }
+        app.apply_event(ack);
+        assert_eq!(app.edit_language.as_deref(), Some("python"), "{mode}");
+        assert_eq!(app.metadata_dirty, mode == "manual");
+        assert!(!app.metadata_save_in_flight);
+        let (_dir, db) = fixture.reopen();
+        let saved = db.pastes.get("fresh").unwrap().unwrap();
+        assert_eq!(saved.content, PYTHON_SOURCE);
+        assert_eq!(saved.language.as_deref(), Some("python"));
+        assert!(!saved.language_is_manual);
+        let versions = db.pastes.list_versions("fresh", None).unwrap().unwrap();
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0].language.as_deref(), Some("rust"));
+        assert!(versions[0].language_is_manual);
+    }
 }

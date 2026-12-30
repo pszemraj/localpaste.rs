@@ -52,8 +52,9 @@ pub enum CoreCmd {
     ///
     /// This keeps rope->string materialization off the UI thread.
     UpdatePasteVirtual { id: String, content: Rope },
-    /// Persist metadata changes for an existing paste.
+    /// Save metadata with the editor snapshot when changing language and body together.
     UpdatePasteMeta {
+        content: Option<Rope>,
         id: String,
         name: Option<String>,
         language: Option<String>,

@@ -329,6 +329,7 @@ fn deferred_save_rollback_restores_dirty_flags_after_partial_dispatch() {
     harness.app.metadata_save_in_flight = true;
     harness.app.metadata_dirty = false;
     harness.app.metadata_save_request = Some(MetadataDraftSnapshot {
+        includes_body: false,
         name: "Alpha".to_string(),
         language: None,
         language_is_manual: false,

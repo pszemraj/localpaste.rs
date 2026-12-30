@@ -18,6 +18,7 @@ fn backend_rejects_assignment_into_delete_marked_folder() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: None,
             language: None,
@@ -106,6 +107,7 @@ fn backend_folder_commands_enforce_parenting_rules_and_migrate_on_delete() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: Some("folder-owned".to_string()),
             language: None,

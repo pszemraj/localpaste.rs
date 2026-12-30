@@ -15,7 +15,6 @@ use localpaste_core::{
     config::env_flag_enabled,
     db::{TransactionOps, UndoTokenSelection},
     models::paste::UpdatePasteRequest,
-    validation::paste_content_size_error,
     Database,
 };
 use localpaste_server::{LockOwnerId, PasteLockManager};
@@ -320,17 +319,12 @@ fn dispatch_command(state: &mut WorkerState, search: &SearchWorker, cmd: CoreCmd
             true
         }
         CoreCmd::UpdatePasteVirtual { id, content } => {
-            if let Some(message) =
-                paste_content_size_error(content.len_bytes(), state.max_paste_size)
-            {
-                send_error(&state.evt_tx, CoreErrorSource::SaveContent, message);
-                return true;
-            }
             paste::handle_update_paste(
                 state,
                 id,
+                Some(content),
                 UpdatePasteRequest {
-                    content: Some(content.to_string()),
+                    content: None,
                     name: None,
                     language: None,
                     language_is_manual: None,
@@ -341,6 +335,7 @@ fn dispatch_command(state: &mut WorkerState, search: &SearchWorker, cmd: CoreCmd
             true
         }
         CoreCmd::UpdatePasteMeta {
+            content,
             id,
             name,
             language,
@@ -351,6 +346,7 @@ fn dispatch_command(state: &mut WorkerState, search: &SearchWorker, cmd: CoreCmd
             paste::handle_update_paste(
                 state,
                 id,
+                content,
                 UpdatePasteRequest {
                     content: None,
                     name,

@@ -649,6 +649,15 @@ fn escape_cancels_toolbar_type_ahead_and_leaves_nothing_to_save() {
         let _ = type_keys(app, &ctx, "py", TYPEAHEAD_PAUSE);
         assert_eq!(app.edit_language.as_deref(), Some("python"), "{label}");
         assert!(app.metadata_dirty, "{label}");
+        insert_active_text(app, "new ", 0);
+        app.mark_dirty();
+        app.autosave_delay = Duration::ZERO;
+        render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH);
+        assert!(
+            !app.metadata_save_in_flight,
+            "a preview is still cancellable"
+        );
+        assert!(!app.save_in_flight);
 
         let output = press_key(app, &ctx, egui::Key::Escape);
         assert!(!egui::Popup::is_any_open(&ctx), "Escape closes the popup");
@@ -662,6 +671,9 @@ fn escape_cancels_toolbar_type_ahead_and_leaves_nothing_to_save() {
             !app.metadata_dirty,
             "a cancelled choice leaves nothing to save ({label})"
         );
+        render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH);
+        assert!(app.save_in_flight, "the body still autosaves after Escape");
+        assert!(!app.metadata_save_in_flight);
 
         let _ = metadata_save_dispatched(&harness.cmd_rx);
         assert!(harness.app.select_paste("beta".to_string()));

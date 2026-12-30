@@ -85,6 +85,7 @@ fn save_metadata_now_mode_matrix_emits_expected_language_and_tags() {
 
         match recv_cmd(&harness.cmd_rx) {
             CoreCmd::UpdatePasteMeta {
+                content: None,
                 id,
                 name,
                 language,

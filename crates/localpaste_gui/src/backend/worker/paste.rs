@@ -147,8 +147,21 @@ pub(super) fn handle_create_paste(state: &mut WorkerState, request_id: u64, cont
 /// # Arguments
 /// - `state`: Worker handling the save.
 /// - `id`: Paste to update.
-/// - `update`: Content from the virtual editor or a metadata-only patch.
-pub(super) fn handle_update_paste(state: &mut WorkerState, id: String, update: UpdatePasteRequest) {
+/// - `content`: Optional editor snapshot, checked before materializing a string.
+/// - `update`: Metadata patch to apply in the same transaction.
+pub(super) fn handle_update_paste(
+    state: &mut WorkerState,
+    id: String,
+    content: Option<ropey::Rope>,
+    mut update: UpdatePasteRequest,
+) {
+    if let Some(content) = content {
+        if let Some(message) = paste_content_size_error(content.len_bytes(), state.max_paste_size) {
+            send_error(&state.evt_tx, CoreErrorSource::SaveContent, message);
+            return;
+        }
+        update.content = Some(content.to_string());
+    }
     let saves_content = update.content.is_some();
     let result = localpaste_server::locks::update_paste_guarded(
         &state.db,

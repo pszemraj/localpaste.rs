@@ -834,6 +834,7 @@ fn diff_allows_autosave_and_history_allows_explicit_saves() {
                 assert!(harness.app.metadata_save_in_flight);
                 match recv_cmd(&harness.cmd_rx) {
                     CoreCmd::UpdatePasteMeta {
+                        content: None,
                         id,
                         name,
                         language,

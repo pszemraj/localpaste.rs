@@ -349,6 +349,7 @@ fn backend_update_paths_reject_foreign_lock_holder_and_preserve_paste() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: Some("mutated-name".to_string()),
             language: None,
@@ -422,6 +423,7 @@ fn locked_descendant_blocks_backend_folder_delete() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: None,
             language: None,
@@ -508,6 +510,7 @@ fn metadata_update_persists_and_manual_auto_language_transitions_work() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: Some("script-one".to_string()),
             language: Some("python".to_string()),
@@ -533,6 +536,7 @@ fn metadata_update_persists_and_manual_auto_language_transitions_work() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: Some("script-one".to_string()),
             language: None,
