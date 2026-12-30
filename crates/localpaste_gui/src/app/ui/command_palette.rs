@@ -134,7 +134,11 @@ impl LocalPasteApp {
                             {
                                 row.scroll_to_me(None);
                             }
-                            if super::clicked_here(row) {
+                            if super::clicked_list_row(
+                                ui,
+                                row,
+                                super::uniform_list_row_spacing(ui, index, actions.len()),
+                            ) {
                                 pending = Some(item.action.clone());
                             }
                         }
@@ -234,7 +238,7 @@ impl LocalPasteApp {
                 self.command_palette_open = false;
             }
             CommandPaletteAction::DeleteSelected => {
-                self.confirmation = Some((self.active_buffer_epoch, DraftAction::Delete));
+                self.request_selected_delete();
                 self.command_palette_open = false;
             }
             CommandPaletteAction::SaveNow => {

@@ -58,7 +58,8 @@ impl LocalPasteApp {
             .show_modal(ctx, |ui| {
                 let mut query = self.paste_picker_query.clone();
                 let query_id = egui::Id::new(PASTE_PICKER_INPUT_ID);
-                let query_visible = super::focus_visible_query(ui, query_id);
+                let query_visible =
+                    !egui::Popup::is_any_open(ctx) && super::focus_visible_query(ui, query_id);
                 if query_visible && std::mem::take(&mut self.paste_picker_select_query) {
                     let mut state =
                         egui::text_edit::TextEditState::load(ctx, query_id).unwrap_or_default();
@@ -88,7 +89,10 @@ impl LocalPasteApp {
                     combo_width,
                 );
                 self.set_paste_picker_scope(scope);
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                let popup_open = egui::Popup::is_any_open(ctx);
+                if !popup_open
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                {
                     if self.close_paste_picker() {
                         self.restore_discovery_focus(ctx);
                     }
@@ -122,9 +126,10 @@ impl LocalPasteApp {
                     );
                     return;
                 }
-                let down =
-                    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
-                let up = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+                let down = !popup_open
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+                let up = !popup_open
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
                 let previous = self
                     .paste_picker_selected_id
                     .as_ref()
@@ -144,7 +149,8 @@ impl LocalPasteApp {
                 }
                 // A refresh can remove the row just as Enter arrives. In that
                 // frame, require a navigation action before opening a different row.
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                if !popup_open
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
                     && (!selection_removed || down || up)
                 {
                     pending = Some(CommandPaletteAction::OpenPaste(selected_id.clone()));
@@ -161,7 +167,9 @@ impl LocalPasteApp {
                     .show(ui, |ui| {
                         for (index, item) in results.iter().enumerate() {
                             let selected = selected_index == index;
-                            let (row_response, action) = render_picker_row(ui, item, selected);
+                            let gaps = super::uniform_list_row_spacing(ui, index, results.len());
+                            let (row_response, action) =
+                                render_picker_row(ui, item, selected, gaps);
                             if action.is_some() {
                                 pending = action;
                             }
@@ -186,6 +194,7 @@ fn render_picker_row(
     ui: &mut egui::Ui,
     item: &PasteSummary,
     selected: bool,
+    (above, below): (f32, f32),
 ) -> (egui::Response, Option<CommandPaletteAction>) {
     // Keep action IDs stable when a refresh moves this row.
     let row_id = ui.make_persistent_id(&item.id);
@@ -203,10 +212,21 @@ fn render_picker_row(
                 .max_rect(row_rect)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
-        let mut action = None;
-        // Right-to-left: the first button is rightmost.
+        // Keep confirmation attached to this row's id. A second click in
+        // the same spot cannot confirm a delete on a replacement result.
+        let (delete_button, confirm) =
+            egui::containers::menu::MenuButton::from_button(egui::Button::new("Delete").small())
+                .ui(&mut actions_ui, |ui| {
+                    ui.label(format!("Delete “{}”?", item.name));
+                    clicked_here(ui.small_button("Delete paste"))
+                });
+        if delete_button.clicked() && !clicked_here(delete_button.clone()) {
+            egui::Popup::close_id(ui.ctx(), egui::Popup::default_response_id(&delete_button));
+        }
+        let mut action = confirm
+            .filter(|confirmed| confirmed.inner)
+            .map(|_| CommandPaletteAction::DeletePaste(item.id.clone()));
         for (label, row_action) in [
-            ("Delete", CommandPaletteAction::DeletePaste(item.id.clone())),
             (
                 "Copy Fenced",
                 CommandPaletteAction::CopyPasteFenced(item.id.clone()),
@@ -225,15 +245,23 @@ fn render_picker_row(
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         let language = paste_list_language_label(item);
-        let open = clicked_here(super::list_row(
-            &mut open_ui,
-            selected,
-            &item.name,
-            &language,
-        ));
-        if let Some(excerpt) = item.match_excerpt.as_deref() {
-            ui.add(egui::Label::new(RichText::new(excerpt).small().color(COLOR_TEXT_MUTED)).wrap());
-        }
+        let head = super::list_row(&mut open_ui, selected, &item.name, &language);
+        let excerpt = item.match_excerpt.as_deref().map(|excerpt| {
+            ui.add(
+                egui::Label::new(RichText::new(excerpt).small().color(COLOR_TEXT_MUTED))
+                    .sense(egui::Sense::click())
+                    .wrap(),
+            )
+        });
+        let within_row_gap = ui.spacing().item_spacing.y / 2.0;
+        let head_bottom_gap = if excerpt.is_some() {
+            within_row_gap
+        } else {
+            below
+        };
+        let open_excerpt = excerpt
+            .is_some_and(|response| super::clicked_list_row(ui, response, (within_row_gap, below)));
+        let open = super::clicked_list_row(ui, head, (above, head_bottom_gap)) || open_excerpt;
         action.or_else(|| open.then(|| CommandPaletteAction::OpenPaste(item.id.clone())))
     });
     (inner.response, inner.inner)

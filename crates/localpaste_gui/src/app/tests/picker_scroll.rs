@@ -269,6 +269,17 @@ fn picker_delete_click_stays_with_the_pressed_row_during_refresh() {
         }
         run_discovery_frame_once(app, &ctx, primary_pointer_events(pos, false));
 
+        assert!(harness
+            .cmd_rx
+            .try_iter()
+            .all(|cmd| !matches!(cmd, CoreCmd::DeletePaste { .. })));
+        let output = run_discovery_frame_once(app, &ctx, vec![]);
+        if refresh.is_none() {
+            let confirm = rendered_label_center(&output, "Delete paste");
+            click_primary(confirm, None, |events| {
+                run_discovery_frame_once(app, &ctx, events)
+            });
+        }
         let deletes: Vec<_> = harness
             .cmd_rx
             .try_iter()
@@ -283,6 +294,29 @@ fn picker_delete_click_stays_with_the_pressed_row_during_refresh() {
             assert_eq!(deletes, ["beta"]);
         }
     }
+}
+
+#[test]
+fn picker_gaps_open_the_nearer_row() {
+    let (mut harness, _events) = make_app_with_event_tx();
+    let app = &mut harness.app;
+    let ctx = egui::Context::default();
+    let [alpha, beta, _] = picker_refresh_rows();
+    app.all_pastes = vec![alpha, beta];
+    app.open_paste_picker();
+
+    let output = run_frames(4, || run_discovery_frame_once(app, &ctx, vec![]));
+    let alpha = label_rects(&output, "Alpha", |_| true).pop().unwrap();
+    let beta = label_rects(&output, "Beta", |_| true).pop().unwrap();
+    let gap = (alpha.bottom() + beta.top()) / 2.0 + 0.5;
+    click_primary(egui::pos2(beta.center().x, gap), None, |events| {
+        run_discovery_frame_once(app, &ctx, events)
+    });
+    assert!(!app.paste_picker_open, "{alpha:?} {beta:?} gap={gap}");
+    assert!(harness
+        .cmd_rx
+        .try_iter()
+        .any(|command| { matches!(command, CoreCmd::GetPaste { id, .. } if id == "beta") }));
 }
 
 #[test]

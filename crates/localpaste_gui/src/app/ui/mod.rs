@@ -68,6 +68,36 @@ fn clicked_with_row_spacing(
     clicked_here(response)
 }
 
+/// Shares the gap between adjacent rows, leaving the outer edges inert.
+fn uniform_list_row_spacing(ui: &egui::Ui, index: usize, len: usize) -> (f32, f32) {
+    let half_gap = ui.spacing().item_spacing.y / 2.0;
+    (
+        if index > 0 { half_gap } else { 0.0 },
+        if index + 1 < len { half_gap } else { 0.0 },
+    )
+}
+
+/// Registers the gap as a pointer target even inside a draggable scroll area.
+fn clicked_list_row(ui: &egui::Ui, response: egui::Response, (above, below): (f32, f32)) -> bool {
+    let rect = response.rect;
+    let id = response.id;
+    let mut clicked = clicked_here(response);
+    for (side, top, bottom) in [
+        ("above", rect.top() - above, rect.top()),
+        ("below", rect.bottom(), rect.bottom() + below),
+    ] {
+        if top < bottom {
+            let gap = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), top),
+                egui::pos2(rect.right(), bottom),
+            );
+            clicked |=
+                clicked_here(ui.interact(gap, id.with(side), super::non_focusable_click_sense()));
+        }
+    }
+    clicked
+}
+
 /// Requests query focus only when its widget can join the accessibility tree.
 ///
 /// Floating windows first render an invisible sizing pass. Focusing an input in

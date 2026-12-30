@@ -322,7 +322,15 @@ impl LocalPasteApp {
                                     .on_hover_text(
                                         format_history_timestamp(meta.created_at, &Local),
                                     );
-                                if super::clicked_here(response) {
+                                if super::clicked_list_row(
+                                    ui,
+                                    response,
+                                    super::uniform_list_row_spacing(
+                                        ui,
+                                        idx,
+                                        self.version_ui.history_versions.len(),
+                                    ),
+                                ) {
                                     pending_selected_index = Some(row_index);
                                 }
                             }
