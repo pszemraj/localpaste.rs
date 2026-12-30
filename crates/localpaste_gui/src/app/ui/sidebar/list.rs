@@ -245,6 +245,37 @@ impl SidebarList {
         &self.items
     }
 
+    /// Click tolerance above and below a row, in points. Only ordinary gaps
+    /// between pastes are shared. Date headers and temporal gaps stay inert.
+    ///
+    /// # Arguments
+    /// - `index`: Item index in [`Self::items`].
+    /// - `metrics`: Sizes the list is laid out with.
+    ///
+    /// # Returns
+    /// The portions of the neighbouring gaps that belong to this row.
+    ///
+    /// # Panics
+    /// Gap weights must have one entry per item, as guaranteed by list construction.
+    pub(super) fn row_hit_spacing(&self, index: usize, metrics: SidebarListMetrics) -> (f32, f32) {
+        let spacing_after = |previous| {
+            let next = previous + 1;
+            if matches!(
+                self.items.get(previous..=next),
+                Some([SidebarListItem::Row(_), SidebarListItem::Row(_)])
+            ) && self.gaps_above[previous] == self.gaps_above[next]
+            {
+                metrics.item_spacing / 2.0
+            } else {
+                0.0
+            }
+        };
+        (
+            index.checked_sub(1).map_or(0.0, spacing_after),
+            spacing_after(index),
+        )
+    }
+
     /// Top of an item, measured from the top of the list.
     ///
     /// # Arguments
@@ -547,6 +578,13 @@ mod tests {
         assert_eq!(tops[..4], [0.0, 42.0, 84.0, 126.0]);
         assert!((tops[4] - 176.0).abs() < 0.01);
         assert!((list.content_height(METRICS) - (176.0 + 34.0)).abs() < 0.01);
+        let hit_spacing: Vec<_> = (0..list.items().len())
+            .map(|index| list.row_hit_spacing(index, METRICS))
+            .collect();
+        assert_eq!(
+            hit_spacing,
+            [(0.0, 0.0), (0.0, 4.0), (4.0, 4.0), (4.0, 0.0), (0.0, 0.0)]
+        );
     }
 
     #[test]

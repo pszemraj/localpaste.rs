@@ -164,30 +164,53 @@ fn picker_refresh_rows() -> [PasteSummary; 3] {
 #[test]
 fn sidebar_and_diff_clicks_do_not_follow_a_reordered_row() {
     for diff in [false, true] {
-        for refresh in [None, Some(false), Some(true)] {
+        for (refresh, in_gap) in [
+            (None, false),
+            (Some(false), false),
+            (Some(true), false),
+            (None, true),
+            (Some(false), true),
+            (Some(true), true),
+        ] {
             let (mut harness, _events) = make_app_with_event_tx();
             let ctx = egui::Context::default();
             let app = &mut harness.app;
-            let now = Utc::now();
+            // All sidebar rows remain in the Earlier date group.
+            let now = Utc::now() - chrono::Duration::days(30);
             let second = chrono::Duration::seconds(1);
             let alpha = test_summary_at("alpha", "Alpha", None, 7, now - second * 2);
             let beta = test_summary_at("beta", "Beta", None, 1, now - second);
             let gamma = test_summary_at("gamma", "Gamma", None, 1, now);
+            let delta = test_summary_at("delta", "Delta", None, 1, now - second * 3);
             app.apply_event(CoreEvent::PasteList {
-                items: vec![beta.clone(), alpha.clone()],
+                items: vec![beta.clone(), alpha.clone(), delta.clone()],
             });
             if diff {
                 app.open_diff_modal();
             }
             let rendered = run_frames(4, || run_discovery_frame_once(app, &ctx, vec![]));
-            let pos = label_rects(&rendered, "Beta", |_| true)
+            let beta_title = label_rects(&rendered, "Beta", |_| true).pop().unwrap();
+            let mut pos = beta_title.center();
+            if in_gap {
+                let next_label = if diff { "Delta" } else { "Alpha" };
+                let next = label_rects(&rendered, next_label, |p| {
+                    (p.x - beta_title.left()).abs() < 0.5
+                })
                 .pop()
                 .unwrap()
                 .center();
+                let gap = if diff {
+                    ctx.global_style().spacing.item_spacing.y
+                } else {
+                    crate::app::ui::sidebar::SIDEBAR_ROW_SPACING
+                };
+                // Click in the half of the normal gap nearest Beta.
+                pos.y = (pos.y + next.y) / 2.0 - gap / 4.0;
+            }
             run_discovery_frame_once(app, &ctx, primary_pointer_events(pos, true));
             if let Some(render_before_release) = refresh {
                 app.apply_event(CoreEvent::PasteList {
-                    items: vec![gamma, beta, alpha],
+                    items: vec![gamma, beta, alpha, delta],
                 });
                 if render_before_release {
                     run_discovery_frame_once(app, &ctx, vec![]);
@@ -204,7 +227,10 @@ fn sidebar_and_diff_clicks_do_not_follow_a_reordered_row() {
             } else {
                 (!diff).then_some("alpha")
             };
-            assert_eq!(selected, expected, "diff={diff}, refresh={refresh:?}");
+            assert_eq!(
+                selected, expected,
+                "diff={diff}, gap={in_gap}, refresh={refresh:?}"
+            );
         }
     }
 }

@@ -12,6 +12,19 @@ fn clicked_here(response: egui::Response) -> bool {
             .is_none_or(|pos| response.interact_rect.contains(pos))
 }
 
+/// Keeps egui's nearest-row hit in normal list spacing while checking the row's
+/// current position. Callers supply the half-gap toward each adjacent row.
+fn clicked_with_row_spacing(
+    mut response: egui::Response,
+    ui: &egui::Ui,
+    (above, below): (f32, f32),
+) -> bool {
+    response.interact_rect.min.y -= above;
+    response.interact_rect.max.y += below;
+    response.interact_rect = response.interact_rect.intersect(ui.clip_rect());
+    clicked_here(response)
+}
+
 /// Requests query focus only when its widget can join the accessibility tree.
 ///
 /// Floating windows first render an invisible sizing pass. Focusing an input in

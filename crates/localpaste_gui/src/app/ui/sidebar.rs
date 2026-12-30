@@ -345,8 +345,10 @@ impl LocalPasteApp {
                                     lang_color,
                                 );
 
-                                if super::clicked_here(
+                                if super::clicked_with_row_spacing(
                                     row_response.on_hover_text(sidebar_hover_text(paste)),
+                                    ui,
+                                    sidebar_list.row_hit_spacing(item_idx, metrics),
                                 ) {
                                     if selection_blocked {
                                         self.set_selection_transition_blocked_status();

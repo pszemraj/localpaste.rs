@@ -114,15 +114,19 @@ impl LocalPasteApp {
                         .id_salt("diff_candidates")
                         .auto_shrink([false, false])
                         .show(left, |ui| {
-                            for item in self.diff_candidates() {
+                            let candidates = self.diff_candidates();
+                            let half_gap = ui.spacing().item_spacing.y / 2.0;
+                            for (index, item) in candidates.iter().enumerate() {
                                 let selected_row = self.version_ui.diff_target_id.as_deref()
                                     == Some(item.id.as_str());
-                                let language = paste_list_language_label(&item);
+                                let language = paste_list_language_label(item);
                                 let row_id = ui.make_persistent_id(&item.id);
                                 let row = ui.scope_builder(egui::UiBuilder::new().id(row_id), |ui| {
                                     super::list_row(ui, selected_row, &item.name, &language)
                                 });
-                                if super::clicked_here(row.inner) {
+                                let above = if index > 0 { half_gap } else { 0.0 };
+                                let below = if index + 1 < candidates.len() { half_gap } else { 0.0 };
+                                if super::clicked_with_row_spacing(row.inner, ui, (above, below)) {
                                     pending_target = Some(item.id.clone());
                                 }
                             }
