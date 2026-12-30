@@ -45,9 +45,10 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 
 ## Native checks and tooling
 
-- [ ] Make the [macOS paste probe](../../tools/nav_probe_paste_macos.py) retain the exact Safari window it creates and close only that window, even when setup fails. Run clipboard cleanup independently of window and process cleanup. Check pasteboard ownership by change count so another copy of the same text keeps its own formats.
 - [ ] Add a native cold-start visibility check to the navigation probe, because headless tests stop at the rendering boundary. Keyboard ownership is covered by the macOS, Linux X11, and Windows runners in [the navigation probe](gui-notes.md#navigation-probe).
 - [ ] Check [fresh MSI installs and upgrades](gui-notes.md#windows-installer-taskbar-check), startup with a clean Windows profile, physical hold and release gestures, and intercepted F1. Synthetic chords do not cover these cases. IME and CJK checks are optional.
+- [ ] Review the assetless [v0.5.0 release](https://github.com/pszemraj/localpaste.rs/releases/tag/v0.5.0) and [its queued packaging run](https://github.com/pszemraj/localpaste.rs/actions/runs/38269439538) separately from the current draft-first release workflow.
+- [ ] Inventory third-party license texts and notices for Rust dependencies, ONNX Runtime, the Microsoft runtime DLLs, and other packaged assets. Verify the required notices are included in each installer and archive.
 - [ ] Split files flagged by [`check-loc`](devlog.md#check-loc) by responsibility as each module gets new work. Keep the relevant tests with each extraction.
 - [ ] Isolate `CARGO_TARGET_DIR` for concurrent local builds.
 - [ ] Add structured output mode (`--output json`) for `check-ast-dupes` with stable category/severity/score fields and policy-aware `--fail-on-findings` handling.

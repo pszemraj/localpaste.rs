@@ -86,7 +86,11 @@ macOS `paste_*` scenarios use persisted fixtures and the `LocalPasteReview` test
 
 Keep LocalPaste frontmost during the palette, picker and Help query checks. If the exact pasted text is visible but no control reports focus, the probe rechecks accessibility focus for up to two seconds.
 
-App switch scenarios use `Cmd+Tab` and copy synthetic text from a new Safari window. Run them in a disposable session with Safari already running. Cleanup sends `Cmd+W` to Safari's front window, so keep other windows closed. The probe backs up every clipboard item and representation and checks the test text before restoring them. Avoid copying anything else until it finishes.
+Run clipboard scenarios with `--paste-only` or select one by name with `--only`. App switch scenarios use `Cmd+Tab` and copy synthetic text from a disposable native fixture window. The probe backs up every clipboard item and representation. If another copy replaces the fixture, the probe keeps the newer content and reports the private backup path. Avoid using the clipboard while the probe runs.
+
+```bash
+tools/nav_probe_run_macos.sh --build --paste-only --assert --summary
+```
 
 Use `--key-delay-ms 80` for a held chord or `--key-delay-ms 0` for rapid release. In paste scenarios only the paste chord uses that delay. Setup chords use an 80 ms hold. With `--capture`, the runner writes `<log stem>.capture.json` beside the log with the scenario and isolated endpoint, then waits for `<log stem>.continue`. Completed paste records contain the synthetic API readback and restart comparison. An unmet native precondition fails the assertion. The no-open scenario uses the one-shot selection setup flag to bypass normal startup selection.
 
@@ -205,7 +209,7 @@ Toasts stack above the status bar, newest nearest it. They stay above Diff and H
 
 The GUI uses its [dark palette](ui-palette.md) with [resolved editor font metrics](ui-palette.md#editor-font).
 
-On Linux, LocalPaste can install a user icon and a desktop entry for stable installations and Cargo builds. It skips AppImages and leaves unmanaged entries in place. See [`LOCALPASTE_LINUX_DESKTOP_ENTRY`](../config_reference.env) to disable setup for a test run or allow a transient executable.
+On Linux, LocalPaste can install a user icon and desktop entry for stable installations. AppImages ship their own integration. Builds run directly from Cargo's target directory skip desktop setup by default, and unmanaged entries remain in place. See [`LOCALPASTE_LINUX_DESKTOP_ENTRY`](../config_reference.env) to disable setup or opt in for a transient executable.
 
 Floating windows use [`ModalWindowExt::show_modal`](../../crates/localpaste_gui/src/app/ui/mod.rs). They keep their close button where supported and cannot collapse.
 
