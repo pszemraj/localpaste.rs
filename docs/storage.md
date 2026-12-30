@@ -70,11 +70,15 @@ If a historical body is missing, the GUI completes the deletion without Undo and
 
 LocalPaste can reject older databases or leave individual pastes unreadable. Moving the default directory leaves row formats intact. Legacy sled directories without `data.redb` are refused. If an existing database is rejected, point `DB_PATH` at a fresh directory.
 
-A zero-byte or truncated database must be restored from a verified copy. LocalPaste also refuses to initialize a missing database if its directory records successful initialization or contains a prior backup, GUI state, API discovery data or a migration file.
+Restore a zero-byte or truncated database, or one missing its authoritative `pastes` table, from a [verified backup](deployment.md#backups).
+
+Before creating a database or migrating a cache store into an apparently empty directory, LocalPaste checks for evidence of an earlier database. An initialization record, adjacent backup, GUI state, API discovery data, migration file or completed snapshot in the matching [managed backup series](deployment.md#backups) stops startup. The check covers the database directory and the currently configured backup destination, so an empty replacement cannot take over that series and prune the recovery copy. An interrupted [migration](#choosing-a-database) can still resume with its staged copy.
 
 ### Startup repair
 
-If a required table is missing or the projection schema marker is missing or stale, startup backs up the existing database beside `data.redb` before repairing it. The backup uses the [normal filename format](deployment.md#backups) and bypasses configured backup destinations and retention. Startup aborts if the backup fails. Rebuilding `pastes_meta` leaves its source rows intact and uses the [detection and retrieval rules](language-detection.md#filter-and-search-semantics). When a paste cannot be decoded, LocalPaste logs its ID, keeps any previous metadata without body-derived fields, and continues rebuilding the readable rows.
+If a supporting table is missing or the projection schema marker is missing or stale, startup backs up the existing database beside `data.redb` before repairing it. The backup uses the [normal filename format](deployment.md#backups) and bypasses configured backup destinations and retention. Startup aborts if the backup fails.
+
+If either `pastes_meta` or `pastes_by_updated` is missing, startup rebuilds both indexes even when the schema marker was current. Rebuilding leaves the source rows intact and uses the [detection and retrieval rules](language-detection.md#filter-and-search-semantics). When a paste cannot be decoded, LocalPaste logs its ID, keeps any previous metadata without body-derived fields, and continues rebuilding the readable rows.
 
 LocalPaste clears folder delete markers at startup and stops if that fails. Once the markers are clear, it checks for missing parents, folder cycles, orphaned paste assignments and incorrect paste counts. The assignment scan reads canonical rows and skips over length-prefixed bodies. Repairing a specific orphan or rebuilding the metadata index still loads the affected text. These repairs run directly on the database. If folder reconciliation fails, LocalPaste logs the error and continues.
 

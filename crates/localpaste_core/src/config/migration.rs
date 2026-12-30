@@ -576,6 +576,27 @@ mod tests {
     }
 
     #[test]
+    fn cache_move_never_replaces_a_missing_store_or_its_last_backup() {
+        with_cache_store(|old, new, id| {
+            let _limit = EnvGuard::set("LOCALPASTE_BACKUP_RETENTION_LIMIT", "1");
+            let _backup = EnvGuard::set("AUTO_BACKUP", "true");
+            let mut config = Config::from_env().unwrap();
+            let previous = Database::new(new.to_str().unwrap()).unwrap();
+            let paste = Paste::new("important".into(), "persistent".into());
+            previous.pastes.create(&paste).unwrap();
+            let manager = previous.backup_manager().unwrap();
+            let backup = manager.create_backup(&previous.db).unwrap();
+            drop(previous);
+            fs::rename(new.join(REDB_FILE_NAME), new.join("unavailable")).unwrap();
+            assert!(Config::from_env().is_err());
+            assert!(config.open_runtime_database().is_err());
+            assert!(!new.join(REDB_FILE_NAME).exists());
+            assert!(Path::new(&backup).is_file());
+            check_saved(&Database::new(old.to_str().unwrap()).unwrap(), id);
+        });
+    }
+
+    #[test]
     fn read_only_empty_destination_preserves_source() {
         with_cache_store(|old, new, id| {
             fs::create_dir_all(new).unwrap();
@@ -770,6 +791,9 @@ mod tests {
             let original = old.join(REDB_FILE_NAME);
             fs::hard_link(&original, old.join(MIGRATION_SOURCE)).unwrap();
             move_store::stage_copy(&original, new).unwrap();
+            let path = new.to_str().unwrap();
+            let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(path).unwrap());
+            drop(move_store::open_staged_copy(path, guard).unwrap());
             let staged = new.join(MIGRATION_COPY);
             let bytes = fs::read(&staged).unwrap();
             let replaced = old.join("displaced-database");

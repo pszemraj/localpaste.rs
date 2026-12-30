@@ -4,8 +4,9 @@ use super::*;
 use crate::db::paste::META_SCHEMA_VERSION_KEY;
 use crate::db::tables::{
     DELETED_PASTES, DELETED_PASTE_VERSIONS_CONTENT, DELETED_PASTE_VERSIONS_META, PASTES,
-    PASTES_META_STATE, REDB_FILE_NAME,
+    PASTES_BY_UPDATED, PASTES_META_STATE, REDB_FILE_NAME,
 };
+use crate::env::{env_lock, EnvGuard};
 use crate::test_support::setup_temp_db_path;
 use redb::ReadableDatabase;
 use std::path::Path;
@@ -22,6 +23,87 @@ fn database_new_reports_error_for_non_directory_db_path() {
         matches!(result, Err(AppError::StorageMessage(_))),
         "opening a non-directory DB_PATH should fail"
     );
+}
+
+#[test]
+fn missing_store_cannot_replace_its_managed_backup_after_directory_loss() {
+    let _env = env_lock().lock().unwrap();
+    with_db_init_test_lock(|| {
+        let (root, path) = setup_temp_db_path("store");
+        let backups = root.path().join("backups");
+        let _path = EnvGuard::set("DB_PATH", &path);
+        let _destination = EnvGuard::set("LOCALPASTE_BACKUP_DIR", backups.to_str().unwrap());
+        let _limit = EnvGuard::set("LOCALPASTE_BACKUP_RETENTION_LIMIT", "1");
+        let _automatic = EnvGuard::set("AUTO_BACKUP", "true");
+        let mut config = crate::Config::from_env().unwrap();
+        let db = config.open_runtime_database().unwrap();
+        let id = seed_versioned_paste(&db, "backed up");
+        let backup = db.backup_manager().unwrap().create_backup(&db.db).unwrap();
+        drop(db);
+        fs::rename(&path, root.path().join("unavailable")).unwrap();
+
+        for _ in 0..2 {
+            let error = config.open_runtime_database().err().unwrap();
+            assert!(error.to_string().contains("missing"), "{error}");
+            assert!(!Path::new(&path).join(REDB_FILE_NAME).exists());
+        }
+        fs::copy(backup, Path::new(&path).join(REDB_FILE_NAME)).unwrap();
+        let recovered = Database::new(&path).unwrap();
+        assert_eq!(
+            recovered.pastes.get(&id).unwrap().unwrap().content,
+            "current content"
+        );
+    });
+}
+
+#[test]
+fn current_marker_cannot_mask_a_missing_projection_table() {
+    for missing_meta in [true, false] {
+        let (root, path) = setup_temp_db_path("store");
+        let db = open_test_database(&path);
+        let id = seed_versioned_paste(&db, "indexed");
+        let before = db.pastes.list_meta(10, None).unwrap();
+        let txn = db.db.begin_write().unwrap();
+        if missing_meta {
+            assert!(txn.delete_table(PASTES_META).unwrap());
+        } else {
+            assert!(txn.delete_table(PASTES_BY_UPDATED).unwrap());
+        }
+        txn.commit().unwrap();
+        drop(db);
+
+        for _ in 0..2 {
+            let reopened = open_test_database(&path);
+            assert_eq!(reopened.pastes.list_meta(10, None).unwrap(), before);
+            assert!(reopened.pastes.get(&id).unwrap().is_some());
+            assert_eq!(startup_backup_files(&root.path().join("store")).len(), 1);
+        }
+    }
+}
+
+#[test]
+fn missing_authoritative_table_does_not_create_an_empty_store() {
+    let (_root, path) = setup_temp_db_path("store");
+    let db = open_test_database(&path);
+    let id = seed_versioned_paste(&db, "missing canonical row");
+    let txn = db.db.begin_write().unwrap();
+    assert!(txn.delete_table(PASTES).unwrap());
+    txn.commit().unwrap();
+    drop(db);
+    let error = open_test_database_result(&path).err().unwrap();
+    assert!(error.to_string().contains("pastes"), "{error}");
+    let db = redb::Database::open(Path::new(&path).join(REDB_FILE_NAME)).unwrap();
+    let read = db.begin_read().unwrap();
+    assert!(matches!(
+        read.open_table(PASTES),
+        Err(redb::TableError::TableDoesNotExist(_))
+    ));
+    assert!(read
+        .open_table(PASTES_META)
+        .unwrap()
+        .get(id.as_str())
+        .unwrap()
+        .is_some());
 }
 
 #[test]

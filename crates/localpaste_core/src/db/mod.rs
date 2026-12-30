@@ -318,8 +318,12 @@ fn meta_index_schema_current(read_txn: &redb::ReadTransaction) -> Result<bool, A
 
 fn needs_startup_schema_snapshot(db: &Connection) -> Result<bool, AppError> {
     let read_txn = db.begin_read()?;
-    let required_tables_current = table_exists(&read_txn, PASTES)?
-        && table_exists(&read_txn, PASTES_META)?
+    if !table_exists(&read_txn, PASTES)? {
+        return Err(AppError::StorageMessage(
+            "Existing database is missing the pastes table. Restore a verified backup to a separate directory.".into(),
+        ));
+    }
+    let required_tables_current = table_exists(&read_txn, PASTES_META)?
         && table_exists(&read_txn, PASTES_META_STATE)?
         && table_exists(&read_txn, PASTES_BY_UPDATED)?
         && table_exists(&read_txn, PASTE_VERSIONS_META)?
@@ -415,8 +419,20 @@ fn restrict_database_file_permissions(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Check for prior database state before initializing an apparently fresh directory.
-fn check_for_missing_store(db_dir: &Path) -> Result<(), AppError> {
+/// Check for prior database state before creating or migrating into a canonical directory.
+///
+/// # Returns
+/// Success if the directory and backup series have no evidence of an earlier store.
+///
+/// # Errors
+/// Fails if a store appears to be missing or its directory cannot be inspected.
+pub(crate) fn check_for_missing_store(db_dir: &Path) -> Result<(), AppError> {
+    let missing = |path: &Path| {
+        AppError::StorageMessage(format!(
+            "Database '{}' is missing, but '{}' exists. Check your storage or restore a verified backup to a separate directory.",
+            db_dir.join(REDB_FILE_NAME).display(), path.display()
+        ))
+    };
     for entry in db_dir.read_dir().map_err(|error| {
         AppError::StorageMessage(format!(
             "Could not inspect database directory '{}': {error}",
@@ -425,6 +441,18 @@ fn check_for_missing_store(db_dir: &Path) -> Result<(), AppError> {
     })? {
         let entry = entry.map_err(|error| AppError::StorageMessage(error.to_string()))?;
         let name = entry.file_name();
+        if name == crate::DB_OWNER_LOCK_FILE_NAME
+            && entry
+                .metadata()
+                .map_err(|error| AppError::StorageMessage(error.to_string()))?
+                .len()
+                != 0
+        {
+            return Err(AppError::StorageMessage(format!(
+                "Database '{}' is missing from an initialized store. Check your storage or restore a verified backup to a separate directory.",
+                db_dir.join(REDB_FILE_NAME).display()
+            )));
+        }
         if name == "gui-state.ron"
             || name == crate::constants::API_ADDR_FILE_NAME
             || name == "data.redb.before-migration"
@@ -432,12 +460,11 @@ fn check_for_missing_store(db_dir: &Path) -> Result<(), AppError> {
             || name == ".data.redb.migration-source"
             || name.to_string_lossy().starts_with("data.redb.backup.")
         {
-            return Err(AppError::StorageMessage(format!(
-                "Database '{}' is missing, but '{}' exists. Check your storage or restore a verified backup to a separate directory.",
-                db_dir.join(REDB_FILE_NAME).display(),
-                entry.path().display()
-            )));
+            return Err(missing(&entry.path()));
         }
+    }
+    if let Some(path) = backup::BackupManager::previous_snapshot(db_dir)? {
+        return Err(missing(&path));
     }
     Ok(())
 }
@@ -606,18 +633,6 @@ impl Database {
         let (opened, existed) = match fs::symlink_metadata(&db_file) {
             Ok(_) => (open_existing_redb(&db_file), true),
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                let previously_opened = guard.store_was_initialized().map_err(|error| {
-                    AppError::StorageMessage(format!(
-                        "Could not inspect owner lock for '{}': {error}",
-                        db_file.display()
-                    ))
-                })?;
-                if previously_opened {
-                    return Err(AppError::StorageMessage(format!(
-                        "Database '{}' is missing from an initialized store. Check your storage or restore a verified backup to a separate directory.",
-                        db_file.display()
-                    )));
-                }
                 check_for_missing_store(&guard.db_dir)?;
                 (create_new_redb(&db_file), false)
             }

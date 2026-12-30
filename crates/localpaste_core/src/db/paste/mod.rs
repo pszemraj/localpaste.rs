@@ -21,7 +21,7 @@ use crate::{
     naming,
     validation::ensure_paste_content_size,
 };
-use redb::{ReadableTable, ReadableTableMetadata};
+use redb::{ReadableTable, ReadableTableMetadata, TableHandle};
 use std::sync::Arc;
 
 use self::helpers::{deserialize_meta, PasteVersionHistory};
@@ -62,6 +62,19 @@ impl PasteDb {
         let version_retention_limit =
             paste_version_retention_limit_from_env().map_err(AppError::StorageMessage)?;
         let write_txn = db.begin_write()?;
+        // Opening an absent table creates it empty. Invalidate the projection
+        // in the same commit so even an interrupted startup must rebuild it.
+        let indexes = [PASTES_META.name(), PASTES_BY_UPDATED.name()];
+        if write_txn
+            .list_tables()?
+            .filter(|t| indexes.contains(&t.name()))
+            .count()
+            != indexes.len()
+        {
+            write_txn
+                .open_table(PASTES_META_STATE)?
+                .remove(META_SCHEMA_VERSION_KEY)?;
+        }
         write_txn.open_table(PASTES)?;
         write_txn.open_table(PASTES_META)?;
         write_txn.open_table(PASTES_META_STATE)?;

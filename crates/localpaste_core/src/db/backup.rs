@@ -16,6 +16,13 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use tempfile::{PathPersistError, TempPath};
 
+const BACKUP_DIR: &str = "LOCALPASTE_BACKUP_DIR";
+
+fn managed_directory(source: &Path, destination: &Path) -> PathBuf {
+    let location = blake3::hash(source.as_os_str().as_encoded_bytes());
+    destination.join(format!("localpaste-{location}"))
+}
+
 /// A read transaction pinned at the point a backup was requested.
 pub struct BackupSnapshot(ReadTransaction);
 
@@ -97,9 +104,8 @@ impl BackupManager {
     /// # Errors
     /// Returns an error if a setting is invalid or the destination cannot be resolved.
     pub fn from_env(guard: &OwnerLockGuard) -> Result<Self, AppError> {
-        const DIR: &str = "LOCALPASTE_BACKUP_DIR";
         const RETENTION: &str = "LOCALPASTE_BACKUP_RETENTION_LIMIT";
-        let destination = optional_env(DIR)?;
+        let destination = optional_env(BACKUP_DIR)?;
         let retention_limit = optional_env(RETENTION)?
             .map(|raw| {
                 raw.parse::<NonZeroUsize>().map_err(|_| {
@@ -112,7 +118,6 @@ impl BackupManager {
         if destination.is_some() || retention_limit.is_some() {
             // Use the store's canonical location as its identity. Aliases share a
             // directory, while changing the store location starts a new backup series.
-            let location = blake3::hash(source.as_os_str().as_encoded_bytes());
             let destination = destination
                 .map(crate::config::expand_tilde)
                 .map(PathBuf::from)
@@ -120,10 +125,39 @@ impl BackupManager {
             let destination = std::path::absolute(&destination).map_err(|err| {
                 path_error("resolve backup destination", Path::new(&destination), err)
             })?;
-            manager.backup_dir = destination.join(format!("localpaste-{location}"));
+            manager.backup_dir = managed_directory(source, &destination);
             manager.retention_limit = retention_limit;
         }
         Ok(manager)
+    }
+
+    /// Locate prior snapshots before reusing a canonical store path.
+    ///
+    /// # Returns
+    /// A completed snapshot in the local or configured backup series, if present.
+    ///
+    /// # Errors
+    /// Fails if a series exists but cannot be inspected.
+    pub(super) fn previous_snapshot(source: &Path) -> Result<Option<PathBuf>, AppError> {
+        let destination = optional_env(BACKUP_DIR)
+            .ok()
+            .flatten()
+            .map(crate::config::expand_tilde)
+            .map(PathBuf::from);
+        let mut manager = Self::new(source);
+        for root in std::iter::once(source).chain(destination.as_deref()) {
+            manager.backup_dir = managed_directory(source, root);
+            match manager.managed_backups() {
+                Ok(mut snapshots) => {
+                    if let Some((_, path)) = snapshots.pop() {
+                        return Ok(Some(path));
+                    }
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+                Err(e) => return Err(path_error("inspect backups in", &manager.backup_dir, e)),
+            }
+        }
+        Ok(None)
     }
 
     /// Report the backup location.

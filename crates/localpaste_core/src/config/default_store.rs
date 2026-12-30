@@ -163,7 +163,14 @@ fn select_default_store() -> Result<String, String> {
         let copy = migration_file(&staged)?;
         let pin = migration_file(&source)?;
         let retired = migration_file(&recovery)?.is_some();
-        if has_store(&persistent)? {
+        let exists = has_store(&persistent)?;
+        // This lookup also runs under the destination lock before migration.
+        // A verified staged move may already have initialized its destination.
+        if !exists && copy.is_none() && !retired && persistent.is_dir() {
+            let dir = persistent.canonicalize().map_err(|e| e.to_string())?;
+            crate::db::check_for_missing_store(&dir).map_err(|e| e.to_string())?;
+        }
+        if exists {
             // A writer may have published and unlinked staging during discovery.
             if migration_file(&staged)?.is_some_and(|copy| !same_migration_file(&copy, &published))
             {
