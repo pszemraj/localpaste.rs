@@ -168,7 +168,9 @@ class ReleaseGuiCollectTests(unittest.TestCase):
                 with workspace_tempdir() as root:
                     packager_out = root / "dist" / "packager" / "linux-x86_64"
                     packager_out.mkdir(parents=True)
-                    (packager_out / "LocalPaste.appimage").write_text("appimage\n", encoding="utf-8")
+                    (packager_out / f"LocalPaste.{appimage_extension}").write_text(
+                        "appimage\n", encoding="utf-8"
+                    )
 
                     stage_dir = root / "dist" / "stage" / "linux-x86_64"
                     stage_dir.mkdir(parents=True)
