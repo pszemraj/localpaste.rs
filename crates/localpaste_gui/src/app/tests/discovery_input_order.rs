@@ -87,6 +87,24 @@ fn canceling_then_pasting_inserts_into_editor(shift: bool) {
         harness.app.command_palette_query,
         harness.app.paste_picker_query
     );
+
+    // A dismissal returns Save to the editor before later typing in this batch.
+    frame(&mut harness.app, &ctx, vec![discovery_chord(shift)]);
+    frame(&mut harness.app, &ctx, vec![]);
+    frame(
+        &mut harness.app,
+        &ctx,
+        vec![
+            key_event(egui::Key::Escape, egui::Modifiers::NONE),
+            command_key_event(egui::Key::S),
+            egui::Event::Text(" tail".into()),
+        ],
+    );
+    assert_eq!(harness.app.active_snapshot(), "contentinserted tail");
+    assert!(harness.cmd_rx.try_iter().any(|command| matches!(command,
+        CoreCmd::UpdatePasteVirtual { content, .. } if content == "contentinserted"
+    )));
+    assert_eq!(harness.app.save_status, SaveStatus::Dirty);
 }
 
 #[test]

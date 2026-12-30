@@ -130,6 +130,9 @@ impl LocalPasteApp {
         });
         // Opening needs a rendered sizing pass before its query accepts input.
         // Dismissal can immediately deliver its suffix to the existing opener.
+        // Save is ignored while discovery owns the keyboard. A leading
+        // dismissal returns it to the editor within this same slice.
+        let mut save_enabled = !self.discovery_open();
         let split_at = boundaries.next().and_then(|index| {
             let only_modifiers_before = events
                 .iter()
@@ -141,6 +144,7 @@ impl LocalPasteApp {
                 .get(index)
                 .is_some_and(|event| self.discovery_boundary_closes(event))
             {
+                save_enabled = true;
                 boundaries.next()
             } else {
                 Some(index + 1)
@@ -153,7 +157,7 @@ impl LocalPasteApp {
         let mut takes_focus = plain_creates;
         for (index, event) in events.iter().take(split_at).enumerate() {
             match shortcuts::runtime_shortcut_action(event) {
-                Some(RuntimeShortcutAction::Save) if !self.keyboard_overlay_open() => {
+                Some(RuntimeShortcutAction::Save) if save_enabled => {
                     split_at = index + 1;
                     break;
                 }
