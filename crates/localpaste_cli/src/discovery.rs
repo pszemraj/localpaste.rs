@@ -233,7 +233,7 @@ fn discovery_server_is_localpaste(url: &reqwest::Url) -> bool {
 /// - `is_reachable`: Reachability predicate used to validate the discovered URL.
 ///
 /// # Returns
-/// The discovered URL when the file exists, is non-empty, parses, and passes the predicate.
+/// The store-specific URL when the listener answers for the selected directory.
 pub(super) fn discovered_server_from_file_with_reachability<F>(
     path: std::path::PathBuf,
     is_reachable: F,
@@ -241,18 +241,21 @@ pub(super) fn discovered_server_from_file_with_reachability<F>(
 where
     F: Fn(&reqwest::Url) -> bool,
 {
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = std::fs::read_to_string(&path).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    // An unverified entry must never be used as the destination for paste content.
     let server = normalize_server(trimmed.to_string());
-    let url = reqwest::Url::parse(&server).ok()?;
-    if !is_reachable(&url) {
+    let mut url = reqwest::Url::parse(&server).ok()?;
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
         return None;
     }
-    Some(server)
+    // A port can be reused even between a successful probe and the real
+    // request. Keep the directory prefix on the base URL used for both.
+    let prefix = localpaste_core::config::api_discovery_prefix(path.parent()?).ok()?;
+    url.set_path(&prefix);
+    is_reachable(&url).then(|| url.to_string())
 }
 
 fn discovered_server_from_file() -> Result<Option<String>, String> {

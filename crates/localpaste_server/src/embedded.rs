@@ -1,6 +1,7 @@
 //! Embedded server helper for running the API inside another process (e.g. GUI).
 
-use crate::{resolve_bind_address, serve_router, AppError, AppState};
+use crate::{create_app_with_cors, resolve_bind_address, serve, AppError, AppState};
+use localpaste_core::config::api_discovery_prefix;
 use std::{
     fs,
     net::SocketAddr,
@@ -109,21 +110,22 @@ impl EmbeddedServer {
 
                 let actual_addr = listener.local_addr().unwrap_or(bind_addr);
                 let api_addr = format!("http://{}", actual_addr);
-                if let Some(parent) = api_addr_path_for_thread.parent() {
-                    if let Err(err) = fs::create_dir_all(parent) {
-                        warn!(
-                            "failed to ensure API discovery directory '{}': {}",
-                            parent.display(),
+                let mut app = create_app_with_cors(state, allow_public, actual_addr.port());
+                if let Some(directory) = api_addr_path_for_thread.parent() {
+                    // Keep ordinary /api URLs available to explicit clients. Discovered
+                    // requests only match the routes for this particular store.
+                    let publish = api_discovery_prefix(directory).and_then(|prefix| {
+                        fs::write(&api_addr_path_for_thread, api_addr.as_bytes())?;
+                        Ok(prefix)
+                    });
+                    match publish {
+                        Ok(prefix) => app = app.clone().nest(&prefix, app),
+                        Err(err) => warn!(
+                            "failed to publish API discovery file '{}': {}",
+                            api_addr_path_for_thread.display(),
                             err
-                        );
+                        ),
                     }
-                }
-                if let Err(err) = fs::write(&api_addr_path_for_thread, api_addr.as_bytes()) {
-                    warn!(
-                        "failed to write API discovery file '{}': {}",
-                        api_addr_path_for_thread.display(),
-                        err
-                    );
                 }
                 if used_fallback {
                     warn!(
@@ -139,14 +141,7 @@ impl EmbeddedServer {
                     let _ = shutdown_rx.await;
                 };
 
-                if let Err(err) = rt.block_on(serve_router(
-                    listener,
-                    state.clone(),
-                    allow_public,
-                    shutdown,
-                )) {
-                    warn!("server error: {}", err);
-                }
+                rt.block_on(serve::serve(listener, app, shutdown));
             })
             .map_err(|err| AppError::StorageMessage(format!("failed to spawn server: {}", err)))?;
 

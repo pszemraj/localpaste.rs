@@ -191,6 +191,22 @@ pub fn api_addr_file_path_from_env_or_default() -> Result<PathBuf, String> {
     ))
 }
 
+/// Bind the discovery probe and subsequent requests to one database directory.
+///
+/// The GUI and CLI derive this prefix independently. Hashing the canonical
+/// path keeps directory names out of HTTP requests and resolves symlink aliases.
+///
+/// # Returns
+/// A URL path prefix without a trailing slash.
+///
+/// # Errors
+/// Returns an I/O error if the database directory cannot be resolved.
+pub fn api_discovery_prefix(db_dir: &std::path::Path) -> std::io::Result<String> {
+    let directory = db_dir.canonicalize()?;
+    let id = blake3::hash(directory.as_os_str().as_encoded_bytes());
+    Ok(format!("/store/{id}"))
+}
+
 fn parse_env_number_checked<T>(
     name: &str,
     default: T,

@@ -4,7 +4,7 @@
 
 ## Connect to the running GUI
 
-Run `lpaste` with the same [database directory](storage.md#choosing-a-database) as the GUI. For a custom directory, set `DB_PATH` in both processes. Use an absolute path if they start in different working directories. [Discovery](architecture.md#discovery-and-trust) follows the GUI’s loopback HTTP listener across port changes. If discovery cannot verify the listener or select a store, `lpaste` exits with an error.
+Run `lpaste` with the same [database directory](storage.md#choosing-a-database) as the GUI. For a custom directory, set `DB_PATH` in both processes. Use an absolute path if they start in different working directories. [Discovery](architecture.md#discovery-and-trust) follows the GUI’s loopback HTTP listener across port changes. If the address now serves a different store or an older GUI without store-specific routes, `lpaste` exits with an error. Check the database directory and update the GUI if needed.
 
 ```bash
 lpaste list --limit 20

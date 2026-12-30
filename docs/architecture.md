@@ -129,11 +129,11 @@ sequenceDiagram
         else directory selected
             CLI->>FS: read .api-addr
             opt loopback HTTP candidate
-                CLI->>API: probe /api/pastes/meta?limit=1
+                CLI->>API: probe /store/{id}/api/pastes/meta?limit=1
                 API-->>CLI: status and identity headers
             end
             alt probe valid
-                CLI->>API: use discovered endpoint
+                CLI->>API: send request under the same /store/{id} prefix
             else missing, invalid or stale
                 CLI->>CLI: report error and stop
             end
@@ -141,6 +141,8 @@ sequenceDiagram
     end
 ```
 
-Discovered endpoints must use HTTP with a loopback host and return `200` from `/api/pastes/meta?limit=1` with JSON content type, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `x-localpaste-server: 1` headers.
+The GUI and CLI independently [derive a store ID](../crates/localpaste_core/src/config.rs) by hashing the canonical database directory path. The embedded server also exposes the API under `/store/{id}`. The CLI uses this prefix for the probe and every discovered request, so a different store that takes over the same port cannot handle the command, even if the port changes hands after the probe.
+
+Discovered endpoints must use HTTP with a loopback host and return `200` from `/store/{id}/api/pastes/meta?limit=1` with JSON content type, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `x-localpaste-server: 1` headers.
 
 The probe must receive complete headers within 16 KiB. It uses 250 ms timeouts for connection, read and write operations. The headers identify a compatible API but do not authenticate the local process. The CLI connects directly to the chosen endpoint, ignoring system and environment proxy settings and refusing HTTP redirects.

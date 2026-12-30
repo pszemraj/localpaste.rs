@@ -12,17 +12,15 @@ use super::{
 };
 use super::{Cli, Commands};
 use clap::{CommandFactory, Parser};
-use localpaste_core::config::api_addr_file_path_from_env_or_default;
+use localpaste_core::config::{api_addr_file_path_from_env_or_default, api_discovery_prefix};
 use localpaste_core::diff::{DiffResponse, EqualResponse};
 use localpaste_core::env::{env_lock, EnvGuard};
 use localpaste_core::{
     DEFAULT_CLI_SERVER_URL, DEFAULT_PORT, LOCALPASTE_SERVER_HEADER, LOCALPASTE_SERVER_VALUE,
 };
-use std::io::{Read, Write};
+use localpaste_server::{AppState, Config, Database, EmbeddedServer};
+use std::io::Write;
 use std::net::TcpListener;
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
 
 struct DiscoveryTestEnv {
     _db_path_guard: EnvGuard,
@@ -120,65 +118,13 @@ fn assert_search_command_parse<const N: usize>(
     }
 }
 
-struct LocalpasteProbeServer {
-    shutdown_tx: mpsc::Sender<()>,
-    worker: Option<thread::JoinHandle<()>>,
-}
-
-impl LocalpasteProbeServer {
-    fn new(listener: TcpListener) -> Self {
-        let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>();
-        listener
-            .set_nonblocking(true)
-            .expect("set listener non-blocking");
-        let worker = thread::spawn(move || loop {
-            if shutdown_rx.try_recv().is_ok() {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-                    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-                    let mut request_buf = [0_u8; 1024];
-                    let _ = stream.read(&mut request_buf);
-                    let body = "[]";
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n{}: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        LOCALPASTE_SERVER_HEADER,
-                        LOCALPASTE_SERVER_VALUE,
-                        body.len(),
-                        body
-                    );
-                    let _ = stream.write_all(response.as_bytes());
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        });
-        Self {
-            shutdown_tx,
-            worker: Some(worker),
-        }
-    }
-}
-
-impl Drop for LocalpasteProbeServer {
-    fn drop(&mut self) {
-        let _ = self.shutdown_tx.send(());
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
-
-fn bind_localpaste_discovery(env: &DiscoveryTestEnv) -> (String, LocalpasteProbeServer) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
-    let discovered = format!("http://{}", listener.local_addr().expect("listener addr"));
-    env.write_discovery(discovered.as_str());
-    let server = LocalpasteProbeServer::new(listener);
-    (discovered, server)
+fn bind_localpaste_discovery(env: &DiscoveryTestEnv, bind: &str) -> (String, EmbeddedServer) {
+    let _bind = EnvGuard::set("BIND", bind);
+    let config = Config::from_env().expect("isolated config");
+    let db = Database::new(&config.db_path).expect("open disposable store");
+    let server = EmbeddedServer::start(AppState::new(config, db), false).expect("start API");
+    let prefix = api_discovery_prefix(env.discovery_path.parent().unwrap()).unwrap();
+    (format!("http://{}{prefix}", server.addr()), server)
 }
 
 #[test]
@@ -636,7 +582,7 @@ fn resolve_server_prefers_explicit_over_discovery() {
 #[test]
 fn resolve_server_with_source_matrix_covers_precedence_and_no_discovery_mode() {
     with_discovery_env("source-matrix", None, |env| {
-        let (discovered, _server) = bind_localpaste_discovery(env);
+        let (discovered, _server) = bind_localpaste_discovery(env, "127.0.0.1:0");
 
         let explicit =
             resolve_server_with_source(Some("http://127.0.0.1:45556".to_string()), true).unwrap();
@@ -690,19 +636,17 @@ fn discovered_server_file_returns_none_when_reachability_check_fails() {
 #[test]
 fn resolve_server_discovery_matrix_accepts_localpaste_and_refuses_unverified_endpoints() {
     with_discovery_env("discovery", None, |env| {
-        let (discovered, _server) = bind_localpaste_discovery(env);
+        let (discovered, _server) = bind_localpaste_discovery(env, "127.0.0.1:0");
         assert_eq!(resolve_server(None), discovered);
     });
-    if let Ok(listener) = TcpListener::bind("[::1]:0") {
+    if TcpListener::bind("[::1]:0").is_ok() {
         with_discovery_env("ipv6", None, |env| {
-            let discovered = format!("http://{}", listener.local_addr().expect("IPv6 address"));
-            env.write_discovery(&discovered);
-            let _server = LocalpasteProbeServer::new(listener);
+            let (discovered, _server) = bind_localpaste_discovery(env, "[::1]:0");
             assert_eq!(resolve_server(None), discovered);
         });
     }
     with_discovery_env("blank-explicit", None, |env| {
-        let (discovered, _server) = bind_localpaste_discovery(env);
+        let (discovered, _server) = bind_localpaste_discovery(env, "127.0.0.1:0");
         assert_eq!(resolve_server(Some("   ".to_string())), discovered);
     });
     with_discovery_env("non-localpaste", None, |env| {
@@ -712,6 +656,33 @@ fn resolve_server_discovery_matrix_accepts_localpaste_and_refuses_unverified_end
             error.contains("No verified LocalPaste GUI endpoint"),
             "{error}"
         );
+    });
+}
+
+#[test]
+fn discovered_request_cannot_write_to_a_replacement_listener_after_the_probe() {
+    with_discovery_env("first", None, |first| {
+        let (_, _server) = bind_localpaste_discovery(first, "127.0.0.1:0");
+        let discovered = resolve_server(None);
+        let mut request = api_url(&discovered, &["api", "paste"]).unwrap();
+        let second = DiscoveryTestEnv::new("second", None);
+        let (_, replacement) = bind_localpaste_discovery(&second, "127.0.0.1:0");
+
+        // Direct the already resolved request to a different live server. This
+        // models port reuse without racing the OS for a recently closed port.
+        request.set_port(Some(replacement.addr().port())).unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let response = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .post(request)
+                .json(&serde_json::json!({"content": "for first only"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+        });
     });
 }
 

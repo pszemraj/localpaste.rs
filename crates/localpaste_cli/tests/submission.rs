@@ -128,6 +128,70 @@ fn assert_recovery(output: &Output, expected: &[u8], root: &Path) {
 }
 
 #[test]
+fn discovery_rejects_a_stale_address_and_writes_only_to_the_selected_store() {
+    use localpaste_core::env::{env_lock, EnvGuard};
+    use localpaste_server::{AppState, Config, Database, EmbeddedServer};
+
+    let root = tempfile::tempdir().unwrap();
+    let stale = tempfile::tempdir().unwrap();
+    let config = Config {
+        db_path: root.path().to_str().unwrap().into(),
+        port: 0,
+        max_paste_size: 1024,
+        auto_save_interval: 500,
+        auto_backup: false,
+        search_case_sensitive: false,
+    };
+    let db = Database::new(&config.db_path).unwrap();
+    let observer = db.share().unwrap();
+    let server = {
+        let _lock = env_lock().lock().unwrap();
+        let _bind = EnvGuard::remove("BIND");
+        EmbeddedServer::start(AppState::new(config, db), false).unwrap()
+    };
+    let address = format!("http://{}", server.addr());
+    std::fs::write(
+        stale.path().join(localpaste_core::API_ADDR_FILE_NAME),
+        &address,
+    )
+    .unwrap();
+    let create = |dir, explicit| {
+        let mut cmd = command(dir, explicit);
+        cmd.args(["--json", "new"]);
+        piped(cmd, BODY)
+    };
+    let rejected = create(stale.path(), None);
+    assert_recovery(&rejected, BODY, stale.path());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("No verified LocalPaste GUI endpoint")
+    );
+    assert!(observer.pastes.list_meta(1, None).unwrap().is_empty());
+
+    let stored_rows = [
+        create(root.path(), None),
+        create(stale.path(), Some(&address)),
+    ];
+    drop(server);
+    drop(observer);
+    let reopened = Database::new(root.path().to_str().unwrap()).unwrap();
+    assert_eq!(reopened.pastes.list_meta(3, None).unwrap().len(), 2);
+    for output in stored_rows {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let paste: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let stored = reopened
+            .pastes
+            .get(paste["id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.content.as_bytes(), BODY);
+    }
+}
+
+#[test]
 fn stdin_failure_keeps_exact_bytes_and_empty_input_makes_no_request() {
     let root = tempfile::tempdir().expect("isolate paste recovery");
     let (inactive, url) = listener();
