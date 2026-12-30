@@ -44,6 +44,29 @@ fn invalid_listener_settings_leave_the_store_unopened() {
     let db_dir = temp.path().join("db");
     let backup_dir = temp.path().join("backups");
     let (_listener, port) = reserved_port();
+    let help = server_command(&db_dir, &backup_dir, port)
+        .env("BIND", "invalid")
+        .arg("--help")
+        .output()
+        .expect("read help before validating the listener");
+    assert!(help.status.success());
+    let stdout = String::from_utf8(help.stdout).unwrap();
+    for key in [
+        "BIND",
+        "ALLOW_PUBLIC_ACCESS",
+        "LOCALPASTE_VERSION_INTERVAL_SECS",
+        "LOCALPASTE_VERSION_RETENTION_LIMIT",
+        "LOCALPASTE_BACKUP_RETENTION_LIMIT",
+    ] {
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(key)),
+            "missing {key} in server help"
+        );
+    }
+    assert!(!db_dir.exists(), "help opened the store");
+
     for key in ["BIND", "ALLOW_PUBLIC_ACCESS"] {
         let output = server_command(&db_dir, &backup_dir, port)
             .env(key, "invalid")

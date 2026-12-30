@@ -1,7 +1,10 @@
 //! Headless API server entrypoint.
 
 use anyhow::Context;
-use localpaste_core::DEFAULT_PORT;
+use localpaste_core::{
+    constants::MAX_PASTE_VERSION_RETENTION_LIMIT, DEFAULT_MAX_PASTE_SIZE,
+    DEFAULT_PASTE_VERSION_INTERVAL_SECS, DEFAULT_PASTE_VERSION_RETENTION_LIMIT, DEFAULT_PORT,
+};
 use localpaste_server::{config::Config, serve_router, AppState};
 use std::env::VarError;
 use std::net::SocketAddr;
@@ -122,42 +125,49 @@ async fn main() -> anyhow::Result<()> {
 }
 
 fn print_help() {
-    println!("LocalPaste Server\n");
-    println!("Usage: localpaste [OPTIONS]\n");
-    println!("Options:");
-    println!("  --backup          Create a backup of the database");
-    println!("  --help            Show this help message");
-    println!("\nEnvironment variables:");
-    println!("  DB_PATH           Database directory (default: platform data directory)");
     println!(
-        "  PORT              Server port (default: {})",
-        DEFAULT_PORT
+        "LocalPaste Server
+
+Usage: localpaste [OPTIONS]
+
+Options:
+  --backup    Write a consistent snapshot of data.redb and exit.
+              Stop the GUI or server using the store first.
+  --help      Show this help message
+
+Environment variables:
+  DB_PATH          Database directory (default: platform data directory)
+  PORT             Port on 127.0.0.1 (default: {DEFAULT_PORT}, 0 for a free port)
+  BIND             Override the listener with an IP and port, e.g. 127.0.0.1:3055
+  ALLOW_PUBLIC_ACCESS
+                   Allow non-loopback listeners and any browser origin (default: false).
+                   Anyone who can reach the API can read and change pastes.
+  MAX_PASTE_SIZE   Maximum UTF-8 content size in bytes (default: {DEFAULT_MAX_PASTE_SIZE})
+  LOCALPASTE_SEARCH_CASE_SENSITIVE
+                   Match case by default in searches (default: false)
+
+Version history:
+  LOCALPASTE_VERSION_INTERVAL_SECS
+                   Minimum seconds between ordinary snapshots (default: {DEFAULT_PASTE_VERSION_INTERVAL_SECS}).
+                   Zero archives each distinct nonempty outgoing body.
+  LOCALPASTE_PASTE_VERSION_INTERVAL_SECS
+                   Legacy fallback when LOCALPASTE_VERSION_INTERVAL_SECS is unset
+  LOCALPASTE_VERSION_RETENTION_LIMIT
+                   Snapshots per paste, 1 to {MAX_PASTE_VERSION_RETENTION_LIMIT} (default: {DEFAULT_PASTE_VERSION_RETENTION_LIMIT}).
+                   Lowering this limit can prune history on the next update.
+
+Database backups:
+  AUTO_BACKUP      Back up an existing store on startup (default: false)
+  LOCALPASTE_BACKUP_DIR
+                   Base directory for backups (default: database directory)
+  LOCALPASTE_BACKUP_RETENTION_LIMIT
+                   Managed backups per store (positive count, default: unlimited)
+
+Use true/false or 1/0 for switches.
+Invalid listener or history settings stop server startup.
+A failed automatic backup logs a warning and allows startup.
+The offline --backup command ignores BIND and ALLOW_PUBLIC_ACCESS."
     );
-    println!("  MAX_PASTE_SIZE    Maximum paste size in bytes (default: 10MB)");
-    println!(
-        "  LOCALPASTE_VERSION_INTERVAL_SECS  Min seconds between saved historical snapshots (default: 0, record every revision)"
-    );
-    println!(
-        "  LOCALPASTE_PASTE_VERSION_INTERVAL_SECS  Legacy fallback for LOCALPASTE_VERSION_INTERVAL_SECS"
-    );
-    println!(
-        "  AUTO_BACKUP       Create backup at startup when DB already exists (1/0/true/false)"
-    );
-    println!("  LOCALPASTE_BACKUP_DIR  Base directory for backups (default: database directory)");
-    println!(
-        "  LOCALPASTE_BACKUP_RETENTION_LIMIT  Maximum backups per store (positive count, default: unlimited)"
-    );
-    println!(
-        "  LOCALPASTE_SEARCH_CASE_SENSITIVE  Preserve case when matching default search queries (1/0/true/false)"
-    );
-    println!("  ALLOW_PUBLIC_ACCESS  Allow CORS from any origin");
-    println!(
-        "  BIND              Override bind address (e.g. 0.0.0.0:{})",
-        DEFAULT_PORT
-    );
-    println!("  (malformed env values fail startup instead of silently defaulting)");
-    println!("\nSide effects:");
-    println!("  --backup          Writes a consistent backup copy of data.redb");
 }
 
 fn run_backup(config: &Config) -> anyhow::Result<()> {
