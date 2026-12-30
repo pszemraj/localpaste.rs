@@ -322,6 +322,44 @@ fn config_handles_keep_path_values_and_unmangled_text() {
 }
 
 #[test]
+fn dotenv_metadata_uses_only_keys_even_when_hashes_are_quoted() {
+    for assignment in [
+        r#"SENSOR="Calibrated Value #1""#,
+        r#"SENSOR='Calibrated Value #1' # trailing comment"#,
+        r#"SENSOR="Calibrated \"Value\" #1" # trailing comment"#,
+        "SENSOR=calibrated\t# trailing comment",
+        "SENSOR= # empty value",
+    ] {
+        let body = format!("{assignment}\nMETRIC=highlighting\nSTATUS=paused\nCOLOUR=placeholder");
+        assert_eq!(
+            crate::detection::auto_detect_language(&body).as_deref(),
+            Some("dotenv"),
+            "{assignment}"
+        );
+        for language in [None, Some("dotenv")] {
+            let metadata = derive(&body, language);
+            assert_eq!(metadata.kind, super::PasteKind::Config);
+            assert_eq!(metadata.terms, ["sensor", "metric", "status", "colour"]);
+            assert_eq!(metadata.handle.as_deref(), Some("sensor metric"));
+        }
+    }
+    for command in [
+        "SENSOR=calibrated cargo build",
+        r#"SENSOR="one two" echo "three""#,
+    ] {
+        assert_ne!(derive(command, None).kind, super::PasteKind::Config);
+    }
+
+    // An explicit dotenv label must never fall back to body terms.
+    let lowercase = derive("sensor=calibrated", Some("dotenv"));
+    assert_eq!(lowercase.terms, ["sensor"]);
+    let incomplete = derive("SENSOR=\"Calibrated Value", Some("dotenv"));
+    assert_eq!(incomplete.kind, super::PasteKind::Config);
+    assert!(incomplete.terms.is_empty());
+    assert_eq!(incomplete.handle, None);
+}
+
+#[test]
 fn config_keys_must_match_exactly_so_prose_does_not_become_a_config_handle() {
     // Keeping spaces in values must not let a prose line pose as `service ...`:
     // the whole text before the separator has to be a preferred key.

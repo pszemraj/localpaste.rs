@@ -8,7 +8,7 @@ use super::{commands, sample_prefix};
 /// A language label for recognized formats, or `None` for an inconclusive sample.
 pub(crate) fn structured_format(content: &str) -> Option<&'static str> {
     let sample = super::sample_prefix(content);
-    if dotenv_keys(sample).is_some() {
+    if dotenv_keys(sample, false).is_some() {
         return Some("dotenv");
     }
     if unified_diff(sample) {
@@ -56,33 +56,30 @@ pub(crate) fn contains_chat_template_delimiter(content: &str) -> bool {
 
 /// Get dotenv keys without retaining values in derived metadata.
 ///
+/// # Arguments
+/// - `sample`: Bounded body to inspect.
+/// - `labeled`: An existing dotenv label also permits lowercase keys. Keep
+///   metadata empty on incomplete input instead of indexing the whole body.
+///
 /// # Returns
-/// Names in source order, or `None` for an unrecognized sample.
-pub(super) fn dotenv_keys(sample: &str) -> Option<Vec<&str>> {
+/// Names in source order, or `None` for an unrecognized, unlabeled sample.
+pub(super) fn dotenv_keys(sample: &str, labeled: bool) -> Option<Vec<&str>> {
     let mut keys = Vec::new();
-    let mut environment_name = false;
+    let mut environment_name = labeled;
     for line in sample.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let (key, value) = line.split_once('=')?;
+        let Some((key, value)) = line.split_once('=') else {
+            return labeled.then(Vec::new);
+        };
         if !key.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
             || !key
                 .bytes()
                 .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
+            || !dotenv_value(value)
         {
-            return None;
-        }
-        // A shell prefix such as FOO=bar cargo build is an invocation.
-        let value = value
-            .split_once(" #")
-            .map_or(value, |(value, _)| value)
-            .trim();
-        let quoted = value.chars().next().is_some_and(|quote| {
-            matches!(quote, '"' | '\'') && value.len() > 1 && value.ends_with(quote)
-        });
-        if !quoted && value.contains(char::is_whitespace) {
-            return None;
+            return labeled.then(Vec::new);
         }
         // Ordinary assignment expressions can have the same shape. An
         // uppercase environment name or a credential name is stronger evidence.
@@ -95,6 +92,30 @@ pub(super) fn dotenv_keys(sample: &str) -> Option<Vec<&str>> {
         keys.push(key);
     }
     environment_name.then_some(keys)
+}
+
+/// Allow a single value and an optional comment. A hash inside quotes is
+/// data, while extra words after the value can be a shell invocation.
+fn dotenv_value(value: &str) -> bool {
+    let trimmed = value.trim_start();
+    if trimmed.len() != value.len() && trimmed.starts_with('#') {
+        return true;
+    }
+    let mut chars = trimmed.chars();
+    let Some(quote @ ('"' | '\'')) = chars.next() else {
+        return trimmed
+            .split_once(char::is_whitespace)
+            .is_none_or(|(_, rest)| rest.trim_start().starts_with('#'));
+    };
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && quote == '"' {
+            chars.next();
+        } else if ch == quote {
+            let rest = chars.as_str().trim_start();
+            return rest.is_empty() || rest.starts_with('#');
+        }
+    }
+    false
 }
 
 /// Recognize paired file headers followed by a unified hunk.

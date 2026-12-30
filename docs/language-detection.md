@@ -135,7 +135,9 @@ The sidebar tooltip and metadata search use a handle of up to 48 characters. The
 
 Command operands and config values keep up to 24 characters. The parser strips surrounding quotes and a trailing comma. It stops at the first character outside letters, digits and `_ - . : / \\ ~ @ + ,`. This keeps the accents in `café-münchen-projekt`, leaves `ls *.txt` with just `ls`, and stops before assigned values, so `export API_KEY=...` gives `export API_KEY`.
 
-A command operand ends at whitespace. Config values can contain spaces, which collapse to one. For example, `name: My Project # prod` gives `name My Project`. The limit keeps whole words unless the first word alone is too long. Both limits count characters. Dotenv handles and terms use variable names only. The full body remains available through Body search.
+A command operand ends at whitespace. Config values can contain spaces, which collapse to one. For example, `name: My Project # prod` gives `name My Project`. The limit keeps whole words unless the first word alone is too long. Both limits count characters.
+
+Dotenv handles and terms use variable names only. For example, `SENSOR="Calibrated Value #1" # lab` contributes only `sensor`. When a paste labeled `dotenv` has an incomplete assignment or unsupported syntax, its handle and terms stay empty. Body search still covers the full text.
 
 ### Search terms
 

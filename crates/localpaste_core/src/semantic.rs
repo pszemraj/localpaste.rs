@@ -94,7 +94,8 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
     let sample = sample_prefix(content);
     // Environment assignments frequently hold credentials. Keep names
     // discoverable without copying their values into tooltips or metadata.
-    if let Some(keys) = formats::dotenv_keys(sample) {
+    let dotenv = language.is_some_and(|label| label.trim().eq_ignore_ascii_case("dotenv"));
+    if let Some(keys) = formats::dotenv_keys(sample, dotenv) {
         let key_text = keys.join(" ");
         let terms = extract_terms(&key_text, None);
         return DerivedMeta {
@@ -312,6 +313,7 @@ fn classify_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKi
             | "css"
             | "scss"
             | "sass"
+            | "dart"
             | "zig"
             | "lua"
             | "perl"

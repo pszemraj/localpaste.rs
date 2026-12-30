@@ -69,7 +69,7 @@ fn documents_rebuild_from_version_two_without_changing_canonical_content() {
 
 #[test]
 fn semantic_kinds_rebuild_from_prior_versions_and_survive_restart() {
-    for schema_version in [14, 15, 16, 17, 18, 19, 29, 30, 33, 34] {
+    for schema_version in [14, 15, 16, 17, 18, 19, 29, 30, 33, 34, 35] {
         assert_semantic_kinds_rebuild_and_survive_restart(schema_version);
     }
 }
