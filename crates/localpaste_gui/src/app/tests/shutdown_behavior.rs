@@ -240,14 +240,25 @@ fn await_saved_close(app: &mut LocalPasteApp, ctx: &egui::Context) {
 
 #[test]
 fn native_close_keeps_failed_body_or_metadata_available_for_repair() {
-    for metadata in [false, true] {
+    for (metadata, disconnect, combined) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
         let (mut harness, replies) = make_app_with_event_tx();
         let app = &mut harness.app;
         let ctx = egui::Context::default();
         if metadata {
             app.edit_tags = "waiting".into();
+            if combined {
+                app.edit_language = Some("rust".into());
+                app.edit_language_is_manual = true;
+            }
             app.refresh_metadata_dirty();
-        } else {
+        }
+        if !metadata || combined {
             set_active_content(app, "oversize");
             app.mark_dirty();
         }
@@ -257,17 +268,22 @@ fn native_close_keeps_failed_body_or_metadata_available_for_repair() {
             .commands
             .contains(&egui::ViewportCommand::CancelClose));
         assert_eq!(app.draft_status(), SaveStatus::Saving);
-        replies
-            .send(CoreEvent::Error {
-                source: if metadata {
-                    crate::backend::CoreErrorSource::SaveMetadata
-                } else {
-                    crate::backend::CoreErrorSource::SaveContent
-                },
-                message: "write failed".into(),
-            })
-            .unwrap();
+        if disconnect {
+            drop(replies);
+        } else {
+            replies
+                .send(CoreEvent::Error {
+                    source: if metadata {
+                        crate::backend::CoreErrorSource::SaveMetadata
+                    } else {
+                        crate::backend::CoreErrorSource::SaveContent
+                    },
+                    message: "write failed".into(),
+                })
+                .unwrap();
+        }
         let output = run_discovery_frame_once(app, &ctx, vec![]);
+        assert!(!app.save_in_flight && !app.metadata_save_in_flight);
         assert!(!output.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .contains(&egui::ViewportCommand::Close));
@@ -276,7 +292,8 @@ fn native_close_keeps_failed_body_or_metadata_available_for_repair() {
         assert!(app.save_failed);
         if metadata {
             assert_eq!(app.edit_tags, "waiting");
-        } else {
+        }
+        if !metadata || combined {
             assert_eq!(app.active_snapshot(), "oversize");
         }
         let saved = app.selected_paste.clone().unwrap();
@@ -292,6 +309,10 @@ fn native_close_keeps_failed_body_or_metadata_available_for_repair() {
         assert_eq!(app.edit_tags, saved.tags.join(", "));
         assert_eq!(app.draft_status(), SaveStatus::Saved);
         assert!(!app.save_failed);
+        let output = run_full_update_with_input(app, &ctx, native_close_input(vec![]));
+        assert!(!output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose));
     }
 }
 

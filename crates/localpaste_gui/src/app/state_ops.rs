@@ -218,6 +218,18 @@ impl LocalPasteApp {
         if self.backup_pending {
             self.finish_database_backup(Err("backend unavailable".into()));
         }
+        if self.save_in_flight || self.metadata_save_in_flight {
+            super::deferred_saves::rollback_deferred_save_dispatches(
+                self,
+                self.save_in_flight,
+                self.metadata_save_in_flight,
+            );
+            self.last_edit_at = None;
+            self.metadata_edit_at = None;
+            self.deferred_close_started_at = None;
+            self.save_failed = true;
+            self.notify("Save interrupted. Copy unsaved edits before closing.", None);
+        }
         if self.has_queued_editor_input() {
             self.deferred_close_started_at = None;
             self.notify(
