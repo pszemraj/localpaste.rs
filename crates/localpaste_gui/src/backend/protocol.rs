@@ -92,9 +92,9 @@ pub enum CoreCmd {
         right_text: String,
     },
     /// Back up the live store from a committed database snapshot.
-    BackupDatabase { db_path: String },
+    BackupDatabase,
     /// Open the configured backup directory in the system file manager.
-    OpenBackupLocation { db_path: String },
+    OpenBackupLocation,
     /// Gracefully stop the backend worker.
     ///
     /// When `flush` is true, the worker flushes pending database writes before

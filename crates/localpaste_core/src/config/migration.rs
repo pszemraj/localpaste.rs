@@ -95,10 +95,10 @@ impl Config {
             }
             return Ok(None);
         }
-        let manager = BackupManager::from_env(&self.db_path)?;
         let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(&self.db_path)?);
+        let manager = BackupManager::from_env(&guard)?;
         // Migration may have retired the file between discovery and locking.
-        let db = Database::open_locked(&self.db_path, guard)?;
+        let db = Database::open_locked(guard)?;
         manager.create_backup(&db.db).map(Some)
     }
 }
@@ -155,7 +155,7 @@ mod move_store {
                 return Err(storage(format!("{err}. Set DB_PATH to choose a store.")));
             }
             tracing::warn!("{err}. Continuing with '{}'", original.display());
-            Database::open_locked(&config.db_path, old_guard)
+            Database::open_locked(old_guard)
         };
         if original.is_symlink()
             || looks_like_legacy_sled_layout(old)?
@@ -248,7 +248,7 @@ mod move_store {
             tracing::info!("Resumed default store move to '{target_path}'");
         }
         drop(cache_guard);
-        Database::open_locked(target_path, guard)
+        Database::open_locked(guard)
     }
 
     /// Validate and sync the copy before making its persistent staging name visible.
@@ -484,7 +484,7 @@ mod tests {
             // Migration can also win after backup's file check, before its lock.
             let path = &stale_config.db_path;
             let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(path).unwrap());
-            assert!(Database::open_locked(path, guard).is_err());
+            assert!(Database::open_locked(guard).is_err());
             assert!(!old.join("data.redb").exists());
             drop(db);
 

@@ -10,12 +10,13 @@ use std::thread;
 ///
 /// # Arguments
 /// - `state`: Worker state containing the live database and reply channel.
-/// - `db_path`: Directory of the open store.
-pub(super) fn handle_backup_database(state: &mut WorkerState, db_path: String) {
-    let snapshot = BackupSnapshot::capture(&state.db.db);
+pub(super) fn handle_backup_database(state: &mut WorkerState) {
+    let snapshot = state.db.backup_manager().and_then(|manager| {
+        BackupSnapshot::capture(&state.db.db).map(|snapshot| (manager, snapshot))
+    });
     start_backup(state, move || {
         snapshot
-            .and_then(|snapshot| BackupManager::from_env(&db_path)?.write_snapshot(snapshot))
+            .and_then(|(manager, snapshot)| manager.write_snapshot(snapshot))
             .map_err(|error| error.to_string())
     });
 }
@@ -63,15 +64,15 @@ pub(super) fn join_backup(state: &mut WorkerState) {
 ///
 /// # Arguments
 /// - `state`: Worker state containing the reply channel.
-/// - `db_path`: Directory of the open store whose backups will be shown.
-pub(super) fn handle_open_backup_location(state: &WorkerState, db_path: String) {
+pub(super) fn handle_open_backup_location(state: &WorkerState) {
     let events = state.evt_tx.clone();
+    let manager = state.db.backup_manager().map_err(|error| error.to_string());
     // Some file managers keep their launcher alive while the window is open.
     // Wait on its process away from the database worker so saves keep running.
     let launcher = thread::Builder::new()
         .name("localpaste-open-backups".into())
         .spawn(move || {
-            if let Err(error) = open_backup_directory(&db_path) {
+            if let Err(error) = manager.and_then(open_backup_directory) {
                 send_error(
                     &events,
                     CoreErrorSource::Other,
@@ -88,8 +89,7 @@ pub(super) fn handle_open_backup_location(state: &WorkerState, db_path: String) 
     }
 }
 
-fn open_backup_directory(db_path: &str) -> Result<(), String> {
-    let manager = BackupManager::from_env(db_path).map_err(|error| error.to_string())?;
+fn open_backup_directory(manager: BackupManager) -> Result<(), String> {
     let path = std::path::absolute(manager.backup_dir()).map_err(|error| error.to_string())?;
     manager
         .prepare_backup_dir()

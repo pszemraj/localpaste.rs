@@ -2,7 +2,7 @@
 
 use localpaste_core::{
     config,
-    db::backup::BackupManager,
+    db::{backup::BackupManager, lock::acquire_owner_lock_for_lifetime},
     env::{env_lock, EnvGuard},
     Config,
 };
@@ -210,11 +210,10 @@ fn example_loads_and_reference_preserves_defaults() {
         config::paste_version_retention_limit_from_env().unwrap(),
         retention
     );
+    let guard = acquire_owner_lock_for_lifetime(&defaults.db_path).unwrap();
     assert_eq!(
-        BackupManager::from_env(&defaults.db_path)
-            .unwrap()
-            .backup_dir(),
-        dir.path()
+        BackupManager::from_env(&guard).unwrap().backup_dir(),
+        dir.path().canonicalize().unwrap()
     );
     // The core loader doesn't consume all GUI and feature-specific switches.
     let mut active = assignments(REFERENCE, false);

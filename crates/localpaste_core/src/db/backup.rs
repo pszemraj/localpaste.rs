@@ -6,6 +6,7 @@ use super::tables::{
     PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META, REDB_FILE_NAME,
 };
 use super::time_util::unix_timestamp_seconds;
+use super::{lock::OwnerLockGuard, Database};
 use crate::error::AppError;
 use redb::{ReadableDatabase, ReadableTable};
 use std::fs;
@@ -38,13 +39,29 @@ pub struct BackupManager {
     retention_limit: Option<NonZeroUsize>,
 }
 
+impl Database {
+    /// Resolve backup settings for the directory locked when this database opened.
+    ///
+    /// # Returns
+    /// A manager for the live store even if its original path was a symlink.
+    ///
+    /// # Errors
+    /// Returns an error for invalid backup settings or a handle without an owner lock.
+    pub fn backup_manager(&self) -> Result<BackupManager, AppError> {
+        let guard = self.owner_lock_guard.as_deref().ok_or_else(|| {
+            AppError::StorageMessage("Backups require a database owner lock".into())
+        })?;
+        BackupManager::from_env(guard)
+    }
+}
+
 impl BackupManager {
     /// Create a backup manager for the database path.
     ///
     /// # Returns
     /// A new [`BackupManager`] bound to `db_path`.
-    pub fn new(db_path: &str) -> Self {
-        Self::for_source_file(&Path::new(db_path).join(REDB_FILE_NAME))
+    pub fn new(db_path: impl AsRef<Path>) -> Self {
+        Self::for_source_file(&db_path.as_ref().join(REDB_FILE_NAME))
     }
 
     /// Create an in-place backup manager for a database file that may be staged for migration.
@@ -72,14 +89,14 @@ impl BackupManager {
     /// Without either setting, snapshots are written beside the database.
     ///
     /// # Arguments
-    /// - `db_path`: The database directory.
+    /// - `guard`: The lock identifying the source directory.
     ///
     /// # Returns
     /// A backup manager with the resolved location and retention limit.
     ///
     /// # Errors
-    /// Returns an error if a setting is invalid or the source path cannot be resolved.
-    pub fn from_env(db_path: &str) -> Result<Self, AppError> {
+    /// Returns an error if a setting is invalid or the destination cannot be resolved.
+    pub fn from_env(guard: &OwnerLockGuard) -> Result<Self, AppError> {
         const DIR: &str = "LOCALPASTE_BACKUP_DIR";
         const RETENTION: &str = "LOCALPASTE_BACKUP_RETENTION_LIMIT";
         let destination = optional_env(DIR)?;
@@ -90,16 +107,16 @@ impl BackupManager {
                 })
             })
             .transpose()?;
-        let mut manager = Self::new(db_path);
+        let source = &guard.db_dir;
+        let mut manager = Self::new(source);
         if destination.is_some() || retention_limit.is_some() {
-            let source = fs::canonicalize(db_path)
-                .map_err(|err| path_error("resolve backup source", Path::new(db_path), err))?;
             // Use the store's canonical location as its identity. Aliases share a
             // directory, while changing the store location starts a new backup series.
             let location = blake3::hash(source.as_os_str().as_encoded_bytes());
             let destination = destination
                 .map(crate::config::expand_tilde)
-                .unwrap_or_else(|| db_path.to_owned());
+                .map(PathBuf::from)
+                .unwrap_or_else(|| source.clone());
             let destination = std::path::absolute(&destination).map_err(|err| {
                 path_error("resolve backup destination", Path::new(&destination), err)
             })?;
@@ -336,6 +353,7 @@ fn path_error(action: &str, path: &Path, err: io::Error) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::{unix_timestamp_seconds, BackupManager, REDB_FILE_NAME};
+    use crate::db::lock::acquire_owner_lock_for_lifetime;
     use crate::db::paste::{CURRENT_PASTES_META_SCHEMA_VERSION, META_SCHEMA_VERSION_KEY};
     use crate::db::tables::{
         DELETED_PASTES, DELETED_PASTE_VERSIONS_CONTENT, DELETED_PASTE_VERSIONS_META, PASTES,
@@ -458,8 +476,8 @@ mod tests {
             let db_path = dir.path().join(name);
             fs::create_dir(&db_path).expect("create DB directory");
             let db = redb::Database::create(db_path.join(REDB_FILE_NAME)).expect("create DB");
-            let manager = BackupManager::from_env(db_path.to_str().expect("DB path"))
-                .expect("backup manager");
+            let guard = acquire_owner_lock_for_lifetime(db_path.to_str().unwrap()).unwrap();
+            let manager = BackupManager::from_env(&guard).expect("backup manager");
             assert_eq!(manager.backup_dir().parent(), Some(destination.as_path()));
             assert!(!manager.backup_dir().exists());
             (db, manager)
@@ -521,21 +539,22 @@ mod tests {
         let _dir = EnvGuard::remove("LOCALPASTE_BACKUP_DIR");
         let _limit = EnvGuard::remove("LOCALPASTE_BACKUP_RETENTION_LIMIT");
         let temp = TempDir::new().expect("temp dir");
-        let source = temp.path().to_str().expect("DB path");
-        let defaults = BackupManager::from_env(source).expect("backup config");
-        assert_eq!(defaults.backup_dir(), temp.path());
+        let source = acquire_owner_lock_for_lifetime(temp.path().to_str().unwrap()).unwrap();
+        let defaults = BackupManager::from_env(&source).expect("backup config");
+        let canonical = temp.path().canonicalize().unwrap();
+        assert_eq!(defaults.backup_dir(), canonical);
         assert_eq!(defaults.retention_limit, None);
         for invalid in ["", "0", "-1", "many"] {
             let _invalid = EnvGuard::set("LOCALPASTE_BACKUP_RETENTION_LIMIT", invalid);
-            assert!(BackupManager::from_env(source).is_err());
+            assert!(BackupManager::from_env(&source).is_err());
         }
         {
             let _invalid = EnvGuard::set("LOCALPASTE_BACKUP_DIR", " ");
-            assert!(BackupManager::from_env(source).is_err());
+            assert!(BackupManager::from_env(&source).is_err());
         }
         let _configured = EnvGuard::set("LOCALPASTE_BACKUP_RETENTION_LIMIT", "2");
-        let retention = BackupManager::from_env(source).expect("retention config");
-        assert_eq!(retention.backup_dir().parent(), Some(temp.path()));
+        let retention = BackupManager::from_env(&source).expect("retention config");
+        assert_eq!(retention.backup_dir().parent(), Some(canonical.as_path()));
         assert_eq!(
             retention.retention_limit.map(std::num::NonZeroUsize::get),
             Some(2)

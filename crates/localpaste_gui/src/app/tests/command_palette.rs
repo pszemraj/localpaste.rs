@@ -105,10 +105,7 @@ fn backup_palette_available_without_a_selection_and_waits_for_saves() {
     app.save_status = SaveStatus::Saved;
     app.metadata_save_in_flight = false;
     app.request_database_backup();
-    assert!(matches!(
-        recv_cmd(&harness.cmd_rx),
-        CoreCmd::BackupDatabase { db_path } if db_path == app.db_path
-    ));
+    assert!(matches!(recv_cmd(&harness.cmd_rx), CoreCmd::BackupDatabase));
     assert!(app.backup_pending);
     app.request_database_backup();
     assert!(harness.cmd_rx.is_empty());
@@ -124,7 +121,7 @@ fn backup_palette_available_without_a_selection_and_waits_for_saves() {
     app.open_backup_location();
     assert!(matches!(
         recv_cmd(&harness.cmd_rx),
-        CoreCmd::OpenBackupLocation { db_path } if db_path == app.db_path
+        CoreCmd::OpenBackupLocation
     ));
 }
 

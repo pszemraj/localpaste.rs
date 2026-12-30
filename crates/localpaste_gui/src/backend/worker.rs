@@ -422,12 +422,12 @@ fn dispatch_command(state: &mut WorkerState, search: &SearchWorker, cmd: CoreCmd
             folder::handle_delete_folder(state, id);
             true
         }
-        CoreCmd::BackupDatabase { db_path } => {
-            backup::handle_backup_database(state, db_path);
+        CoreCmd::BackupDatabase => {
+            backup::handle_backup_database(state);
             true
         }
-        CoreCmd::OpenBackupLocation { db_path } => {
-            backup::handle_open_backup_location(state, db_path);
+        CoreCmd::OpenBackupLocation => {
+            backup::handle_open_backup_location(state);
             true
         }
         CoreCmd::Shutdown { flush } => {

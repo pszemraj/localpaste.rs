@@ -2,7 +2,7 @@
 
 use anyhow::Context;
 use localpaste_core::DEFAULT_PORT;
-use localpaste_server::{config::Config, db::backup::BackupManager, serve_router, AppState};
+use localpaste_server::{config::Config, serve_router, AppState};
 use std::env::VarError;
 use std::net::SocketAddr;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -67,7 +67,8 @@ fn strict_bind_address(port: u16, allow_public_access: bool) -> anyhow::Result<S
 fn open_server_database(config: &mut Config) -> anyhow::Result<localpaste_server::Database> {
     let (database, db_exists_before_open) = config.open_database_with_status()?;
     if config.auto_backup && db_exists_before_open {
-        let result = BackupManager::from_env(&config.db_path)
+        let result = database
+            .backup_manager()
             .and_then(|manager| manager.create_backup(database.db.as_ref()));
         if let Err(err) = result {
             tracing::warn!("Failed to create auto-backup: {}", err);

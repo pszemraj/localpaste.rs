@@ -227,7 +227,7 @@ pub struct Database {
     pub db: Arc<RedbDatabase>,
     pub pastes: paste::PasteDb,
     pub folders: folder::FolderDb,
-    _owner_lock_guard: Option<Arc<lock::OwnerLockGuard>>,
+    owner_lock_guard: Option<Arc<lock::OwnerLockGuard>>,
     pub(crate) folder_txn_lock: Arc<Mutex<()>>,
 }
 
@@ -369,7 +369,7 @@ impl Database {
             pastes: paste::PasteDb::new(db.clone())?,
             folders: folder::FolderDb::new(db.clone())?,
             db,
-            _owner_lock_guard: owner_lock_guard,
+            owner_lock_guard,
             folder_txn_lock,
         })
     }
@@ -426,7 +426,7 @@ impl Database {
     pub fn share(&self) -> Result<Self, AppError> {
         Self::build_shared_handle(
             self.db.clone(),
-            self._owner_lock_guard.clone(),
+            self.owner_lock_guard.clone(),
             self.folder_txn_lock.clone(),
         )
     }
@@ -501,7 +501,7 @@ impl Database {
 
         let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(path)?);
         validate()?;
-        let db_file = db_dir.join(REDB_FILE_NAME);
+        let db_file = guard.db_dir.join(REDB_FILE_NAME);
         let existed = db_file.is_file();
         let db = Self::finish_open(&db_file, guard, RedbDatabase::create(&db_file), existed)?;
         Ok((db, existed))
@@ -510,7 +510,6 @@ impl Database {
     /// Open an existing store under its owner lock without creating a missing database.
     ///
     /// # Arguments
-    /// - `path`: Directory covered by the guard.
     /// - `guard`: Exclusive ownership of the store for the lifetime of the returned handle.
     ///
     /// # Returns
@@ -518,11 +517,8 @@ impl Database {
     ///
     /// # Errors
     /// Returns an error if the file disappeared, redb refuses it or startup repairs fail.
-    pub(crate) fn open_locked(
-        path: &str,
-        guard: Arc<lock::OwnerLockGuard>,
-    ) -> Result<Self, AppError> {
-        let db_file = Path::new(path).join(REDB_FILE_NAME);
+    pub(crate) fn open_locked(guard: Arc<lock::OwnerLockGuard>) -> Result<Self, AppError> {
+        let db_file = guard.db_dir.join(REDB_FILE_NAME);
         Self::open_locked_file(&db_file, guard)
     }
 

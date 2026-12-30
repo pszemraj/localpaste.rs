@@ -20,9 +20,7 @@ impl LocalPasteApp {
         } else if self.save_status == SaveStatus::Dirty || self.metadata_dirty {
             self.notify("Save your changes before backing up the database.", None);
         } else if self.send_backend_cmd_or_status(
-            CoreCmd::BackupDatabase {
-                db_path: self.db_path.clone(),
-            },
+            CoreCmd::BackupDatabase,
             "Backup failed: backend unavailable.",
         ) {
             self.backup_pending = true;
@@ -45,9 +43,7 @@ impl LocalPasteApp {
     /// Opens this store's backup directory in the desktop file manager.
     pub(super) fn open_backup_location(&mut self) {
         if self.send_backend_cmd_or_status(
-            CoreCmd::OpenBackupLocation {
-                db_path: self.db_path.clone(),
-            },
+            CoreCmd::OpenBackupLocation,
             "Could not open backup location: backend unavailable.",
         ) {
             self.set_status("Opening backup location...");
