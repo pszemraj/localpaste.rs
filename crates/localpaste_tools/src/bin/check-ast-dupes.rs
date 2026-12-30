@@ -169,6 +169,7 @@ fn run(args: Args) -> Result<(), String> {
     // Read module declarations before filtering tests so out-of-line helpers
     // inherit the same test-only context as their declaring module.
     let files = collect_rust_files(&scan_root, EXCLUDED_DIRS)?;
+    let file_count = files.len();
     let scan = scan_sources(&cwd, &scan_root, files, args.k, args.include_tests);
     let mut functions = scan.functions;
     let parse_errors = scan.parse_errors;
@@ -192,7 +193,7 @@ fn run(args: Args) -> Result<(), String> {
 
     println!(
         "scanned {} Rust files under {}",
-        count_unique_files(&functions),
+        file_count,
         normalize_path(args.root.as_path())
     );
     println!("parsed {} function-like bodies", functions.len());
@@ -213,6 +214,9 @@ fn run(args: Args) -> Result<(), String> {
                 parse_errors.len()
             ));
         }
+    }
+    if functions.is_empty() {
+        return Err("no function-like bodies in scan scope".into());
     }
 
     print_similarity_report(&functions, &duplicates, &args, ReportKind::Duplicate);
@@ -564,14 +568,6 @@ fn print_dead_report<F>(
             extra(finding)
         );
     }
-}
-
-fn count_unique_files(functions: &[FunctionInfo]) -> usize {
-    let mut seen: HashSet<&PathBuf> = HashSet::new();
-    for f in functions {
-        seen.insert(&f.file);
-    }
-    seen.len()
 }
 
 fn build_shingles(tokens: &[String], k: usize) -> HashSet<u64> {

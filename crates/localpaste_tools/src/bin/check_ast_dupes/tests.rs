@@ -92,9 +92,16 @@ fn parse_errors_fail_by_default_and_can_be_explicitly_allowed() {
         err
     );
 
-    let mut allow_args = base_args(root);
+    let mut allow_args = base_args(root.clone());
     allow_args.allow_parse_errors = true;
     run(allow_args).expect("allow-parse-errors should continue past parse failures");
+
+    fs::remove_file(root.join("good.rs")).expect("remove the sole parseable fixture");
+    let mut no_functions = base_args(root);
+    no_functions.allow_parse_errors = true;
+    assert!(run(no_functions)
+        .unwrap_err()
+        .contains("no function-like bodies"));
 }
 
 #[test]
@@ -196,7 +203,8 @@ fn test_module_context_applies_to_inline_and_external_helpers() {
 
     let mut args = base_args(root.clone());
     args.fail_on_findings = true;
-    run(args).expect("test-only helpers must not appear in the production audit");
+    let error = run(args).expect_err("production audit contains no eligible function bodies");
+    assert!(error.contains("no function-like bodies"));
     let files = collect_rust_files(&root, EXCLUDED_DIRS).expect("collect fixtures");
     let scan = scan_sources(temp.path(), &root, files.clone(), 5, false);
     assert!(scan.functions.is_empty());
@@ -207,10 +215,8 @@ fn test_module_context_applies_to_inline_and_external_helpers() {
     write_file(&root.join("unused.rs"), "fn unused_production_helper() {}");
     let mut args = base_args(root);
     args.fail_on_findings = true;
-    assert!(
-        run(args).is_err(),
-        "real unreferenced helpers must still fail"
-    );
+    let error = run(args).expect_err("real unreferenced helpers must still fail");
+    assert!(error.contains("findings detected"));
 }
 
 #[test]

@@ -77,7 +77,7 @@ python -m unittest discover -s .github/scripts -p 'test_*.py'
 python .github/scripts/validate_workflow.py .github/workflows
 ```
 
-Use Python 3.11, PyYAML and `yamllint` to match the workflow's lint job. Bash enables shell syntax checks. The validator reports when it skips those checks because Bash is unavailable.
+Use Python 3.11, PyYAML and `yamllint` to match the workflow's lint job. Bash is required to validate workflows with Bash run blocks. Pass a workflow file or a directory containing workflows.
 
 ## Server and CLI smoke test
 
@@ -188,11 +188,11 @@ The database and logs remain under `target/` for inspection. If Cargo uses a cus
 
 ### `generate-test-data`
 
-Use a disposable store. This tool writes paste and folder data. Choose a directory with `--db-path` or `DB_PATH`. A blank `DB_PATH` is invalid. Without either setting the tool requires `--allow-default-db` to use the default. An explicit path can still name your real store. Clearing requires both `--clear` and `--yes`.
+Use a disposable store. This tool writes paste and folder data. Choose a directory with `--db-path` or `DB_PATH`. A blank `DB_PATH` is invalid. Current and former platform store directories require `--allow-default-db`, including when supplied explicitly. Clearing requires both `--clear` and `--yes`.
 
 ### `check-loc`
 
-Both thresholds must be positive and `--warn-lines` cannot exceed `--max-lines`. `--root` must name an existing directory. Policy violations, malformed exception registries and stale exception paths produce a nonzero exit status.
+Both thresholds must be positive and `--warn-lines` cannot exceed `--max-lines`. `--root` must name an existing directory containing Rust source. Policy violations, malformed exception registries and stale exception paths produce a nonzero exit status.
 
 ### `check-ast-dupes`
 
@@ -205,5 +205,5 @@ Both thresholds must be positive and `--warn-lines` cannot exceed `--max-lines`.
   - `tests/` path segments are relative to `--root`. An ancestor directory named `tests` does not hide production files
   - recognized callback paths in attribute arguments (for example, Clap `value_parser` and Serde callback values) count as usage. The audit does not expand procedural macros
 - Set both thresholds in `[0.0, 1.0]`, with `--near-miss-threshold` at most `--threshold`. Use positive values for `--k` and `--min-nodes` and an existing directory for `--root`.
-- Parse errors fail the run even in excluded test files. `--allow-parse-errors` permits partial results.
+- Parse errors fail the run even in excluded test files. `--allow-parse-errors` permits partial results if the scan still finds function bodies.
 - `--fail-on-findings` fails on duplicates, near misses, likely dead code or candidates for narrower visibility.

@@ -16,7 +16,7 @@ use walkdir::WalkDir;
 /// Source paths sorted by native path order.
 ///
 /// # Errors
-/// Returns a diagnostic with the failed traversal path on I/O failure.
+/// Returns a diagnostic if traversal fails or the scan contains no Rust files.
 pub(super) fn collect_rust_files(
     root: &Path,
     excluded_dirs: &[&str],
@@ -33,8 +33,32 @@ pub(super) fn collect_rust_files(
             files.push(entry.into_path());
         }
     }
+    if files.is_empty() {
+        return Err(format!(
+            "no Rust source files found under {}",
+            root.display()
+        ));
+    }
     files.sort();
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_scan_with_no_eligible_source_files() {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let root = temp.path();
+        let fixtures = root.join("excluded");
+        std::fs::create_dir(&fixtures).expect("excluded directory");
+        std::fs::write(fixtures.join("fixture.rs"), "fn fixture() {}").expect("Rust fixture");
+        std::fs::write(root.join("README.md"), "# Outline").expect("non-Rust file");
+        let error = collect_rust_files(root, &["excluded"]).expect_err("empty selection must fail");
+        assert!(error.contains("no Rust source files found"));
+        assert_eq!(collect_rust_files(root, &[]).unwrap().len(), 1);
+    }
 }
 
 /// Render a source path with forward slashes.
