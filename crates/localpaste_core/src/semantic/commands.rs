@@ -619,13 +619,11 @@ pub(super) fn setup_command_is_valid(
 /// # Returns
 /// The command after a shell prompt, or an empty string for a prompt alone.
 pub(super) fn strip_shell_prompt(line: &str) -> &str {
-    if matches!(line, "$" | "%" | ">") {
-        return "";
+    match line.strip_prefix(['$', '%', '>']) {
+        Some("") => "",
+        Some(rest) => rest.strip_prefix(' ').unwrap_or(line),
+        None => line,
     }
-    line.strip_prefix("$ ")
-        .or_else(|| line.strip_prefix("% "))
-        .or_else(|| line.strip_prefix("> "))
-        .unwrap_or(line)
 }
 
 /// Recognize quoting, operators, paths, or options establishing shell structure.
