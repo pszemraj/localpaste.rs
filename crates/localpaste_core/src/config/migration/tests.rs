@@ -206,6 +206,31 @@ fn locked_source_blocks_migration_and_unwritable_destination_preserves_source() 
 #[test]
 fn cache_move_never_replaces_a_missing_store_or_its_last_backup() {
     with_cache_store(|old, new, _| {
+        let external = tempfile::tempdir().unwrap();
+        let _destination =
+            EnvGuard::set("LOCALPASTE_BACKUP_DIR", external.path().to_str().unwrap());
+        let db = Database::new(old.to_str().unwrap()).unwrap();
+        let backup = db.backup_manager().unwrap().create_backup(&db.db).unwrap();
+        drop(db);
+        fs::rename(old, old.with_file_name("unavailable")).unwrap();
+        let err = api_addr_file_path_from_env_or_default().unwrap_err();
+        assert!(err.contains(&backup), "{err}");
+        assert!(Config::from_env().is_err());
+        assert!(!new.exists());
+        assert!(!old.exists());
+        assert!(Path::new(&backup).is_file());
+    });
+    with_cache_store(|old, new, _| {
+        let volume = old.with_file_name("volume");
+        fs::rename(old, &volume).unwrap();
+        std::os::unix::fs::symlink(&volume, old).unwrap();
+        assert_eq!(Path::new(&Config::from_env().unwrap().db_path), old);
+        fs::rename(volume, old.with_file_name("unavailable")).unwrap();
+        assert!(api_addr_file_path_from_env_or_default().is_err());
+        assert!(Config::from_env().is_err());
+        assert!(!new.exists());
+    });
+    with_cache_store(|old, new, _| {
         let backup = old.join("data.redb.backup.123.redb");
         fs::rename(old.join(REDB_FILE_NAME), &backup).unwrap();
         fs::remove_file(old.join(crate::DB_OWNER_LOCK_FILE_NAME)).unwrap();

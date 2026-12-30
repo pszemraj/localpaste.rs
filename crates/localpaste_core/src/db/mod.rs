@@ -444,12 +444,27 @@ pub(crate) fn check_for_missing_store(db_dir: &Path) -> Result<(), AppError> {
             db_dir.join(REDB_FILE_NAME).display(), path.display()
         ))
     };
-    for entry in db_dir.read_dir().map_err(|error| {
-        AppError::StorageMessage(format!(
-            "Could not inspect database directory '{}': {error}",
-            db_dir.display()
-        ))
-    })? {
+    if let Some(path) = backup::BackupManager::previous_snapshot(db_dir)? {
+        return Err(missing(&path));
+    }
+    let entries = match db_dir.read_dir() {
+        Ok(entries) => entries,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(())
+        }
+        Err(error) => {
+            return Err(AppError::StorageMessage(format!(
+                "Could not inspect database directory '{}': {error}",
+                db_dir.display()
+            )))
+        }
+    };
+    for entry in entries {
         let entry = entry.map_err(|error| AppError::StorageMessage(error.to_string()))?;
         let name = entry.file_name();
         if name == crate::DB_OWNER_LOCK_FILE_NAME
@@ -473,9 +488,6 @@ pub(crate) fn check_for_missing_store(db_dir: &Path) -> Result<(), AppError> {
         {
             return Err(missing(&entry.path()));
         }
-    }
-    if let Some(path) = backup::BackupManager::previous_snapshot(db_dir)? {
-        return Err(missing(&path));
     }
     Ok(())
 }

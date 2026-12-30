@@ -160,11 +160,21 @@ pub(super) fn default_db_path() -> Result<String, String> {
 
 #[cfg(not(windows))]
 fn check_empty_directory(path: &Path) -> Result<(), String> {
-    if path.is_dir() {
-        let dir = path.canonicalize().map_err(|e| e.to_string())?;
-        crate::db::check_for_missing_store(&dir).map_err(|e| e.to_string())?;
+    // Backup series use the canonical store location. Resolve the surviving
+    // parent when a cache cleaner has removed the directory itself.
+    for parent in path.ancestors() {
+        if let Ok(mut dir) = parent.canonicalize() {
+            dir.extend(path.strip_prefix(parent).map_err(|e| e.to_string())?.iter());
+            return crate::db::check_for_missing_store(&dir).map_err(|e| e.to_string());
+        }
+        if parent.is_symlink() {
+            return Err(format!(
+                "Cannot resolve database link '{}'. Restore its target or set DB_PATH to your active store.",
+                parent.display()
+            ));
+        }
     }
-    Ok(())
+    crate::db::check_for_missing_store(&resolve_location(path)).map_err(|e| e.to_string())
 }
 
 fn select_default_store() -> Result<String, String> {
