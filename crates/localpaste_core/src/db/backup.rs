@@ -15,6 +15,22 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use tempfile::TempPath;
 
+/// A read transaction pinned at the point a backup was requested.
+pub struct BackupSnapshot(redb::ReadTransaction);
+
+impl BackupSnapshot {
+    /// Pin the committed tables before accepting subsequent writes.
+    ///
+    /// # Returns
+    /// A snapshot that can be copied on another thread.
+    ///
+    /// # Errors
+    /// Returns the database error if a read transaction cannot start.
+    pub fn capture(db: &redb::Database) -> Result<Self, AppError> {
+        Ok(Self(db.begin_read()?))
+    }
+}
+
 /// Backup manager for a database path.
 pub struct BackupManager {
     db_file_path: PathBuf,
@@ -102,6 +118,17 @@ impl BackupManager {
     /// # Errors
     /// Returns an error when a storage operation or backup publication fails.
     pub fn create_backup(&self, db: &redb::Database) -> Result<String, AppError> {
+        self.write_snapshot(BackupSnapshot::capture(db)?)
+    }
+
+    /// Write an already captured backup, releasing its read transaction before publication.
+    ///
+    /// # Returns
+    /// The published path, or an empty string if the source file is absent.
+    ///
+    /// # Errors
+    /// Returns an error on storage or publication failure.
+    pub fn write_snapshot(&self, snapshot: BackupSnapshot) -> Result<String, AppError> {
         if !self.db_file_path.exists() {
             return Ok(String::new());
         }
@@ -115,7 +142,7 @@ impl BackupManager {
             })?;
         let staged = TempPath::from_path(staging_dir.path().join(REDB_FILE_NAME));
 
-        let source_read = db.begin_read()?;
+        let BackupSnapshot(source_read) = snapshot;
         let backup_db = redb::Database::create(&staged)?;
         let backup_write = backup_db.begin_write()?;
         Self::copy_table(&source_read, &backup_write, PASTES)?;

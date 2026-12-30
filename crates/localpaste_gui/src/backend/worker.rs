@@ -184,6 +184,7 @@ impl BackendHandle {
 
 struct WorkerState {
     db: Database,
+    backup: Option<thread::JoinHandle<()>>,
     evt_tx: Sender<CoreEvent>,
     max_paste_size: usize,
     locks: Arc<PasteLockManager>,
@@ -422,7 +423,7 @@ fn dispatch_command(state: &mut WorkerState, search: &SearchWorker, cmd: CoreCmd
             true
         }
         CoreCmd::BackupDatabase { db_path } => {
-            backup::handle_backup_database(state, &db_path);
+            backup::handle_backup_database(state, db_path);
             true
         }
         CoreCmd::OpenBackupLocation { db_path } => {
@@ -430,6 +431,7 @@ fn dispatch_command(state: &mut WorkerState, search: &SearchWorker, cmd: CoreCmd
             true
         }
         CoreCmd::Shutdown { flush } => {
+            backup::join_backup(state);
             let flush_result = if flush {
                 state.db.flush().map_err(|err| err.to_string())
             } else {
@@ -571,6 +573,7 @@ fn spawn_interactive_backend(
             localpaste_core::detection::prewarm();
             let mut state = WorkerState {
                 db,
+                backup: None,
                 evt_tx,
                 max_paste_size,
                 locks,
@@ -593,6 +596,7 @@ fn spawn_interactive_backend(
                     Err(RecvTimeoutError::Timeout) => {}
                 }
             }
+            backup::join_backup(&mut state);
         })
         .expect("spawn backend thread");
 

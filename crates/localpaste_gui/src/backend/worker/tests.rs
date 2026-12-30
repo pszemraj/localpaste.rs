@@ -18,6 +18,7 @@ fn make_state() -> TestWorkerState {
         _dir: dir,
         state: WorkerState {
             db,
+            backup: None,
             evt_tx,
             max_paste_size: 10 * 1024 * 1024,
             locks: Arc::new(PasteLockManager::default()),
@@ -62,6 +63,28 @@ fn stage_deleted_paste(worker: &mut TestWorkerState, id: &str, evicted: Option<&
         }
         other => panic!("expected undoable PasteDeleted event, got {:?}", other),
     }
+}
+
+#[test]
+fn selection_does_not_wait_for_backup_publication() {
+    let mut worker = make_state();
+    let paste = Paste::new("current body".into(), "Live".into());
+    worker.state.db.pastes.create(&paste).unwrap();
+    let (release, wait) = unbounded();
+    backup::start_backup(&mut worker.state, move || {
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        Ok("snapshot".into())
+    });
+    paste::handle_get_paste(&mut worker.state, paste.id.clone(), 1);
+    assert!(
+        matches!(worker.evt_rx.try_recv(), Ok(CoreEvent::PasteLoaded { paste: loaded, .. }) if loaded.id == paste.id)
+    );
+    release.send(()).unwrap();
+    backup::join_backup(&mut worker.state);
+    assert!(matches!(
+        worker.evt_rx.try_recv(),
+        Ok(CoreEvent::DatabaseBackupFinished { result: Ok(_) })
+    ));
 }
 
 #[test]
