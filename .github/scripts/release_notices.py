@@ -103,10 +103,16 @@ def build_notices(packages: list[dict], assets: Path, target: str) -> str:
             report.extend(("The crate archive did not include a separate license text.", ""))
         for file in files:
             add_file(report, f"{name}/{file.name}", file.read_bytes(), seen)
-    for font, filename in (("0xProto", "LICENSE"), ("NotoEmoji", "OFL.txt")):
+    for font, asset_name, license_name in (
+        ("0xProto", "0xProto-Regular-NL.ttf", "LICENSE"),
+        ("NotoEmoji", "NotoEmoji.ttf", "OFL.txt"),
+    ):
+        directory = Path("fonts") / font
+        if not (assets / directory / asset_name).is_file():
+            continue
         report.append(f"{font} font")
-        path = f"fonts/{font}/{filename}"
-        add_file(report, f"assets/{path}", (assets / path).read_bytes())
+        path = directory / license_name
+        add_file(report, f"assets/{path.as_posix()}", (assets / path).read_bytes())
     if ort_sys := next((pkg for pkg in packages if pkg["name"] == "ort-sys"), None):
         add_onnx_runtime(report, ort_sys)
     if target.endswith("-windows-msvc"):

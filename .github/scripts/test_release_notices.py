@@ -25,12 +25,6 @@ class ReleaseNoticesTests(unittest.TestCase):
             (root / "library/terms.txt").write_text("library license from manifest")
             (root / "library/NOTICE").write_text("library standalone notice")
             (root / "leaf/LICENSE-MIT").write_text("leaf MIT license")
-            font = root / "assets/fonts/0xProto"
-            font.mkdir(parents=True)
-            (font / "LICENSE").write_text("fixture font license")
-            emoji = font.parent / "NotoEmoji"
-            emoji.mkdir()
-            (emoji / "OFL.txt").write_text("emoji font license")
             graph = {
                 "localpaste_gui": [("localpaste_core", None), ("test-only", "dev"), ("build-only", "build")],
                 "localpaste_core": [("library", None)],
@@ -47,8 +41,37 @@ class ReleaseNoticesTests(unittest.TestCase):
             self.assertEqual([package["name"] for package in included], ["leaf", "library"])
             notice = release_notices.build_notices(included, root / "assets", "x86_64-pc-windows-msvc")
             for text in ("library license from manifest", "library standalone notice", "leaf MIT license",
-                         "fixture font license", "emoji font license", "Microsoft Visual C++ Runtime DLLs"):
+                         "Microsoft Visual C++ Runtime DLLs"):
                 self.assertIn(text, notice)
+
+    def test_requires_license_for_each_bundled_font(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            packages = [{"name": "library", "version": "0.1.0", "license": "MIT",
+                         "license_file": None, "manifest_path": str(root / "Cargo.toml"),
+                         "repository": None}]
+            assets = root / "assets"
+            proto = assets / "fonts/0xProto"
+            proto.mkdir(parents=True)
+            (proto / "0xProto-Regular-NL.ttf").touch()
+            (proto / "LICENSE").write_text("0xProto font license")
+            target = "aarch64-apple-darwin"
+
+            notice = release_notices.build_notices(packages, assets, target)
+            self.assertIn("0xProto font license", notice)
+            self.assertNotIn("NotoEmoji", notice)
+
+            emoji = assets / "fonts/NotoEmoji"
+            emoji.mkdir()
+            (emoji / "NotoEmoji.ttf").touch()
+            with self.assertRaises(FileNotFoundError) as error:
+                release_notices.build_notices(packages, assets, target)
+            self.assertEqual(error.exception.filename, str(emoji / "OFL.txt"))
+
+            (emoji / "OFL.txt").write_text("emoji font license")
+            notice = release_notices.build_notices(packages, assets, target)
+            self.assertIn("0xProto font license", notice)
+            self.assertIn("emoji font license", notice)
 
     def test_pinned_onnx_notices_reject_runtime_version_mismatch(self):
         with tempfile.TemporaryDirectory() as directory:
