@@ -128,8 +128,8 @@ impl LocalPasteApp {
         if self.block_discarding_queued_input() {
             return false;
         }
-        if self.picker_delete_transition_active() {
-            self.set_picker_delete_transition_blocked_status();
+        if self.selected_delete_transition_active() {
+            self.set_selected_delete_transition_blocked_status();
             return false;
         }
         if !self.ensure_selected_paste_for_version_modal() {
@@ -167,7 +167,9 @@ impl LocalPasteApp {
     /// # Returns
     /// `true` when modal ownership or restore fencing must block editor shortcuts.
     pub(super) fn editor_shortcuts_blocked(&self) -> bool {
-        self.restore_transition_active() || self.keyboard_overlay_open()
+        self.restore_transition_active()
+            || self.selected_delete_transition_active()
+            || self.keyboard_overlay_open()
     }
 
     /// Reconciles deferred selection and visible selection after version ownership ends.
@@ -346,8 +348,8 @@ impl LocalPasteApp {
     pub(super) fn selection_transition_block_reason(&self) -> Option<&'static str> {
         if self.restore_transition_active() {
             Some(RESTORE_TRANSITION_BLOCKED_STATUS)
-        } else if self.picker_delete_transition_active() {
-            Some(super::delete_flow::PICKER_DELETE_TRANSITION_BLOCKED_STATUS)
+        } else if self.selected_delete_transition_active() {
+            Some(super::delete_flow::SELECTED_DELETE_TRANSITION_BLOCKED_STATUS)
         } else if self.version_overlay_open() {
             Some(VERSION_OVERLAY_SELECTION_BLOCKED_STATUS)
         } else {
@@ -367,8 +369,8 @@ impl LocalPasteApp {
     pub(super) fn mutation_shortcut_block_reason(&self) -> Option<&'static str> {
         if let Some(reason) = self.save_block_reason() {
             Some(reason)
-        } else if self.picker_delete_transition_active() {
-            Some(super::delete_flow::PICKER_DELETE_TRANSITION_BLOCKED_STATUS)
+        } else if self.selected_delete_transition_active() {
+            Some(super::delete_flow::SELECTED_DELETE_TRANSITION_BLOCKED_STATUS)
         } else if self.version_overlay_open() {
             Some(VERSION_OVERLAY_MUTATION_BLOCKED_STATUS)
         } else {

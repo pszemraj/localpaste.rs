@@ -187,8 +187,8 @@ impl LocalPasteApp {
     /// # Returns
     /// `true` when selection was applied or successfully deferred, otherwise `false`.
     pub(in crate::app) fn select_paste(&mut self, id: String) -> bool {
-        if self.picker_delete_transition_active() {
-            self.set_picker_delete_transition_blocked_status();
+        if self.selected_delete_transition_active() {
+            self.set_selected_delete_transition_blocked_status();
             return false;
         }
         // Detached version workflows own the current subject paste; switching away would

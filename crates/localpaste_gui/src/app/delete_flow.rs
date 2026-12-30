@@ -1,14 +1,14 @@
 //! Delete workflows that must coordinate with local editor save state.
 
-use super::{LocalPasteApp, PickerDeleteTransition, SaveStatus};
+use super::{LocalPasteApp, SaveStatus, SelectedDeleteTransition};
 use crate::backend::CoreCmd;
 
 /// Status explaining why discovery retains input during a selected-paste delete.
-pub(super) const PICKER_DELETE_TRANSITION_BLOCKED_STATUS: &str =
+pub(super) const SELECTED_DELETE_TRANSITION_BLOCKED_STATUS: &str =
     "Finishing deletion before returning to the editor...";
 
-/// Backend result that can complete a pending picker deletion.
-pub(super) enum PickerDeleteOutcome {
+/// Backend result that can complete a pending deletion of the selected paste.
+pub(super) enum SelectedDeleteOutcome {
     Delete,
     Replacement,
     Missing,
@@ -25,8 +25,8 @@ impl LocalPasteApp {
     pub(super) fn apply_paste_deleted(&mut self, id: &str) -> bool {
         let deleted_index = self.pastes.iter().position(|paste| paste.id == id);
         let was_selected = self.selected_id.as_deref() == Some(id);
-        let picker_delete_transition =
-            self.take_picker_delete_transition(id, PickerDeleteOutcome::Delete);
+        let selected_delete_transition =
+            self.take_selected_delete_transition(id, SelectedDeleteOutcome::Delete);
         let requested_replacement_id = self
             .pending_selection_id
             .clone()
@@ -47,12 +47,12 @@ impl LocalPasteApp {
             });
             self.clear_selection();
             if let Some(replacement_id) = replacement_id.filter(|_| !self.creating_editor()) {
-                let transition = picker_delete_transition.map(|mut transition| {
+                let transition = selected_delete_transition.map(|mut transition| {
                     transition.replacement_id = Some(replacement_id.clone());
                     transition
                 });
                 if self.select_paste(replacement_id) && transition.is_some() {
-                    self.picker_delete_transition = transition;
+                    self.selected_delete_transition = transition;
                 }
             }
         }
@@ -60,28 +60,28 @@ impl LocalPasteApp {
         was_selected
     }
 
-    /// Whether a selected-picker delete still owns keyboard and selection state.
+    /// Whether a selected-paste delete still owns keyboard and selection state.
     ///
     /// # Returns
     /// `true` until the accepted delete and replacement load have settled.
-    pub(super) fn picker_delete_transition_active(&self) -> bool {
-        self.picker_delete_transition.is_some()
+    pub(super) fn selected_delete_transition_active(&self) -> bool {
+        self.selected_delete_transition.is_some()
     }
 
     /// Starts the ownership fence for a selected paste deleted from the picker.
-    pub(super) fn begin_picker_delete_transition(&mut self, deleted_id: String) {
-        self.picker_delete_transition = Some(PickerDeleteTransition {
+    fn begin_selected_delete_transition(&mut self, deleted_id: String) {
+        self.selected_delete_transition = Some(SelectedDeleteTransition {
             deleted_id,
             replacement_id: None,
         });
     }
 
-    /// Reports the shared status while the selected-picker delete is settling.
-    pub(super) fn set_picker_delete_transition_blocked_status(&mut self) {
-        self.notify(PICKER_DELETE_TRANSITION_BLOCKED_STATUS, None);
+    /// Reports the shared status while the selected-paste delete is settling.
+    pub(super) fn set_selected_delete_transition_blocked_status(&mut self) {
+        self.notify(SELECTED_DELETE_TRANSITION_BLOCKED_STATUS, None);
     }
 
-    /// Ends a picker delete transition when the outcome matches its target.
+    /// Ends a selected-paste delete transition when the outcome matches its target.
     ///
     /// # Arguments
     /// - `id`: Paste named in the result.
@@ -89,26 +89,26 @@ impl LocalPasteApp {
     ///
     /// # Returns
     /// The completed transition so a successful delete can hand off to a replacement.
-    pub(super) fn take_picker_delete_transition(
+    pub(super) fn take_selected_delete_transition(
         &mut self,
         id: &str,
-        outcome: PickerDeleteOutcome,
-    ) -> Option<PickerDeleteTransition> {
+        outcome: SelectedDeleteOutcome,
+    ) -> Option<SelectedDeleteTransition> {
         let matches = self
-            .picker_delete_transition
+            .selected_delete_transition
             .as_ref()
             .is_some_and(|transition| {
                 let replacement = transition.replacement_id.as_deref();
                 match outcome {
-                    PickerDeleteOutcome::Delete => transition.deleted_id == id,
-                    PickerDeleteOutcome::Replacement => replacement == Some(id),
-                    PickerDeleteOutcome::Missing => {
+                    SelectedDeleteOutcome::Delete => transition.deleted_id == id,
+                    SelectedDeleteOutcome::Replacement => replacement == Some(id),
+                    SelectedDeleteOutcome::Missing => {
                         replacement.unwrap_or(&transition.deleted_id) == id
                     }
                 }
             });
         if matches {
-            self.picker_delete_transition.take()
+            self.selected_delete_transition.take()
         } else {
             None
         }
@@ -132,10 +132,18 @@ impl LocalPasteApp {
             self.set_restore_transition_blocked_status();
             return false;
         }
-        if self.delete_requires_selected_flush(id.as_str()) {
-            return self.queue_delete_after_selected_flush(id);
+        let selected = self.selected_id.as_deref() == Some(&id);
+        let accepted = if self.delete_requires_selected_flush(&id) {
+            self.queue_delete_after_selected_flush(id.clone())
+        } else {
+            self.dispatch_delete_paste(id.clone())
+        };
+        // The delete can commit before the next frame. A later edit could
+        // reach neither the deleted row nor its already staged Undo snapshot.
+        if accepted && selected {
+            self.begin_selected_delete_transition(id);
         }
-        self.dispatch_delete_paste(id)
+        accepted
     }
 
     /// Dispatches a delete whose user intent and prerequisite saves were already accepted.
@@ -165,7 +173,7 @@ impl LocalPasteApp {
         self.pending_delete_id = Some(id.clone());
         if !self.dispatch_deferred_saves() {
             self.pending_delete_id = None;
-            let _ = self.take_picker_delete_transition(&id, PickerDeleteOutcome::Delete);
+            let _ = self.take_selected_delete_transition(&id, SelectedDeleteOutcome::Delete);
             self.notify(
                 "Delete canceled because current paste could not be saved.",
                 None,
@@ -191,7 +199,7 @@ impl LocalPasteApp {
         // every GUI-owned selected-paste buffer has been persisted.
         if self.selected_id.as_deref() != Some(paste_id.as_str()) {
             self.pending_delete_id = None;
-            let _ = self.take_picker_delete_transition(&paste_id, PickerDeleteOutcome::Delete);
+            let _ = self.take_selected_delete_transition(&paste_id, SelectedDeleteOutcome::Delete);
             self.notify("Delete canceled because the selected paste changed.", None);
             return;
         }
@@ -205,7 +213,7 @@ impl LocalPasteApp {
         }
         self.pending_delete_id = None;
         if !self.dispatch_delete_paste(paste_id.clone()) {
-            let _ = self.take_picker_delete_transition(&paste_id, PickerDeleteOutcome::Delete);
+            let _ = self.take_selected_delete_transition(&paste_id, SelectedDeleteOutcome::Delete);
         }
     }
 }

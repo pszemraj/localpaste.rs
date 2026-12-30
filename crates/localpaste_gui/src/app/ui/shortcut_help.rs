@@ -268,11 +268,11 @@ impl LocalPasteApp {
         if egui::Popup::is_any_open(ctx) {
             return false;
         }
-        if self.picker_delete_transition_active() {
+        if self.selected_delete_transition_active() {
             ctx.input_mut(|input| {
                 input.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
             });
-            self.set_picker_delete_transition_blocked_status();
+            self.set_selected_delete_transition_blocked_status();
             return true;
         }
         self.command_palette_open = false;
@@ -350,8 +350,8 @@ impl LocalPasteApp {
 
     /// Open shortcut help as the sole keyboard-owning discovery surface.
     pub(in crate::app) fn open_shortcut_help(&mut self, ctx: &egui::Context) {
-        if self.picker_delete_transition_active() {
-            self.set_picker_delete_transition_blocked_status();
+        if self.selected_delete_transition_active() {
+            self.set_selected_delete_transition_blocked_status();
             return;
         }
         if self.shortcut_help_open {
@@ -369,8 +369,8 @@ impl LocalPasteApp {
 
     /// Dismiss help and return keyboard ownership to the input that opened it.
     pub(in crate::app) fn close_shortcut_help(&mut self, ctx: &egui::Context) {
-        if self.picker_delete_transition_active() {
-            self.set_picker_delete_transition_blocked_status();
+        if self.selected_delete_transition_active() {
+            self.set_selected_delete_transition_blocked_status();
             return;
         }
         self.shortcut_help_open = false;

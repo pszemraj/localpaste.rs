@@ -538,14 +538,13 @@ impl LocalPasteApp {
     /// - `ctx`: Context used to restore the originating input's focus.
     /// - `id`: Paste being deleted.
     pub(crate) fn send_palette_delete(&mut self, ctx: &egui::Context, id: String) {
-        if self.picker_delete_transition_active() {
-            self.set_picker_delete_transition_blocked_status();
+        if self.selected_delete_transition_active() {
+            self.set_selected_delete_transition_blocked_status();
             return;
         }
         let deleting_selected = self.selected_id.as_deref() == Some(id.as_str());
-        if self.send_delete_paste(id.clone()) {
+        if self.send_delete_paste(id) {
             if deleting_selected {
-                self.begin_picker_delete_transition(id);
                 // The editor is about to be removed asynchronously. Keep typing in
                 // the picker rather than accepting edits into that doomed buffer.
                 self.focus_editor_next = false;
@@ -563,8 +562,8 @@ impl LocalPasteApp {
 
     /// Opens the selected palette result in the main editor view.
     pub(crate) fn open_palette_selection(&mut self, id: String) {
-        if self.picker_delete_transition_active() {
-            self.set_picker_delete_transition_blocked_status();
+        if self.selected_delete_transition_active() {
+            self.set_selected_delete_transition_blocked_status();
             return;
         }
         // The selected target can still be loading or between replay

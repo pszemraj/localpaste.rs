@@ -144,7 +144,7 @@ pub(crate) struct LocalPasteApp {
     /// startup; cleared when the sidebar selection, search query, or filters change.
     picker_selection_pin: Option<String>,
     pending_delete_id: Option<String>,
-    picker_delete_transition: Option<PickerDeleteTransition>,
+    selected_delete_transition: Option<SelectedDeleteTransition>,
     clipboard_outgoing: Option<String>,
     active_buffer_epoch: u64,
     virtual_editor_buffer: RopeBuffer,
@@ -282,9 +282,9 @@ enum PaletteCopyAction {
     Fenced(String),
 }
 
-/// Selected-picker delete ownership retained through its replacement load.
+/// Selected-paste delete ownership retained through its replacement load.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PickerDeleteTransition {
+struct SelectedDeleteTransition {
     deleted_id: String,
     replacement_id: Option<String>,
 }
@@ -551,7 +551,7 @@ impl eframe::App for LocalPasteApp {
             input.consume_key(egui::Modifiers::COMMAND, egui::Key::K);
         });
         for action in runtime_actions {
-            if self.picker_delete_transition_active()
+            if self.selected_delete_transition_active()
                 && matches!(
                     action,
                     RuntimeShortcutAction::ToggleCommandPalette
@@ -560,7 +560,7 @@ impl eframe::App for LocalPasteApp {
                         | RuntimeShortcutAction::ToggleShortcutHelp
                 )
             {
-                self.set_picker_delete_transition_blocked_status();
+                self.set_selected_delete_transition_blocked_status();
                 continue;
             }
             if self.keyboard_overlay_open()

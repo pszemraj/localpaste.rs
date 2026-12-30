@@ -26,8 +26,8 @@ impl LocalPasteApp {
     /// # Returns
     /// `false` while a selected-paste delete must retain picker ownership.
     pub(in crate::app) fn close_paste_picker(&mut self) -> bool {
-        if self.picker_delete_transition_active() {
-            self.set_picker_delete_transition_blocked_status();
+        if self.selected_delete_transition_active() {
+            self.set_selected_delete_transition_blocked_status();
             return false;
         }
         self.paste_picker_open = false;
