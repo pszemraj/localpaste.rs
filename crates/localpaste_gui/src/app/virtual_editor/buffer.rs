@@ -295,6 +295,12 @@ mod tests {
         assert_eq!(idx, 2);
         let (line, col) = buf.char_to_line_col(idx);
         assert_eq!((line, col), (0, 2));
+
+        // A single cluster can span more than one rope chunk in either direction.
+        let buf = RopeBuffer::new(&format!("ab{}c", "\u{0301}".repeat(1200)));
+        assert!(buf.rope().chunks().count() > 1);
+        assert_eq!(buf.grapheme_boundary(1, true), 1202);
+        assert_eq!(buf.grapheme_boundary(1202, false), 1);
     }
 
     #[test]

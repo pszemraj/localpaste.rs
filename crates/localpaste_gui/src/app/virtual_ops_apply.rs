@@ -413,13 +413,15 @@ impl LocalPasteApp {
                         if cursor == 0 {
                             continue;
                         }
-                        let start = if *word {
-                            self.virtual_word_left(cursor)
+                        let range = if *word {
+                            self.virtual_word_left(cursor)..cursor
                         } else {
-                            self.virtual_editor_buffer.grapheme_boundary(cursor, false)
+                            // Pointer and column navigation can land inside a cluster.
+                            let start = self.virtual_editor_buffer.grapheme_boundary(cursor, false);
+                            start..self.virtual_editor_buffer.grapheme_boundary(start, true)
                         };
                         result.changed |= self.replace_virtual_range(
-                            start..cursor,
+                            range,
                             "",
                             EditIntent::DeleteBackward,
                             true,
@@ -440,14 +442,18 @@ impl LocalPasteApp {
                         );
                     } else {
                         let cursor = self.virtual_editor_state.cursor();
-                        let end = if *word {
-                            self.virtual_word_right_start(cursor)
+                        let range = if *word {
+                            cursor..self.virtual_word_right_start(cursor)
                         } else {
-                            self.virtual_editor_buffer.grapheme_boundary(cursor, true)
+                            let end = self.virtual_editor_buffer.grapheme_boundary(cursor, true);
+                            if end == cursor {
+                                continue;
+                            }
+                            self.virtual_editor_buffer.grapheme_boundary(end, false)..end
                         };
-                        if end > cursor {
+                        if !range.is_empty() {
                             result.changed |= self.replace_virtual_range(
-                                cursor..end,
+                                range,
                                 "",
                                 EditIntent::DeleteForward,
                                 true,
