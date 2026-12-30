@@ -59,9 +59,9 @@ impl EmbeddedServer {
     /// # Errors
     /// Returns an error if the runtime or server socket cannot be created.
     pub fn start(state: AppState, allow_public: bool) -> Result<Self, AppError> {
-        let api_addr_path =
-            localpaste_core::config::api_addr_file_path_for_db_path(&state.config.db_path);
-        let api_addr_path_for_thread = api_addr_path.clone();
+        // The configured path may be a symlink that changed after the store opened.
+        // Only the owner of a directory can advertise or remove its discovery file.
+        let directory = state.db.owned_directory().map(PathBuf::from);
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
 
@@ -111,18 +111,23 @@ impl EmbeddedServer {
                 let actual_addr = listener.local_addr().unwrap_or(bind_addr);
                 let api_addr = format!("http://{}", actual_addr);
                 let mut app = create_app_with_cors(state, allow_public, actual_addr.port());
-                if let Some(directory) = api_addr_path_for_thread.parent() {
+                let mut published = None;
+                if let Some(directory) = directory {
+                    let path = directory.join(localpaste_core::API_ADDR_FILE_NAME);
                     // Keep ordinary /api URLs available to explicit clients. Discovered
                     // requests only match the routes for this particular store.
-                    let publish = api_discovery_prefix(directory).and_then(|prefix| {
-                        fs::write(&api_addr_path_for_thread, api_addr.as_bytes())?;
+                    let publish = api_discovery_prefix(&directory).and_then(|prefix| {
+                        fs::write(&path, api_addr.as_bytes())?;
                         Ok(prefix)
                     });
                     match publish {
-                        Ok(prefix) => app = app.clone().nest(&prefix, app),
+                        Ok(prefix) => {
+                            app = app.clone().nest(&prefix, app);
+                            published = Some(path);
+                        }
                         Err(err) => warn!(
                             "failed to publish API discovery file '{}': {}",
-                            api_addr_path_for_thread.display(),
+                            path.display(),
                             err
                         ),
                     }
@@ -135,7 +140,7 @@ impl EmbeddedServer {
                 } else {
                     info!("API listening on http://{}", actual_addr);
                 }
-                let _ = ready_tx.send(Ok((actual_addr, used_fallback)));
+                let _ = ready_tx.send(Ok((actual_addr, used_fallback, published)));
 
                 let shutdown = async {
                     let _ = shutdown_rx.await;
@@ -148,7 +153,7 @@ impl EmbeddedServer {
         let mut thread_handle = Some(thread);
 
         match ready_rx.recv() {
-            Ok(Ok((addr, used_fallback))) => {
+            Ok(Ok((addr, used_fallback, api_addr_path))) => {
                 if !addr.ip().is_loopback() {
                     warn!("binding to non-localhost address {}", addr);
                 }
@@ -157,7 +162,7 @@ impl EmbeddedServer {
                     thread: thread_handle.take(),
                     addr,
                     used_fallback,
-                    api_addr_path: Some(api_addr_path),
+                    api_addr_path,
                 })
             }
             Ok(Err(message)) => {
@@ -196,7 +201,9 @@ impl EmbeddedServer {
 
 impl Drop for EmbeddedServer {
     fn drop(&mut self) {
-        if let Some(path) = self.api_addr_path.take() {
+        if let Some(path) = self.api_addr_path.take().filter(|path| {
+            fs::read_to_string(path).is_ok_and(|value| value == format!("http://{}", self.addr))
+        }) {
             match fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}

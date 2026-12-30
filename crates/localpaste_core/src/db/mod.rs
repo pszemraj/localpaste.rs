@@ -534,6 +534,17 @@ impl Database {
         Ok(database)
     }
 
+    /// Return the directory held by this store's owner lock.
+    ///
+    /// # Returns
+    /// The canonical directory captured when opening the database, or `None`
+    /// for an externally supplied connection without an owner lock.
+    pub fn owned_directory(&self) -> Option<&Path> {
+        self.owner_lock_guard
+            .as_ref()
+            .map(|guard| guard.db_dir.as_path())
+    }
+
     /// Build a database handle from an existing shared redb instance.
     ///
     /// # Returns

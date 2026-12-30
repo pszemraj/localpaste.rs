@@ -134,8 +134,16 @@ fn discovery_rejects_a_stale_address_and_writes_only_to_the_selected_store() {
 
     let root = tempfile::tempdir().unwrap();
     let stale = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let alias = root.path().join("alias");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+    #[cfg(unix)]
+    let configured = alias.as_path();
+    #[cfg(not(unix))]
+    let configured = root.path();
     let config = Config {
-        db_path: root.path().to_str().unwrap().into(),
+        db_path: configured.to_str().unwrap().into(),
         port: 0,
         max_paste_size: 1024,
         auto_save_interval: 500,
@@ -144,12 +152,23 @@ fn discovery_rejects_a_stale_address_and_writes_only_to_the_selected_store() {
     };
     let db = Database::new(&config.db_path).unwrap();
     let observer = db.share().unwrap();
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(stale.path(), &alias).unwrap();
+    }
     let server = {
         let _lock = env_lock().lock().unwrap();
         let _bind = EnvGuard::remove("BIND");
         EmbeddedServer::start(AppState::new(config, db), false).unwrap()
     };
     let address = format!("http://{}", server.addr());
+    let discovery = localpaste_core::API_ADDR_FILE_NAME;
+    assert_eq!(
+        std::fs::read_to_string(root.path().join(discovery)).unwrap(),
+        address
+    );
+    assert!(!stale.path().join(discovery).exists());
     std::fs::write(
         stale.path().join(localpaste_core::API_ADDR_FILE_NAME),
         &address,
@@ -172,6 +191,11 @@ fn discovery_rejects_a_stale_address_and_writes_only_to_the_selected_store() {
         create(stale.path(), Some(&address)),
     ];
     drop(server);
+    assert!(!root.path().join(discovery).exists());
+    assert_eq!(
+        std::fs::read_to_string(stale.path().join(discovery)).unwrap(),
+        address
+    );
     drop(observer);
     let reopened = Database::new(root.path().to_str().unwrap()).unwrap();
     assert_eq!(reopened.pastes.list_meta(3, None).unwrap().len(), 2);
