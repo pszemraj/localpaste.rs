@@ -156,6 +156,12 @@ fn busy_target_retries_queued_edits_against_the_committed_body() {
         );
         assert_eq!(app.pending_selection_id.as_ref(), Some(&target));
         assert!(locks.is_locked("alpha").unwrap());
+        one_frame(app, &ctx, vec![egui::Event::Text("?".into())]);
+        one_frame(
+            app,
+            &ctx,
+            vec![key_event(egui::Key::Backspace, egui::Modifiers::NONE)],
+        );
         one_frame(app, &ctx, vec![egui::Event::Text("!".into())]);
         assert_eq!(
             app.active_snapshot(),
@@ -181,7 +187,7 @@ fn busy_target_retries_queued_edits_against_the_committed_body() {
         assert!(locks.is_locked(&target).unwrap());
         assert!(!locks.is_locked("alpha").unwrap());
         app.apply_event(forward());
-        for _ in 0..3 {
+        for _ in 0..5 {
             one_frame(app, &ctx, vec![]);
         }
         let expected = if append { "API\nqueued!" } else { "APIqueued!" };

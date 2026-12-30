@@ -42,8 +42,10 @@ pub(super) struct PendingEditorOpen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EditorOpenPhase {
     Opening,
-    /// Save retries a failed outgoing save or target lock and covers queued edits.
-    AwaitingRetry,
+    /// A failed outgoing save needs repair before changing pastes.
+    SaveFailed,
+    /// Creation, lock or load failed. Edits still belong to the intended paste.
+    TargetUnavailable,
     /// Interaction with the outgoing draft keeps subsequent retries on it.
     Repairing,
     /// Only this loaded editor epoch may consume the queued input.
@@ -56,7 +58,9 @@ impl PendingEditorOpen {
     pub(super) fn waiting_for_retry(&self) -> bool {
         matches!(
             self.phase,
-            EditorOpenPhase::AwaitingRetry | EditorOpenPhase::Repairing
+            EditorOpenPhase::SaveFailed
+                | EditorOpenPhase::TargetUnavailable
+                | EditorOpenPhase::Repairing
         )
     }
 
@@ -384,9 +388,9 @@ impl LocalPasteApp {
                 // An asynchronous error can arrive in the middle of a word. Keep
                 // insertions together until an explicit gesture targets the draft.
                 match input {
-                    // A rejected creation has no outgoing save to repair. Corrections
-                    // belong to New until a focus gesture targets a different field.
-                    PendingInput::Edit if opening.target == EditorOpenTarget::FailedCreation => {
+                    // Only a failed outgoing save makes correction keys a repair
+                    // gesture. Otherwise wait for an explicit change of focus.
+                    PendingInput::Edit if opening.phase == EditorOpenPhase::TargetUnavailable => {
                         if opening.after_replay.is_empty() {
                             retained.push(event);
                         } else {

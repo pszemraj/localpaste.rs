@@ -419,6 +419,78 @@ fn command_shift_v_after_a_same_batch_sidebar_arrow_follows_the_new_selection() 
 }
 
 #[test]
+fn retry_a_failed_target_read_without_losing_or_redirecting_input() {
+    for append in [true, false] {
+        let (mut h, _events) = make_app_with_event_tx();
+        let ctx = egui::Context::default();
+        let app = &mut h.app;
+        if append {
+            select_and_append(app, &ctx);
+            run_discovery_frame_once(app, &ctx, vec![]);
+        } else {
+            app.create_new_paste();
+            let CoreCmd::CreatePaste { request_id, .. } = recv_cmd(&h.cmd_rx) else {
+                panic!("expected New")
+            };
+            let mut paste = Paste::new(String::new(), "Beta".into());
+            paste.id = "beta".into();
+            app.apply_event(CoreEvent::PasteCreated {
+                paste,
+                request_id: Some(request_id),
+            });
+        }
+        let CoreCmd::GetPaste {
+            id,
+            selection_epoch,
+        } = recv_cmd(&h.cmd_rx)
+        else {
+            panic!("expected target read")
+        };
+        assert_eq!(id, "beta");
+        run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("x".into())]);
+        app.apply_event(CoreEvent::PasteLoadFailed {
+            id,
+            selection_epoch,
+            message: "temporary read failure".into(),
+        });
+        assert!(!app.locks.is_locked("beta").unwrap());
+        assert!(app.repair_has_queued_input());
+        app.apply_event(CoreEvent::PasteList {
+            items: app.all_pastes.clone(),
+        });
+        run_discovery_frame_once(
+            app,
+            &ctx,
+            vec![key_event(egui::Key::Backspace, egui::Modifiers::NONE)],
+        );
+        run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("!".into())]);
+        assert!(h.cmd_rx.is_empty());
+        run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::S)]);
+        let CoreCmd::GetPaste {
+            id,
+            selection_epoch: retry,
+        } = recv_cmd(&h.cmd_rx)
+        else {
+            panic!("expected retry")
+        };
+        assert_eq!(id, "beta");
+        assert_ne!(retry, selection_epoch);
+        assert!(app.locks.is_locked("beta").unwrap());
+        app.apply_event(beta_loaded(app));
+        run_frames(6, || run_discovery_frame_once(app, &ctx, vec![]));
+        let expected = if append {
+            "beta body\nclip!"
+        } else {
+            "beta body!"
+        };
+        assert_eq!(app.active_snapshot(), expected);
+        assert!(
+            matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual {id,content} if id == "beta" && content == expected)
+        );
+    }
+}
+
+#[test]
 fn missing_append_target_does_not_redirect_the_clipboard_to_the_first_row() {
     let (mut h, replies) = make_app_with_event_tx();
     let ctx = egui::Context::default();

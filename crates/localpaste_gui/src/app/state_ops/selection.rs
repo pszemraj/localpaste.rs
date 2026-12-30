@@ -70,7 +70,7 @@ impl LocalPasteApp {
             // A blank New can fail before the first keystroke. Keep ownership
             // so that typing cannot replace the outgoing editor's selection.
             opening.target = EditorOpenTarget::FailedCreation;
-            opening.phase = EditorOpenPhase::AwaitingRetry;
+            opening.phase = EditorOpenPhase::TargetUnavailable;
             if !opening.input_batches.is_empty() {
                 self.deferred_close_started_at = None;
             }
@@ -135,7 +135,7 @@ impl LocalPasteApp {
                 }
                 EditorOpenTarget::Created(_) | EditorOpenTarget::Append(_) => {
                     if opening.phase == EditorOpenPhase::Opening {
-                        opening.phase = EditorOpenPhase::AwaitingRetry;
+                        opening.phase = EditorOpenPhase::SaveFailed;
                     }
                     // Wait for another edit or explicit Save before retrying.
                     self.last_edit_at = None;
@@ -409,7 +409,7 @@ impl LocalPasteApp {
                     opening.target,
                     EditorOpenTarget::Created(_) | EditorOpenTarget::Append(_)
                 ) {
-                    opening.phase = EditorOpenPhase::AwaitingRetry;
+                    opening.phase = EditorOpenPhase::TargetUnavailable;
                     self.queue_pending_selection(id);
                     self.notify(
                         "Could not lock the target paste. Save to retry or Escape to discard queued input.",

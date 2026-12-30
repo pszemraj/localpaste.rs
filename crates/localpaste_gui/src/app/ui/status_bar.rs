@@ -83,6 +83,19 @@ impl LocalPasteApp {
                         };
                         ui.label(egui::RichText::new(label).color(egui::Color32::YELLOW));
                         has_primary_item = true;
+                    } else if self.selected_id.is_none()
+                        && self
+                            .pending_editor_open
+                            .as_ref()
+                            .is_some_and(PendingEditorOpen::waiting_for_retry)
+                    {
+                        ui.label(
+                            egui::RichText::new(
+                                "Paste unavailable. Save to retry or Escape to discard.",
+                            )
+                            .color(egui::Color32::YELLOW),
+                        );
+                        has_primary_item = true;
                     } else if self.selected_id.is_some() {
                         let (label, color) = match self.draft_status() {
                             SaveStatus::Saved => ("Saved", COLOR_TEXT_SECONDARY),

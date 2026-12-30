@@ -574,9 +574,7 @@ impl LocalPasteApp {
             CoreEvent::PasteLoadFailed { id, message, .. } => {
                 let _ =
                     self.take_selected_delete_transition(&id, SelectedDeleteOutcome::Replacement);
-                self.clear_picker_selection_context_for(id.as_str());
-                self.clear_selection();
-                self.notify(message, None);
+                self.handle_failed_selection_load(id, message);
             }
             CoreEvent::PasteVersionsLoaded { .. }
             | CoreEvent::PasteVersionLoaded { .. }
