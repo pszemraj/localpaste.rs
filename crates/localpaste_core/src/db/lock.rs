@@ -18,11 +18,23 @@ pub struct OwnerLockGuard {
 
 impl OwnerLockGuard {
     /// Whether a previous writer successfully initialized this database.
+    ///
+    /// # Returns
+    /// True when the owner file records a completed initialization.
+    ///
+    /// # Errors
+    /// Returns any failure reading the lock file metadata.
     pub(super) fn store_was_initialized(&self) -> io::Result<bool> {
         Ok(self.file.metadata()?.len() != 0)
     }
 
     /// Mark successful startup without replacing the inode that owns the writer lock.
+    ///
+    /// # Returns
+    /// Success if the marker exists or was written and synced.
+    ///
+    /// # Errors
+    /// Returns any error inspecting, writing or syncing the marker.
     pub(super) fn mark_store_initialized(&self) -> io::Result<()> {
         if !self.store_was_initialized()? {
             (&self.file).write_all(b"initialized\n")?;

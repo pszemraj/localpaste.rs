@@ -29,6 +29,9 @@ struct Recovery {
 
 impl Connection {
     /// Wrap an unowned redb instance whose location is unknown.
+    ///
+    /// # Returns
+    /// A handle without automatic recovery.
     #[cfg(test)]
     pub(crate) fn unmanaged(db: Database) -> Self {
         Self {
@@ -41,6 +44,17 @@ impl Connection {
     }
 
     /// Remember the file identity, including when the file is staged for migration.
+    ///
+    /// # Arguments
+    /// - `db`: The open redb handle.
+    /// - `path`: File used to establish the database identity.
+    /// - `owner`: Directory lock shared by every live transaction.
+    ///
+    /// # Returns
+    /// A connection that can reopen this file after an I/O failure.
+    ///
+    /// # Errors
+    /// Returns an error if the file identity cannot be read.
     pub(super) fn owned(
         db: Database,
         path: &Path,
@@ -65,6 +79,9 @@ impl Connection {
     ///
     /// # Errors
     /// Returns an error if the transaction cannot start or the connection cannot recover.
+    ///
+    /// # Returns
+    /// A read transaction pinned to the open database.
     pub fn begin_read(&self) -> Result<ReadTransaction, AppError> {
         let (inner, owner) = self.begin(<Database as ReadableDatabase>::begin_read)?;
         Ok(ReadTransaction {
@@ -77,6 +94,9 @@ impl Connection {
     ///
     /// # Errors
     /// Returns an error if the transaction cannot start or the connection cannot recover.
+    ///
+    /// # Returns
+    /// A write transaction that holds the connection until commit or drop.
     pub fn begin_write(&self) -> Result<WriteTransaction, AppError> {
         let (inner, owner) = self.begin(Database::begin_write)?;
         Ok(WriteTransaction {
@@ -186,6 +206,9 @@ impl WriteTransaction {
     ///
     /// # Errors
     /// Returns the original redb error if the commit fails.
+    ///
+    /// # Returns
+    /// Success once redb has committed the write.
     pub fn commit(self) -> Result<(), redb::CommitError> {
         self.inner.commit()
     }

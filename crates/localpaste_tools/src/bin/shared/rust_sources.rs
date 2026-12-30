@@ -43,6 +43,14 @@ pub(super) fn collect_rust_files(
     Ok(files)
 }
 
+/// Render a source path with forward slashes.
+///
+/// # Returns
+/// A platform-independent display path.
+pub(super) fn normalize_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,12 +67,4 @@ mod tests {
         assert!(error.contains("no Rust source files found"));
         assert_eq!(collect_rust_files(root, &[]).unwrap().len(), 1);
     }
-}
-
-/// Render a source path with forward slashes.
-///
-/// # Returns
-/// A platform-independent display path.
-pub(super) fn normalize_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
 }

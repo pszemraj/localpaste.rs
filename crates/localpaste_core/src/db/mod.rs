@@ -348,6 +348,12 @@ fn create_startup_schema_snapshot(db_file: &Path, db: &Connection) -> Result<(),
 /// Create a new database with private file permissions on Unix.
 ///
 /// Opening an existing or partially initialized file is handled separately.
+///
+/// # Returns
+/// A handle to the newly initialized file.
+///
+/// # Errors
+/// Returns an error if exclusive creation or initialization fails.
 pub(super) fn create_new_redb(path: &Path) -> Result<RedbDatabase, AppError> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
@@ -374,6 +380,12 @@ pub(super) fn create_new_redb(path: &Path) -> Result<RedbDatabase, AppError> {
 ///
 /// Do not decode redb's private header format here or initialize an empty file
 /// when it is the only evidence that an existing store was truncated.
+///
+/// # Returns
+/// A handle to the existing database.
+///
+/// # Errors
+/// Returns an error if the file is missing, damaged or unavailable.
 pub(crate) fn open_existing_redb(path: &Path) -> Result<RedbDatabase, AppError> {
     let db = std::panic::catch_unwind(|| RedbDatabase::open(path))
         .map_err(|_| {

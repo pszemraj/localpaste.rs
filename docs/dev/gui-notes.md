@@ -266,12 +266,12 @@ Run these checks after changes to detection, highlighting, or filters.
    | `json` | `{\n  "name": "localpaste",\n  "description": "Local-first paste manager"\n}` |
    | `auto` | `fn main() { println!("hi"); }` |
 
-   The short example stays below the [detection minimum](../language-detection.md#detection-flow) even when split into three lines. A long single line also stays `auto`. Replace the short example with the complete Rust snippet, save and expect `rust`.
+   The short example stays below the [detection minimum](../language-detection.md#detection-flow) even when split into three lines. Detection also considers single lines of at least 64 trimmed characters. Replace the short example with the complete Rust snippet, save and expect `rust`.
 
 3. Open Properties, set the language to **Plain text**, save, and confirm that the sidebar label reads `plain`.
 4. Replace the body with the Rust example, save and check that the label stays `plain`.
-5. Select **Auto**, save, and check that the label reads `auto`.
-6. Edit the body, save and check that detection locks the language to `rust`.
+5. Select **Auto**, save and check that the label resets to `auto`.
+6. Edit the Rust example and save. Check for `rust`, then replace the body with the Python example and save. Check that the label changes to `python`.
 7. Check language aliases in the sidebar.
    - Set active language filter to `cs`. Verify both `csharp` and `cs` pastes remain visible.
    - Set active language filter to `shell`. Verify `bash`/`sh` labeled content matches.

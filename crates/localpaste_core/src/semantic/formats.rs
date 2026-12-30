@@ -3,6 +3,9 @@
 use super::{commands, sample_prefix};
 
 /// Match formats whose structure is enough to determine a stable language.
+///
+/// # Returns
+/// A language label for recognized formats, or `None` for an inconclusive sample.
 pub(crate) fn structured_format(content: &str) -> Option<&'static str> {
     let sample = super::sample_prefix(content);
     if dotenv_keys(sample).is_some() {
@@ -20,8 +23,12 @@ pub(crate) fn structured_format(content: &str) -> Option<&'static str> {
     if sample.starts_with('{')
         && sample.contains("\"cells\"")
         && sample.contains("\"nbformat\"")
-        && serde_json::from_str::<serde_json::Value>(sample)
-            .is_ok_and(|doc| doc["cells"].is_array() && doc["nbformat"].is_number())
+        && serde_json::from_str::<serde_json::Value>(sample).is_ok_and(|doc| {
+            doc.get("cells").is_some_and(serde_json::Value::is_array)
+                && doc
+                    .get("nbformat")
+                    .is_some_and(serde_json::Value::is_number)
+        })
     {
         return Some("ipynb");
     }
@@ -29,6 +36,9 @@ pub(crate) fn structured_format(content: &str) -> Option<&'static str> {
 }
 
 /// Identify a model prompt template even when its control tokens resemble code.
+///
+/// # Returns
+/// True when matching prompt delimiters occur in order.
 pub(crate) fn contains_chat_template_delimiter(content: &str) -> bool {
     let sample = super::sample_prefix(content);
     [
@@ -45,6 +55,9 @@ pub(crate) fn contains_chat_template_delimiter(content: &str) -> bool {
 }
 
 /// Get dotenv keys without retaining values in derived metadata.
+///
+/// # Returns
+/// Names in source order, or `None` for an unrecognized sample.
 pub(super) fn dotenv_keys(sample: &str) -> Option<Vec<&str>> {
     let mut keys = Vec::new();
     let mut environment_name = false;
@@ -158,6 +171,9 @@ fn r_source(sample: &str) -> bool {
 ///
 /// Distinctive source shapes take priority. Incidental keywords embedded in
 /// paragraphs do not support inferring a programming language.
+///
+/// # Returns
+/// True when grammatical lines and sentence endings support a prose classification.
 pub(crate) fn has_prose_body(content: &str) -> bool {
     let sample = sample_prefix(content);
     if !looks_like_prose(sample) {
@@ -187,6 +203,9 @@ pub(crate) fn has_prose_body(content: &str) -> bool {
 ///
 /// Require several words and mostly letters; compact tokens and symbol-heavy
 /// snippets have too little evidence to become documents without a language hint.
+///
+/// # Returns
+/// True for a sample with enough words and letters to suggest prose.
 pub(super) fn looks_like_prose(sample: &str) -> bool {
     if looks_like_delimited_records(sample) || looks_like_hex_blob(sample) {
         return false;
@@ -221,37 +240,42 @@ pub(super) fn looks_like_prose(sample: &str) -> bool {
 }
 
 /// Returns whether multiple non-empty rows share a common delimited-record shape.
+///
+/// # Returns
+/// True for repeated fields with consistent separators and record-like values.
 pub(super) fn looks_like_delimited_records(sample: &str) -> bool {
     let rows: Vec<&str> = sample
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
-    rows.len() >= 2
-        && [',', '\t', ';'].iter().any(|delimiter| {
-            let count = rows[0].matches(*delimiter).count();
-            if count == 0
-                || rows
-                    .iter()
-                    .any(|row| row.matches(*delimiter).count() != count)
-            {
-                return false;
-            }
-            // Commas and semicolons are common in prose. Compact/quoted fields or
-            // numeric data distinguish record rows from punctuated sentences.
-            *delimiter == '\t'
-                || rows.iter().all(|row| {
-                    row.split(*delimiter).all(|field| {
-                        let field = field.trim();
-                        !field.contains(char::is_whitespace)
-                            || (field.starts_with('"') && field.ends_with('"'))
-                    })
+    let [first, _, ..] = rows.as_slice() else {
+        return false;
+    };
+    [',', '\t', ';'].iter().any(|delimiter| {
+        let count = first.matches(*delimiter).count();
+        if count == 0
+            || rows
+                .iter()
+                .any(|row| row.matches(*delimiter).count() != count)
+        {
+            return false;
+        }
+        // Commas and semicolons are common in prose. Compact/quoted fields or
+        // numeric data distinguish record rows from punctuated sentences.
+        *delimiter == '\t'
+            || rows.iter().all(|row| {
+                row.split(*delimiter).all(|field| {
+                    let field = field.trim();
+                    !field.contains(char::is_whitespace)
+                        || (field.starts_with('"') && field.ends_with('"'))
                 })
-                || rows.iter().any(|row| {
-                    row.split(*delimiter)
-                        .any(|field| field.trim().parse::<f64>().is_ok())
-                })
-        })
+            })
+            || rows.iter().any(|row| {
+                row.split(*delimiter)
+                    .any(|field| field.trim().parse::<f64>().is_ok())
+            })
+    })
 }
 
 /// Returns whether text is a long whitespace-separated hexadecimal blob.

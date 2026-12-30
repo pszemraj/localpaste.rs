@@ -17,8 +17,8 @@ pub struct Paste {
     /// Language lock flag.
     ///
     /// `true` means the stored language is locked against automatic
-    /// re-detection. This can come from explicit user choice or from
-    /// create-time detection resolving a concrete language.
+    /// re-detection. New automatic guesses stay revisable. Older persisted
+    /// locks remain indistinguishable from an explicit user choice.
     #[serde(default)]
     pub language_is_manual: bool,
     pub folder_id: Option<String>,

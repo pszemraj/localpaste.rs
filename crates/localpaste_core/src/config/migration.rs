@@ -36,6 +36,9 @@ impl Config {
     ///
     /// A backup failure is logged and the open store remains available.
     ///
+    /// # Returns
+    /// The open database after any configured backup attempt.
+    ///
     /// # Errors
     /// Returns an error if ownership, store selection or startup fails.
     pub fn open_runtime_database(&mut self) -> Result<Database, AppError> {

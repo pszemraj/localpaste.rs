@@ -248,6 +248,9 @@ pub fn is_default_db_path(db_path: &str) -> bool {
 ///
 /// Both locations remain protected when default-store selection would fail due
 /// to a migration conflict.
+///
+/// # Returns
+/// True when the resolved location belongs to a platform store.
 pub fn is_platform_store_path(db_path: &str) -> bool {
     let location = resolve_location(&PathBuf::from(expand_tilde(db_path.to_owned())));
     if location == resolve_location(&persistent_store()) {

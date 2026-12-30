@@ -112,6 +112,14 @@ fn find_whitespace_folded_range(
 /// Call after literal matching and pass an already lowercased insensitive
 /// query. Accent matching is limited to canonically accented ASCII letters.
 /// Other scripts and compatibility characters retain their original meaning.
+///
+/// # Arguments
+/// - `content`: Original body to search.
+/// - `query`: Phrase prepared for the requested case policy.
+/// - `case_sensitive`: Retain exact case and accents when true.
+///
+/// # Returns
+/// The first matching byte range in the original body, if any.
 pub fn find_body_variant_range(
     content: &str,
     query: &str,
