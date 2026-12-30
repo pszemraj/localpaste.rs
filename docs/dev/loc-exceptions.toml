@@ -11,10 +11,6 @@
 # max_lines = 1200
 # reason = "Temporary during editor state extraction work"
 
-# Existing watchlist files remain capped at 1000 lines during the egui migration:
-# - core semantic/db test suites keep their current fixtures together;
-# - GUI virtual-editor, save/metadata, and collection/search suites retain their
-#   scenario groups; splitting these unrelated tests is deferred;
-# - GUI highlight implementation/tests and the tools generator retain their
-#   current module boundaries pending the extraction recorded in the backlog.
-# These are reasons to defer the 900-line watchlist, not exceptions to the cap.
+# The 900-line watchlist uses the same 1000-line cap as other files.
+# Keep shared fixtures and related scenarios together when splitting modules.
+# See backlog.md for the planned work and run check-loc for the current list.
