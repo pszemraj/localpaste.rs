@@ -4,8 +4,9 @@
 
 - [Quick start and source installation](../README.md#quick-start) or [install a GUI release](release-gui.md)
 - [Connect the CLI](cli-gui-workflows.md), [capture a file](cli-gui-workflows.md#capture-a-file), [compare and recover versions](cli-gui-workflows.md#compare-and-recover-versions) or [export pastes](cli-gui-workflows.md#scripted-export-of-pastes)
-- [Editor shortcuts](dev/gui-notes.md#keyboard-and-navigation-contract), [search and paste picker](dev/gui-notes.md#search-and-paste-picker) and [History](dev/gui-notes.md#history)
-- [Choose or migrate a database](storage.md#choosing-a-database), [undo a deletion](storage.md#delete-undo-staging) or [restore a backup](deployment.md#backups)
+- [Editor shortcuts](dev/gui-notes.md#keyboard-and-navigation-contract), [search and paste picker](dev/gui-notes.md#search-and-paste-picker), [Find](dev/gui-notes.md#find) and [Diff](dev/gui-notes.md#diff)
+- [Recover an unsaved draft](dev/gui-notes.md#status-and-notifications) or [restore a saved version in History](dev/gui-notes.md#history)
+- [Choose or migrate a database](storage.md#choosing-a-database), [undo a deletion](storage.md#delete-undo-staging), [take a backup](deployment.md#backups) or [restore one](deployment.md#restore-a-backup)
 - [Run a background service](deployment.md) and [control API access](security.md)
 - [Environment settings](config_reference.env) and [example configuration](../.env.example)
 - [Language detection](language-detection.md) and [search behavior](language-detection.md#filter-and-search-semantics)

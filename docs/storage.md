@@ -17,9 +17,9 @@ On Linux and macOS, the GUI or standalone server migrates a lone redb store from
 - Allow room for the staged database and, if the schema needs repair, a [pre-repair backup](#startup-repair). Together they can require about twice the current database size in free space. An interrupted attempt can leave another copy. If the disk fills, free space outside both store directories before restarting. Keep the recovery files until you have verified the migrated data.
 - A busy source or destination blocks migration. Close the other writer and retry. If staging fails while the destination is empty, LocalPaste logs a warning and uses the original.
 - If a move is interrupted, start the GUI or standalone server again. A temporary hard link named `.data.redb.migration-source` identifies the original cache database, so a retry includes later edits to that file. If the original was already retired, startup finishes publishing the prepared copy.
-- If the cache disappears or is replaced during a move, startup and CLI discovery can stop with a recovery path. Copy the indicated file (`.data.redb.migrating` in the destination or the source link in the cache) into a fresh directory as `data.redb` and follow the [backup restore steps](deployment.md#backups). Keep both directories until you verify the copy.
+- If the cache disappears or is replaced during a move, startup and CLI discovery can stop with a recovery path. Follow the [backup restore steps](deployment.md#restore-a-backup) with the indicated file (`.data.redb.migrating` in the destination or the source link in the cache) as the snapshot. Keep both directories until you verify the copy.
 - If the locations contain distinct stores, startup and CLI discovery stop and report both paths. This can happen when an older version creates an empty cache database after migration. Set `DB_PATH` to the directory you want to open. For the migrated store, use the path in the table above. Give `lpaste` the same `DB_PATH` for GUI discovery or [set the server URL explicitly](cli-gui-workflows.md#connect-to-the-running-gui).
-- If the migrated store is missing and only the recovery file remains, default startup stops. Check the prior home directory or `XDG_DATA_HOME` first, since `data.redb.before-migration` contains only data from before the move. Apply the [backup restore steps](deployment.md#backups) to inspect a copy in a separate directory.
+- If the migrated store is missing and only the recovery file remains, default startup stops. Check the prior home directory or `XDG_DATA_HOME` first, since `data.redb.before-migration` contains only data from before the move. Apply the [backup restore steps](deployment.md#restore-a-backup) to inspect a copy in a separate directory.
 
 The GUI shows a dialog if startup cannot select, migrate or open the database.
 
@@ -48,9 +48,15 @@ History and delete undo depend on separate stored rows.
 
 ## Version history storage
 
-A normal content edit archives the distinct, nonempty outgoing body in the same transaction. By default, each saved revision is recoverable until retention prunes it. Set a positive `LOCALPASTE_VERSION_INTERVAL_SECS` to limit how often regular edits create snapshots. If the clock moves back, the next edit can archive immediately. More snapshots use more disk space. Retention keeps up to 1,000 snapshots by default and removes the oldest snapshots first. After you explicitly lower `LOCALPASTE_VERSION_RETENTION_LIMIT`, the next update to each paste prunes its history even if only its metadata changes. Bulk reassignment during folder deletion skips this step. See the [defaults and valid ranges](config_reference.env).
+History belongs to one paste in the same database. For example, create a paste containing `alpha`, replace it with `beta` and save. The current paste contains `beta` and the newest snapshot contains `alpha`. Each snapshot keeps the body, language and whether it was pinned. The title, tags and folder belong to the current paste. To recover from loss of the whole store, keep a separate [database backup](deployment.md#backups).
 
-[Restore](cli-gui-workflows.md#restore-or-duplicate) replaces the body and language settings on the existing paste. The GUI also saves pending title and tag edits in that transaction. Restore archives the outgoing saved state and any distinct editor draft, even within the snapshot interval. It skips recovery snapshots that match the target or duplicate the most recent snapshot. Retention then keeps the newest snapshots across the old history and the new recovery snapshots. With a limit of one, only the newest snapshot survives.
+A normal edit archives the outgoing body in the same transaction when the text changes. It skips empty bodies and text identical to the latest snapshot. Clearing the editor and saving can therefore archive the text you cleared. Replacing the empty body later adds no empty snapshot.
+
+Set a positive `LOCALPASTE_VERSION_INTERVAL_SECS` to limit how often regular edits create snapshots. The interval runs from the latest nonempty snapshot. An empty recovery snapshot leaves that interval unchanged. If the clock moves back, the next edit can archive immediately.
+
+More snapshots use more disk space. Retention keeps up to 1,000 snapshots by default and removes the oldest snapshots first. After you explicitly lower `LOCALPASTE_VERSION_RETENTION_LIMIT`, the next update to each paste prunes its history even if only its metadata changes. Bulk reassignment during folder deletion skips this step. See the [defaults and valid ranges](config_reference.env).
+
+[Restore](cli-gui-workflows.md#restore-or-duplicate) replaces the body and language settings on the existing paste. The GUI also saves pending title and tag edits in that transaction. Restore archives the outgoing saved state first, then any distinct editor draft, even within the snapshot interval. It can preserve an empty body. It skips recovery snapshots that match the target or duplicate the most recent snapshot in both content and language settings. Retention then keeps the newest snapshots across the old history and the new recovery snapshots. With a limit of one, only the newest snapshot survives.
 
 The current [paste size limit](security.md#request-size) applies to the target and unsaved body changes. Restore can archive a saved body that exceeds a lowered limit.
 
@@ -70,7 +76,7 @@ If a historical body is missing, the GUI completes the deletion without Undo and
 
 LocalPaste can reject older databases or leave individual pastes unreadable. Moving the default directory leaves row formats intact. Legacy sled directories without `data.redb` are refused. If an existing database is rejected, point `DB_PATH` at a fresh directory.
 
-Restore a zero-byte or truncated database, or one missing its authoritative `pastes` table, from a [verified backup](deployment.md#backups).
+Restore a zero-byte or truncated database, or one missing its authoritative `pastes` table, from a [verified backup](deployment.md#restore-a-backup).
 
 Before creating a database or migrating a cache store into an apparently empty directory, LocalPaste checks for evidence of an earlier database. An initialization record, adjacent backup, GUI state, API discovery data, migration file or completed snapshot in the matching [managed backup series](deployment.md#backups) stops startup. The check covers the database directory and the currently configured backup destination, so an empty replacement cannot take over that series and prune the recovery copy. An interrupted [migration](#choosing-a-database) can still resume with its staged copy.
 

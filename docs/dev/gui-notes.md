@@ -206,7 +206,13 @@ The [backup commands](../deployment.md#backups) work with or without a selected 
 
 ### Status and notifications
 
-A failed save leaves the draft open and pauses retries until another edit or an explicit save. To abandon it, click **Discard edits…** and confirm **Discard unsaved edits**. Routine confirmations and progress appear in the status bar. Warnings, failures, and refused actions also raise a toast and use the status bar's attention color. Deletion names the paste when available and offers [Undo](../storage.md#delete-undo-staging) when staging succeeds. Otherwise it reports `Paste deleted. Undo unavailable.`
+The status bar shows **Unsaved**, **Saving...** or **Saved** for the current draft, including metadata. A failed save leaves the draft open and pauses automatic retries for that revision. Another edit starts the autosave timer again. Check the message before retrying.
+
+- For an oversized paste, copy the text somewhere safe and shorten the body to fit [the configured byte limit](../security.md#request-size). If creation failed, follow the [New and paste retry steps](#keyboard-and-navigation-contract).
+- For a [storage failure](../storage.md#durability-and-atomicity), fix the reported problem, press `Ctrl/Cmd+S` and check for **Saved**. If the worker has disconnected, copy the unsaved text out of the editor before restarting.
+- To abandon changes to an open paste after a failed save, close any overlay, click **Discard edits…** in the status bar and confirm **Discard unsaved edits**. The button stays hidden while a save or queued editor input is pending.
+
+Routine confirmations and progress appear in the status bar. Warnings, failures, and refused actions also raise a toast and use the status bar's attention color. Deletion names the paste when available and offers [Undo](../storage.md#delete-undo-staging) when staging succeeds. Otherwise it reports `Paste deleted. Undo unavailable.`
 
 Toasts stack above the status bar, newest nearest it. They stay above Diff and History even when one is raised, and below popups, menus, and tooltips. In [`state_feedback.rs`](../../crates/localpaste_gui/src/app/state_feedback.rs), `set_status` updates only the status bar. `notify` also adds a toast and accepts an optional action.
 

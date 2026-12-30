@@ -141,24 +141,39 @@ Register-ScheduledTask -TaskName "LocalPaste" -Action $Action -Trigger $Trigger
 
 ### Backups
 
-Backups capture pastes, folders and version history. Choose how to take one.
+Backups capture saved pastes, folders and version history. The [GUI session file](dev/gui-notes.md#startup-and-styling) and unsaved edits are separate. Choose how to take a backup.
 
 - In the GUI, save any draft, then press Ctrl+K (Cmd+K on macOS), choose **Backup database** and press Enter. If a paste failed to open, retry and save its queued edits before backing up. **Open backup location** opens the destination in the file manager.
 - From the terminal, stop the GUI or server using the store and run `DB_PATH="/path/to/store" localpaste --backup`. The command opens the database, including any [startup repair](storage.md#startup-repair), and ignores `BIND` and `ALLOW_PUBLIC_ACCESS`. A missing database, including a former cache location after migration, exits with an error and reports the attempted path.
   - With `DB_PATH` unset, `--backup` backs up an active store in the old cache directory without moving it. If an interrupted [migration](storage.md#choosing-a-database) has retired that store but left the new copy unpublished, the command stops with an error. Start LocalPaste normally to finish the migration, then stop it and retry the backup.
 - Set `AUTO_BACKUP=true` to back up an existing database when the GUI or standalone server starts, including when startup finishes an interrupted migration. If the backup fails, LocalPaste logs a warning and continues.
 
-By default, snapshots accumulate beside `data.redb`. Configuring a [backup directory or retention limit](config_reference.env) starts a managed series under `localpaste-<hash>`. The hash identifies the canonical store path, so moving the store starts a separate series. If `DB_PATH` is a symlink, both GUI backup commands use the directory it pointed to when the database opened. With retention enabled, the managed subdirectory must be a real directory. Pruning leaves previous adjacent backups, startup repair copies and other stores' snapshots alone.
+#### Destination and retention
+
+By default, snapshots accumulate beside `data.redb`. Keep a copy on a separate drive to protect against loss of the original drive. Configuring a [backup directory or retention limit](config_reference.env) starts a managed series under `localpaste-<hash>`. The hash identifies the canonical store path, so moving the store starts a separate series. If `DB_PATH` is a symlink, both GUI backup commands use the directory it pointed to when the database opened.
+
+For example, to take an offline backup and keep up to ten snapshots for this store, stop its writer and substitute your store and backup paths. Use the same settings on the service or GUI to put startup and manual backups in this series.
+
+```bash
+DB_PATH="/path/to/store" \
+LOCALPASTE_BACKUP_DIR="/path/to/backups" \
+LOCALPASTE_BACKUP_RETENTION_LIMIT=10 \
+localpaste --backup
+```
+
+Check the printed path for the new snapshot. With retention enabled, the managed subdirectory must be a real directory. Pruning leaves previous adjacent backups, startup repair copies and other stores' snapshots alone. This limit controls whole-database backups. [Version retention](storage.md#version-history-storage) controls the history inside each paste.
 
 LocalPaste stages each snapshot in the destination and publishes `data.redb.backup.<unix-timestamp>.redb` after the snapshot commits and closes. Filename collisions add a numeric field before `.redb`. Filesystems without exclusive rename, such as some exFAT mounts, use an empty reservation followed by a rename of the complete file. Retention ignores empty reservations. Pruning runs after publication. A prune failure leaves the newly published file in place and logs a warning. Remove abandoned `.localpaste-backup-*` staging directories or empty reservations only when no backup is running.
 
-To restore, stop the GUI or server that will use the restored database. Copy the snapshot alone into a fresh directory as `data.redb` and start LocalPaste with `DB_PATH` pointing at it.
+#### Restore a backup
+
+Stop the GUI or server that will use the restored database. Copy the snapshot alone into a fresh directory as `data.redb` and start LocalPaste with `DB_PATH` pointing at it. This example requests a free port and enables the startup message that prints the URL.
 
 ```bash
 restored_db="$HOME/localpaste-restored"
 mkdir "$restored_db" &&
     cp path/to/snapshot.redb "$restored_db/data.redb" &&
-    DB_PATH="$restored_db" BIND=127.0.0.1:0 localpaste
+    DB_PATH="$restored_db" BIND=127.0.0.1:0 RUST_LOG=info localpaste
 ```
 
 In another terminal, use the URL printed by the restored server so [discovery](cli-gui-workflows.md#connect-to-the-running-gui) cannot point the check at a different store. Verify a known paste and its history.
