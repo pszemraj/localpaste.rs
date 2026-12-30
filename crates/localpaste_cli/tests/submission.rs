@@ -306,6 +306,53 @@ fn stdin_submission_does_not_depend_on_the_system_temp_directory() {
     assert_recovery(&piped(cmd, BODY), BODY, root.path());
 }
 
+#[cfg(unix)]
+#[test]
+fn stdin_recovery_and_cleanup_require_the_original_spool() {
+    let fallback = tempfile::tempdir().expect("isolate home directory fallback");
+    let unrelated = Some(b"unrelated file".as_slice());
+    for (replacement, created) in [(None, false), (unrelated, false), (unrelated, true)] {
+        let root = tempfile::tempdir().expect("isolate original spool");
+        let spool_dir = root.path().to_path_buf();
+        let (api, url) = listener();
+        let server = thread::spawn(move || {
+            let mut stream = accept(&api);
+            assert_eq!(request(&mut stream).0, "POST /api/paste HTTP/1.1");
+            let spool = std::fs::read_dir(&spool_dir)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            assert_eq!(std::fs::read(&spool).unwrap(), BODY);
+            std::fs::remove_file(&spool).unwrap();
+            if let Some(bytes) = replacement {
+                std::fs::write(&spool, bytes).unwrap();
+            }
+            if created {
+                respond(&mut stream, "200 OK", "", CREATED);
+            } else {
+                respond(&mut stream, "400 Bad Request", "", r#"{"error":"refused"}"#);
+            }
+            spool
+        });
+        let mut cmd = command(root.path(), Some(&url));
+        cmd.env("HOME", fallback.path()).arg("new");
+        let output = piped(cmd, BODY);
+        let spool = server.join().unwrap();
+        if created {
+            assert!(output.status.success());
+        } else {
+            assert_recovery(&output, BODY, fallback.path());
+        }
+        if let Some(bytes) = replacement {
+            assert_eq!(std::fs::read(spool).unwrap(), bytes);
+        } else {
+            assert!(!spool.exists());
+        }
+    }
+}
+
 #[test]
 fn creation_uses_direct_connection_and_refuses_redirects() {
     let root = tempfile::tempdir().expect("isolate CLI store path");

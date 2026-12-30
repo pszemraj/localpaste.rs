@@ -63,6 +63,16 @@ pub(super) async fn create(
     }
     .await;
 
+    // A temp cleaner may unlink the spool during capture or the HTTP request.
+    // Check before either reporting the path or removing it on success.
+    #[cfg(unix)]
+    if let Some(Ok(file)) = &mut recovery {
+        if let Err(error) = file.reopen() {
+            file.disable_cleanup(true);
+            recovery = Some(Err(error));
+        }
+    }
+
     let output = match result {
         Ok(output) => {
             // The server acknowledged creation. Remove the staging copy even if stdout is closed.
