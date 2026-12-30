@@ -4,14 +4,16 @@
 
 ## Connect to the running GUI
 
-Run `lpaste` with the same [database directory](storage.md#choosing-a-database) as the GUI. For a custom directory, set `DB_PATH` in both processes. Use an absolute path if they start in different working directories. [Discovery](architecture.md#discovery-and-trust) follows the GUI’s loopback HTTP listener across port changes. If the address now serves a different store or an older GUI without store-specific routes, `lpaste` exits with an error. Check the database directory and update the GUI if needed.
+Run `lpaste` with the same [database directory](storage.md#choosing-a-database) as the GUI. For a custom directory, set `DB_PATH` in both processes. Use an absolute path if they start in different working directories. [Discovery](architecture.md#discovery-and-trust) follows the GUI’s loopback HTTP listener across port changes. Clear any previous server override first with `unset LP_SERVER` in Bash or Zsh, or `$env:LP_SERVER = $null` in PowerShell.
 
 ```bash
 lpaste list --limit 20
 lpaste search-meta fsdp2
 ```
 
-For a non-loopback GUI listener or a standalone server, supply a reachable URL with the displayed port. On the same machine, replace `0.0.0.0` with `127.0.0.1` and `[::]` with `[::1]`. `--server` takes precedence over `LP_SERVER`. Either skips discovery. [`PORT` and `BIND`](config_reference.env) only configure the listener.
+If `lpaste` reports **No verified LocalPaste GUI endpoint**, check the database path and API address in the GUI status bar. Discovery stops if the address is missing, serves another store or belongs to an older GUI without store-specific routes. Update the GUI and CLI together. To see how the client chose a connection, run `lpaste --timing list --limit 1`. Diagnostics go to stderr, so you can also use `--json` for the results. The request timeout defaults to 30 seconds. Use `--timeout` with a positive number of seconds to change it.
+
+For a non-loopback GUI listener or a standalone server, supply a reachable URL with the displayed port. On the same machine, replace `0.0.0.0` with `127.0.0.1` and `[::]` with `[::1]`. `--server` takes precedence over `LP_SERVER`. Either skips discovery, so check the destination before writing even if you set `DB_PATH`. [`PORT` and `BIND`](config_reference.env) only configure the listener.
 
 ```bash
 lpaste --server http://127.0.0.1:3055 list --limit 20
@@ -28,19 +30,29 @@ With no explicit server URL, `--no-discovery` connects to `http://127.0.0.1:3841
 lpaste --no-discovery list --limit 20
 ```
 
+## Shell completions
+
+Run `lpaste completions` with `bash`, `elvish`, `fish`, `powershell` or `zsh` to print a completion script. This works without a running GUI or server. For example, in a directory where you can create `lpaste.bash`, load completions for the current Bash session.
+
+```bash
+lpaste completions bash > lpaste.bash && source ./lpaste.bash
+```
+
 ## Capture a file
 
-Pass a UTF-8 file to `new` or [pipe text on stdin](../README.md#server-and-cli). Omit `--name` to generate a title. Use `--json` to read the new paste's `id` in a script.
+Pass a UTF-8 file to `new` or [pipe text on stdin](../README.md#server-and-cli). Use a title of up to 1,024 UTF-8 bytes or omit `--name` to generate one. Use `--json` to read the new paste's `id` in a script.
 
 ```bash
 lpaste --json new --file notes.txt --name "meeting notes"
 ```
 
-`new` rejects empty input. When creation from stdin fails, the CLI prints the path to a private temporary file with the captured bytes. For an invalid UTF-8 stream, convert the file to UTF-8 first. If the server may have committed before the response failed, check the store before retrying. After recovery, remove the temporary file.
+`new` rejects empty input. For piped input, the CLI stages the bytes in a private temporary file before connecting. It removes the file after confirmed creation or empty input. If submission fails, look for `Captured stdin kept at` in the error output. For an invalid UTF-8 stream, convert the file to UTF-8 first.
+
+If the server may have committed before the response failed, check `lpaste list` before retrying. To resubmit, use the printed path with `lpaste new --file "<recovery-path>"`. Verify the saved paste, then remove the temporary file.
 
 ## Delete a paste
 
-Supply `--yes` to delete a paste and its history permanently. Without `--yes`, the CLI explains the action and exits with status 2 without contacting the server.
+Supply `--yes` to delete a paste and its history permanently. Without `--yes`, the CLI explains the action and exits with status 2 without contacting the server. If deletion returns `423 Locked`, [release the edit lock](dev/locking-model.md#error-surface-contract) by selecting another paste in the GUI or wait for the pending write to finish.
 
 ```bash
 lpaste delete "<paste-id>" --yes
@@ -48,7 +60,7 @@ lpaste delete "<paste-id>" --yes
 
 ## Search and retrieve pastes
 
-Replace quoted `<...>` placeholders with IDs from `lpaste list` or `lpaste versions`.
+Replace quoted `<...>` placeholders with IDs from `lpaste list` or `lpaste versions`. The list starts with the most recently updated paste. Use `--limit` for 0 to 100 rows (default 10) or `--all` to follow every page. The two options are mutually exclusive. Plain text lists IDs and titles. Use `--json` to include fields such as `tags`, `language`, `content_len` in bytes and [`derived` metadata](language-detection.md#filter-and-search-semantics).
 
 Use `search-meta` for [tags, language, or derived terms](language-detection.md#filter-and-search-semantics). Use `search` to include the body.
 
@@ -70,14 +82,14 @@ When a reader closes the pipe early, as in `lpaste get "<paste-id>" | head`, `lp
 
 ## Compare and recover versions
 
-List [stored snapshots](architecture.md#versions-and-comparisons) and fetch one by its version ID.
+List [stored snapshots](architecture.md#versions-and-comparisons) and fetch one by its version ID. The first column of `versions` is the ID. A new paste can have an empty history until a saved edit replaces its first nonempty body. The current saved body is available through `get`. To see unsaved edits, use the GUI’s [working copy preview](dev/gui-notes.md#history).
 
 ```bash
 lpaste versions "<paste-id>" --limit 20
 lpaste get-version "<paste-id>" "<version-id-ms>" > older-copy.txt
 ```
 
-Compare two pastes or two versions of the same paste. Use `equal` with the same arguments to compare without a diff. With `--json`, read the `equal` field. A match exits with status 0. A mismatch and a failed request can both exit with status 1.
+Compare two pastes or two versions of the same paste. Omit a version flag to use that side's current saved body. Both commands enforce the [combined input limit](architecture.md#versions-and-comparisons).
 
 ```bash
 lpaste --json equal "<left-id>" "<right-id>"
@@ -85,7 +97,8 @@ lpaste diff "<left-id>" "<right-id>"
 lpaste diff "<paste-id>" "<paste-id>" --left-version "<older-version-id-ms>" --right-version "<newer-version-id-ms>"
 ```
 
-In plain text, `lpaste diff` uses the [GUI's line ending markers](dev/gui-notes.md#diff) on changed lines. With `--json`, each string in `unified` retains its original line ending.
+- `diff` exits with status 0 after a successful comparison, even when the bodies differ. Plain text uses the [GUI's line ending markers](dev/gui-notes.md#diff) on changed lines. JSON preserves the original line endings in `unified`.
+- `equal` accepts the same arguments and skips diff generation. It exits with status 0 for a match and 1 for a mismatch. A failed request can also exit with status 1. In scripts, check for a valid JSON response with `"equal": false` before treating that status as a mismatch.
 
 ### Restore or duplicate
 
@@ -117,34 +130,43 @@ lpaste reset-hard "<paste-id>" "<version-id-ms>" --yes
 
 ## Scripted export of pastes
 
-The scripts save `index.json` plus one `<safe-name>--<id>.json` file per paste in `localpaste-export/`, including content and metadata. `list` returns 10 rows by default. `list --all` follows every [metadata page](architecture.md#paste-routes). For a stable export, pause edits during the run. Use a [database backup](deployment.md#backups) for a consistent snapshot that includes version history.
+Run either script in a directory where you can create a new `localpaste-export/` folder. The scripts stop if it already exists, so a rerun cannot mix old and new files. They save `index.json` from every [metadata page](architecture.md#paste-routes) plus one `<safe-name>--<id>.json` file per paste with the current saved content and metadata.
+
+Pause edits during the export. If a request fails, the directory may contain a partial export. For a consistent snapshot that includes version history, use a [database backup](deployment.md#backups).
 
 ### PowerShell 5.1/7 example
 
 ```powershell
-$outDir = Join-Path (Get-Location) "localpaste-export"
-$utf8Encoding = [Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding = $utf8Encoding
+& {
+    $ErrorActionPreference = 'Stop'
+    $outDir = Join-Path (Get-Location) "localpaste-export"
+    $utf8Encoding = [Text.UTF8Encoding]::new($false)
+    $previousEncoding = [Console]::OutputEncoding
+    New-Item -ItemType Directory -Path $outDir | Out-Null
 
-New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+    try {
+        [Console]::OutputEncoding = $utf8Encoding
+        $indexJson = lpaste --json list --all | Out-String
+        if ($LASTEXITCODE -ne 0) { throw "Could not list pastes" }
+        [IO.File]::WriteAllText((Join-Path $outDir "index.json"), $indexJson, $utf8Encoding)
+        $items = $indexJson | ConvertFrom-Json
 
-$indexJson = lpaste --json list --all | Out-String
-if ($LASTEXITCODE -ne 0) { throw "Could not list pastes" }
-[IO.File]::WriteAllText((Join-Path $outDir "index.json"), $indexJson, $utf8Encoding)
-$items = $indexJson | ConvertFrom-Json
+        foreach ($item in $items) {
+            $id = [string]$item.id
+            $name = [string]$item.name
+            $safeName = ($name -replace '[^\w-]+', '-').Trim('-')
+            if ([string]::IsNullOrWhiteSpace($safeName)) {
+                $safeName = "paste"
+            }
 
-foreach ($item in $items) {
-    $id = [string]$item.id
-    $name = [string]$item.name
-    $safeName = ($name -replace '[^\w\.-]+', '-').Trim('-')
-    if ([string]::IsNullOrWhiteSpace($safeName)) {
-        $safeName = "paste"
+            $fileName = "{0}--{1}.json" -f $safeName.Substring(0, [Math]::Min($safeName.Length, 80)), $id
+            $payload = lpaste --json get $id | Out-String
+            if ($LASTEXITCODE -ne 0) { throw "Could not fetch $id" }
+            [IO.File]::WriteAllText((Join-Path $outDir $fileName), $payload, $utf8Encoding)
+        }
+    } finally {
+        [Console]::OutputEncoding = $previousEncoding
     }
-
-    $fileName = "{0}--{1}.json" -f $safeName.Substring(0, [Math]::Min($safeName.Length, 80)), $id
-    $payload = lpaste --json get $id | Out-String
-    if ($LASTEXITCODE -ne 0) { throw "Could not fetch $id" }
-    [IO.File]::WriteAllText((Join-Path $outDir $fileName), $payload, $utf8Encoding)
 }
 ```
 
@@ -155,11 +177,12 @@ The explicit encoding preserves native CLI Unicode output and writes UTF-8 witho
 This version uses `python3` only for JSON parsing and filename sanitization.
 
 ```bash
+(
 set -euo pipefail
 
 out_dir="$PWD/localpaste-export"
 
-mkdir -p "$out_dir"
+mkdir "$out_dir" || exit 1
 lpaste --json list --all > "$out_dir/index.json"
 
 python3 - "$out_dir/index.json" <<'PY' | while IFS=$'\t' read -r paste_id safe_name; do
@@ -178,6 +201,7 @@ for item in items:
 PY
   lpaste --json get "$paste_id" > "$out_dir/${safe_name}--${paste_id}.json"
 done
+)
 ```
 
 For plain text files, use the [exact UTF-8 extraction command](#search-and-retrieve-pastes) in the loop and change the extension to `.txt`.

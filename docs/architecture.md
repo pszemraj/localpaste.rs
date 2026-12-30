@@ -55,9 +55,27 @@ The [HTTP handlers](../crates/localpaste_server/src/handlers/paste.rs), GUI back
 | `GET /api/pastes` or `GET /api/pastes/meta` | List [metadata](storage.md#tables-and-projections), newest update first. |
 | `GET /api/search?q=...` or `GET /api/search/meta?q=...` | [Search](language-detection.md#search-matching-and-ranking) using `q` and optional `language` and `case_sensitive`. Only the first route searches bodies. Both return metadata. |
 
-List and search accept `limit` (default 50, maximum 100). On a list response with more rows available, pass the value of the `X-LocalPaste-Next-Cursor` header as the URL-encoded `cursor` query parameter on the next request with the same filter. Each page reflects the store when requested. The routes without `/meta` also return `x-localpaste-response-shape: meta-only`. Successful responses include deprecation headers for folder routes, nonblank folder filters and paste writes that supply a `folder_id` value.
+List and search return arrays of [`PasteMeta`](../crates/localpaste_core/src/models/paste.rs). Each row includes `content_len` in UTF-8 bytes and `derived` search metadata. Fetch the individual paste for `content` and `language_is_manual`. The list and search routes without `/meta` also return `x-localpaste-response-shape: meta-only`.
 
-The HTTP create, update and duplicate routes accept names up to 1,024 UTF-8 bytes. An explicit empty content string in a create request is valid.
+List and search accept `limit` (default 50, maximum 100). Only lists paginate. On a list response with more rows available, pass the value of the `X-LocalPaste-Next-Cursor` header as the URL-encoded `cursor` query parameter on the next request with the same filter. Stop when the header is absent. Each page reflects the store when requested.
+
+### Creating and updating a paste
+
+Send `Content-Type: application/json`. The HTTP create, update and duplicate routes accept names up to 1,024 UTF-8 bytes. An explicit empty `content` string is valid. For example, this request body for `POST /api/paste` creates a named paste with two tags.
+
+```json
+{"name":"build notes","content":"cargo test --workspace","tags":["rust","build"]}
+```
+
+Use the returned `id` in `PUT /api/paste/:id`. Sending `{"tags":["rust","ci"]}` replaces the complete tag list and keeps the title and body. Send `{"tags":[]}` to remove all tags. JSON `null` has the same effect as omitting an optional field. To unpin a language, use [`language_is_manual`](language-detection.md#detection-flow).
+
+If the GUI has the paste open, reads return the saved state and an update returns [`423 Locked`](dev/locking-model.md#error-surface-contract). Select another paste and read the latest saved state before retrying.
+
+### Deprecated folder routes
+
+Use tags, search and smart filters for new workflows. The [folder handlers](../crates/localpaste_server/src/handlers/folder.rs) support `GET /api/folders`, `POST /api/folder`, `PUT /api/folder/:id` and `DELETE /api/folder/:id`. Deleting a folder [moves all pastes in its subtree to Unfiled](dev/locking-model.md#write-order) and removes the folder tree.
+
+Folder routes, nonblank `folder_id` filters on list or search, and paste writes supplying a `folder_id` value return [deprecation headers](../crates/localpaste_server/src/handlers/deprecation.rs) on success. The advertised sunset is December 31, 2027.
 
 ### Versions and comparisons
 
@@ -72,7 +90,7 @@ The HTTP create, update and duplicate routes accept names up to 1,024 UTF-8 byte
 
 `POST /api/diff` and `POST /api/equal` take JSON objects named `left` and `right`, each containing `paste_id` and optionally `version_id_ms`. Both [resolve the pair in one read transaction](../crates/localpaste_core/src/db/paste/compare.rs). Distinct references above 1 MiB combined return `413 Payload Too Large`. Identical references require an existence check but bypass the size limit.
 
-Both return `equal`. Only `diff` computes the `unified` lines. The GUI and API use the same [one-second diff budget](../crates/localpaste_core/src/diff.rs). A large unmatched region may appear as one block of removed lines followed by one block of added lines.
+Both return `equal`. Only `diff` computes the `unified` array. Each line begins with a space for context, `-` for a removal or `+` for an addition and retains its original line ending. An `@@` entry marks the gap between groups of changes. Identical bodies return an empty array. The GUI and API use the same [one-second diff budget](../crates/localpaste_core/src/diff.rs). A large unmatched region may appear as one block of removed lines followed by one block of added lines.
 
 ## GUI save pipeline
 
