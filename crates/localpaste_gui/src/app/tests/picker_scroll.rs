@@ -347,25 +347,50 @@ fn picker_delete_click_stays_with_the_pressed_row_during_refresh() {
 
 #[test]
 fn picker_gaps_open_the_nearer_row() {
-    let (mut harness, _events) = make_app_with_event_tx();
-    let app = &mut harness.app;
-    let ctx = egui::Context::default();
-    let [alpha, beta, _] = picker_refresh_rows();
-    app.all_pastes = vec![alpha, beta];
-    app.open_paste_picker();
+    for (with_excerpt, in_action_column) in [(false, false), (false, true), (true, true)] {
+        let (mut harness, _events) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        let [alpha, mut beta, _] = picker_refresh_rows();
+        if with_excerpt {
+            beta.match_excerpt = Some("short excerpt".into());
+        }
+        app.all_pastes = vec![alpha, beta];
+        app.open_paste_picker();
 
-    let output = run_frames(4, || run_discovery_frame_once(app, &ctx, vec![]));
-    let alpha = label_rects(&output, "Alpha", |_| true).pop().unwrap();
-    let beta = label_rects(&output, "Beta", |_| true).pop().unwrap();
-    let gap = (alpha.bottom() + beta.top()) / 2.0 + 0.5;
-    click_primary(egui::pos2(beta.center().x, gap), None, |events| {
-        run_discovery_frame_once(app, &ctx, events)
-    });
-    assert!(!app.paste_picker_open, "{alpha:?} {beta:?} gap={gap}");
-    assert!(harness
-        .cmd_rx
-        .try_iter()
-        .any(|command| { matches!(command, CoreCmd::GetPaste { id, .. } if id == "beta") }));
+        let output = run_frames(4, || run_discovery_frame_once(app, &ctx, vec![]));
+        let alpha = label_rects(&output, "Alpha", |_| true).pop().unwrap();
+        let beta = label_rects(&output, "Beta", |_| true).pop().unwrap();
+        let x = if in_action_column {
+            label_rects(&output, "Delete", |pos| {
+                pos.x > beta.right() && beta.y_range().contains(pos.y)
+            })[0]
+                .center()
+                .x
+        } else {
+            beta.center().x
+        };
+        let y = if with_excerpt {
+            rendered_label_center(&output, "short excerpt").y
+        } else {
+            (alpha.bottom() + beta.top()) / 2.0 + 0.5
+        };
+        click_primary(egui::pos2(x, y), None, |events| {
+            run_discovery_frame_once(app, &ctx, events)
+        });
+        assert!(
+            !app.paste_picker_open,
+            "excerpt={with_excerpt}, action column={in_action_column}"
+        );
+        let commands: Vec<_> = harness.cmd_rx.try_iter().collect();
+        assert!(commands
+            .iter()
+            .all(|command| !matches!(command, CoreCmd::DeletePaste { .. })));
+        assert!(commands
+            .iter()
+            .any(|command| { matches!(command, CoreCmd::GetPaste { id, .. } if id == "beta") }));
+        assert!(!egui::Popup::is_any_open(&ctx));
+    }
 }
 
 #[test]

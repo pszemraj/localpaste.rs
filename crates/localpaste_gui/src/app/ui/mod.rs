@@ -79,9 +79,18 @@ fn uniform_list_row_spacing(ui: &egui::Ui, index: usize, len: usize) -> (f32, f3
 
 /// Registers the gap as a pointer target even inside a draggable scroll area.
 fn clicked_list_row(ui: &egui::Ui, response: egui::Response, (above, below): (f32, f32)) -> bool {
-    let rect = response.rect;
-    let id = response.id;
-    let mut clicked = clicked_here(response);
+    let gap = clicked_list_row_gaps(ui, response.id, response.rect, (above, below));
+    gap || clicked_here(response)
+}
+
+/// Covers the space above and below a row without intercepting its controls.
+fn clicked_list_row_gaps(
+    ui: &egui::Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    (above, below): (f32, f32),
+) -> bool {
+    let mut clicked = false;
     for (side, top, bottom) in [
         ("above", rect.top() - above, rect.top()),
         ("below", rect.bottom(), rect.bottom() + below),

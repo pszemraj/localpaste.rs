@@ -246,22 +246,27 @@ fn render_picker_row(
         );
         let language = paste_list_language_label(item);
         let head = super::list_row(&mut open_ui, selected, &item.name, &language);
-        let excerpt = item.match_excerpt.as_deref().map(|excerpt| {
-            ui.add(
-                egui::Label::new(RichText::new(excerpt).small().color(COLOR_TEXT_MUTED))
-                    .sense(egui::Sense::click())
-                    .wrap(),
-            )
-        });
-        let within_row_gap = ui.spacing().item_spacing.y / 2.0;
-        let head_bottom_gap = if excerpt.is_some() {
-            within_row_gap
-        } else {
-            below
-        };
-        let open_excerpt = excerpt
-            .is_some_and(|response| super::clicked_list_row(ui, response, (within_row_gap, below)));
-        let open = super::clicked_list_row(ui, head, (above, head_bottom_gap)) || open_excerpt;
+        let row_bottom = item
+            .match_excerpt
+            .as_deref()
+            .map_or(row_rect.bottom(), |excerpt| {
+                ui.add(
+                    egui::Label::new(RichText::new(excerpt).small().color(COLOR_TEXT_MUTED))
+                        .selectable(false)
+                        .wrap(),
+                )
+                .rect
+                .bottom()
+            });
+        // Register the whole width outside the header. The header's buttons
+        // retain their own press targets, and the excerpt belongs to the row.
+        let open_gap = super::clicked_list_row_gaps(
+            ui,
+            row_id,
+            row_rect,
+            (above, row_bottom - row_rect.bottom() + below),
+        );
+        let open = open_gap || clicked_here(head);
         action.or_else(|| open.then(|| CommandPaletteAction::OpenPaste(item.id.clone())))
     });
     (inner.response, inner.inner)
