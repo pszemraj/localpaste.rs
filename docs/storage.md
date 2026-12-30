@@ -100,7 +100,7 @@ Use the current schema and a fresh `DB_PATH` for development builds. Keep tempor
 
 A [write transaction](../crates/localpaste_core/src/db/transactions.rs) commits changes to [pastes](../crates/localpaste_core/src/db/paste/mod.rs), history, [folder counts](../crates/localpaste_core/src/db/folder.rs) and indexes together. Readers see the state before or after the commit. redb makes the changes durable on commit.
 
-Before committing a write, LocalPaste checks that the database path still points to the file it opened. If a sync or backup tool moves or replaces the file, keep any unsaved draft and restore the original file to its path before retrying. Stop or reconfigure tools that replace database files while LocalPaste is running.
+Before committing a write or publishing a backup, LocalPaste checks that the database path still points to the file it opened. A failed check leaves existing backups in place. If a sync or backup tool moves or replaces the file, keep any unsaved draft and restore the original file to its path before retrying. Stop or reconfigure tools that replace database files while LocalPaste is running.
 
 After an I/O failure, fix the storage problem and retry the save or request. Once active transactions have finished, the next read or write reopens the same file under the existing owner lock. LocalPaste never replays a failed write automatically.
 

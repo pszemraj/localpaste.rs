@@ -144,6 +144,12 @@ impl Recovery {
     /// Refuse commits through an unlinked descriptor or into a different store.
     fn checked_path(&self) -> io::Result<&Path> {
         let path = self.published.get().unwrap_or(&self.opening_path);
+        self.verify_file(path)?;
+        Ok(path)
+    }
+
+    /// Both commits and backup publication must still refer to the open file.
+    fn verify_file(&self, path: &Path) -> io::Result<()> {
         let current = same_file::Handle::from_path(path).map_err(|error| {
             io::Error::new(
                 error.kind(),
@@ -159,7 +165,7 @@ impl Recovery {
                 path.display()
             )));
         }
-        Ok(path)
+        Ok(())
     }
 }
 
@@ -233,10 +239,7 @@ impl Connection {
     /// A read transaction pinned to the open database.
     pub fn begin_read(&self) -> Result<ReadTransaction, AppError> {
         let (inner, owner) = self.begin(<Database as ReadableDatabase>::begin_read)?;
-        Ok(ReadTransaction {
-            inner,
-            _owner: owner,
-        })
+        Ok(ReadTransaction { inner, owner })
     }
 
     /// Begin a write after repairing a previously failed connection if needed.
@@ -309,7 +312,23 @@ impl Connection {
 /// A read transaction holding a lease on the active redb connection.
 pub struct ReadTransaction {
     inner: redb::ReadTransaction,
-    _owner: Arc<OpenDatabase>,
+    owner: Arc<OpenDatabase>,
+}
+
+impl ReadTransaction {
+    /// Check that the backup series still belongs to this snapshot.
+    ///
+    /// # Returns
+    /// Success while the source path names the captured database.
+    ///
+    /// # Errors
+    /// Fails if the file disappeared or changed identity during the copy.
+    pub(super) fn verify_backup_source(&self, path: &Path) -> Result<(), AppError> {
+        if let Some(recovery) = &self.owner.recovery {
+            recovery.verify_file(path).map_err(StorageError::Io)?;
+        }
+        Ok(())
+    }
 }
 
 impl Deref for ReadTransaction {

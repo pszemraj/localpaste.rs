@@ -244,6 +244,8 @@ impl BackupManager {
         Self::copy_table(&source_read, &backup_write, PASTES_BY_UPDATED)?;
         backup_write.commit()?;
         drop(backup_db);
+        // A replacement during the copy must not displace the last good backup.
+        source_read.verify_backup_source(&self.db_file_path)?;
         drop(source_read);
 
         let backup_path =
@@ -645,6 +647,25 @@ mod tests {
         assert!(directory.is_dir());
         #[cfg(unix)]
         assert!(symlink.is_symlink());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn replaced_source_cannot_publish_or_prune_a_captured_backup() {
+        let dir = TempDir::new().unwrap();
+        let db = open_test_database(dir.path().to_str().unwrap());
+        let mut manager = BackupManager::new(dir.path());
+        manager.retention_limit = std::num::NonZeroUsize::new(1);
+        let previous = manager.create_backup(&db.db).unwrap();
+        let snapshot = super::BackupSnapshot::capture(&db.db).unwrap();
+        let source = dir.path().join(REDB_FILE_NAME);
+        fs::rename(&source, dir.path().join("original")).unwrap();
+        fs::copy(&previous, &source).unwrap();
+
+        let error = manager.write_snapshot(snapshot).unwrap_err();
+        assert!(error.to_string().contains("was replaced"), "{error}");
+        assert_eq!(manager.managed_backups().unwrap().len(), 1);
+        assert!(std::path::Path::new(&previous).is_file());
     }
 
     #[test]
