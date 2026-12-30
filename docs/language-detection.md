@@ -82,7 +82,7 @@ Unquoted function words, contractions, and sentence-ending punctuation indicate 
 
 `echo` and `printf` accept messages that start with a capital letter, quote, or variable expansion. A leading pronoun such as `I` and lowercase prose such as `echo chamber is a common expression` fail the standalone check. A separate non-setup command such as `git pull` lets `echo` or `printf` print any message in the same script.
 
-Shell control lines count as commands in balanced blocks when their headers have a loop variable or a condition without English grammar. This covers `for`, `while`, `if`, and `case`. A paste that consists of one `for` loop can run unlisted tools in its body. Nested blocks must still close in order. Unprompted prose after the leading command turns the result into a note. A leading `$ ` or `% ` prompt keeps command output together as a transcript. For example, use `$ git status` when the next line reads `nothing to commit, working tree clean`.
+Shell control lines count as commands in balanced blocks when their headers have a loop variable or a condition without English grammar. This covers `for`, `while`, `if`, and `case`. A paste that consists of one `for` loop can run unlisted tools in its body. Nested blocks must still close in order. A multiline quoted argument stays within its command. A here-document's body stays outside the block checks until its delimiter, including tab-indented delimiters for `<<-`. Unprompted prose after the leading command turns the result into a note. A leading `$ ` or `% ` prompt keeps command output together as a transcript. For example, use `$ git status` when the next line reads `nothing to commit, working tree clean`.
 
 ### Paste kinds
 

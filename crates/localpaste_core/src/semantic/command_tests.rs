@@ -204,6 +204,21 @@ fn scripts_with_status_messages_ranges_and_control_flow_stay_commands() {
             true,
         ),
         (
+            "for file in *.csv; do\n  awk -F, '\n    {\n      if ($3 > largest) largest = $3\n    }\n    END { print largest }\n  ' \"$file\"\ndone",
+            None,
+            true,
+        ),
+        (
+            "for host in web1 web2; do\n  cat <<'MESSAGE'\nThis is a message.\ndone\n# It includes a comment. \\\nMESSAGE\ndone",
+            None,
+            true,
+        ),
+        (
+            "while git diff --quiet; do\n  grep -F test <<-FIR'ST' 3<<SECOND\n\telse\n\tFIRST\nUnquoted input can look like prose.\nSEC\\\nOND\n  git pull\ndone",
+            None,
+            true,
+        ),
+        (
             "cd /srv\nfor host in web1 web2 web3; do\n  ssh $host uptime\ndone",
             Some("cd /srv"),
             true,
@@ -230,6 +245,11 @@ fn scripts_with_status_messages_ranges_and_control_flow_stay_commands() {
         ),
         (
             "for ((i = 0; i < 3; i++)); do\n  curl -fsS http://localhost:8080/health\ndone",
+            None,
+            true,
+        ),
+        (
+            "for ((i = 1; i < 8; i <<= 1)); do\n  grep -F test <<< \"test $i\"\ndone",
             None,
             true,
         ),

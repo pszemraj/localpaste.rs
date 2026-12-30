@@ -412,9 +412,13 @@ pub(super) fn has_unlisted_command_syntax(line: &str) -> bool {
 /// A command and optional subcommand handle when the leading line has enough
 /// command structure and no line reads as grammatical prose.
 pub(super) fn extract_command_handle(sample: &str) -> Option<String> {
-    let mut lines = sample
-        .lines()
-        .map(str::trim)
+    // Keep the command-led and transcript heuristics when the sample ends
+    // inside an argument, such as pasted terminal output with an apostrophe.
+    let logical = control::shell_lines(sample)
+        .unwrap_or_else(|| sample.lines().map(std::borrow::Cow::Borrowed).collect());
+    let mut lines = logical
+        .iter()
+        .map(|line| line.trim())
         .filter(|line| !line.is_empty())
         .peekable();
     let leading_comment = lines.peek().is_some_and(|line| line.starts_with('#'));
@@ -742,14 +746,16 @@ fn command_has_comment_evidence(command: &str, explicit_arguments: bool) -> bool
 /// `true` when every non-comment line is a recognized command or control line
 /// and at least two such lines are present.
 pub(crate) fn looks_like_shell_command_sequence(content: &str) -> bool {
-    let sample = complete_line_prefix_by_bytes(content.trim(), TEXT_SAMPLE_MAX_BYTES);
-    let sample = control::join_continuations(sample);
-    let has_leading_comment = sample.trim_start().starts_with('#');
-    let has_leading_prompt = sample.trim_start().starts_with(['$', '%', '>']);
-    let lines: Vec<&str> = sample
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    let sample = complete_line_prefix_by_bytes(content.trim_start(), TEXT_SAMPLE_MAX_BYTES);
+    let has_leading_comment = sample.starts_with('#');
+    let has_leading_prompt = sample.starts_with(['$', '%', '>']);
+    let Some(logical) = control::shell_lines(sample) else {
+        return false;
+    };
+    let lines: Vec<&str> = logical
+        .iter()
+        .map(|line| line.as_ref())
+        .filter(|line| !line.starts_with('#'))
         .collect();
     let script = script_anchor(lines.iter().copied());
     let whole_for = control::whole_for_candidate(&lines);

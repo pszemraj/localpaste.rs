@@ -69,7 +69,7 @@ fn documents_rebuild_from_version_two_without_changing_canonical_content() {
 
 #[test]
 fn semantic_kinds_rebuild_from_prior_versions_and_survive_restart() {
-    for schema_version in [14, 15, 16, 17, 18, 19, 29, 30] {
+    for schema_version in [14, 15, 16, 17, 18, 19, 29, 30, 33] {
         assert_semantic_kinds_rebuild_and_survive_restart(schema_version);
     }
 }
@@ -107,6 +107,7 @@ fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
         ("# Todo\nls", "markdown", PasteKind::Code, PasteKind::Document),
         ("```\nfrom os import path\n# Load\nx = 1\n```", "markdown", PasteKind::Document, PasteKind::Code),
         ("# build all\nfor f in *.c; do cc \"$f\"; done", "markdown", PasteKind::Document, PasteKind::Code),
+        ("for file in *.csv; do\n  awk -F, '\n    {\n      if ($3 > largest) largest = $3\n    }\n    END { print largest }\n  ' \"$file\"\ndone", "", PasteKind::Other, PasteKind::Code),
         ("Traceback (most recent call last):\n  File \"demo.py\", line 1, in <module>\n    int('bad')\n> ValueError: invalid literal for int()", "markdown", PasteKind::Document, PasteKind::Log),
         ("", "markdown", PasteKind::Other, PasteKind::Document),
         (" \t\r\n", "markdown", PasteKind::Other, PasteKind::Document),

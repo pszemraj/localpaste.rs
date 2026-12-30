@@ -481,6 +481,11 @@ fn shell_command_sequences_override_leading_setup_comments() {
         "for item in a b; do\n  if true; then\n    echo \"$item\"\ndone",
         "for item in a b; do\n  if true; then # ignored; fi\n    echo \"$item\"\ndone",
         "for f in *.c; do cc \"$f\" # ignored; done",
+        "for f in *.csv; do\n  awk '\n    { print $1 }\ndone",
+        "for f in *.csv; do\n  cat <<'EOF'\n  EOF\ndone",
+        "for f in *.csv; do\n  cat <<'EOF'\nEOF \ndone",
+        "for f in *.csv; do\n  cat <<-'EOF'\n\t EOF\ndone",
+        "for f in *.csv; do\n  cat <<'EOF'\n  echo This is data inside the here-document.\n  done\nEOF",
     ] {
         assert!(!looks_like_shell_command_sequence(content), "{content}");
     }
