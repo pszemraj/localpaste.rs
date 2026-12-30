@@ -42,6 +42,47 @@ impl RopeBuffer {
         }
     }
 
+    /// Find the next or previous extended grapheme boundary without flattening
+    /// the rope. Graphemes can span chunks, including pairs of regional indicators.
+    ///
+    /// # Arguments
+    /// - `index`: Character offset, clamped to the buffer.
+    /// - `forward`: Advance when true and retreat otherwise.
+    ///
+    /// # Returns
+    /// The adjacent grapheme boundary or the nearest document edge.
+    ///
+    /// # Panics
+    /// Only if the rope chunk covering the cursor is inconsistent with its byte index.
+    pub(crate) fn grapheme_boundary(&self, index: usize, forward: bool) -> usize {
+        use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
+        let rope = &self.rope;
+        let byte = rope.char_to_byte(index.min(self.len_chars()));
+        let mut cursor = GraphemeCursor::new(byte, rope.len_bytes(), true);
+        let mut pos = byte;
+        loop {
+            let (chunk, start, _, _) = rope.chunk_at_byte(pos);
+            let boundary = if forward {
+                cursor.next_boundary(chunk, start)
+            } else {
+                cursor.prev_boundary(chunk, start)
+            };
+            match boundary {
+                Ok(Some(end)) => return rope.byte_to_char(end),
+                Ok(None) => return if forward { self.len_chars() } else { 0 },
+                Err(GraphemeIncomplete::PrevChunk) => pos = start.saturating_sub(1),
+                Err(GraphemeIncomplete::NextChunk) => pos = start + chunk.len(),
+                Err(GraphemeIncomplete::PreContext(end)) => {
+                    let (prior, offset, _, _) = rope.chunk_at_byte(end - 1);
+                    cursor.provide_context(&prior[..end - offset], offset);
+                }
+                Err(GraphemeIncomplete::InvalidOffset) => {
+                    unreachable!("chunk must cover the cursor")
+                }
+            }
+        }
+    }
+
     /// Returns a borrowed rope handle.
     ///
     /// # Returns

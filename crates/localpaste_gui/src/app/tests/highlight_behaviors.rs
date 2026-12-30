@@ -199,12 +199,18 @@ fn staged_highlight_stale_matrix_drops_mismatched_revision_or_length_without_ver
             language_hint: "py".to_string(),
             theme_key: "base16-mocha.dark".to_string(),
             changed_line_range: None,
-            lines: Vec::new(),
+            lines: vec![HighlightRenderLine::plain(active_len)],
         };
+        assert!(staged
+            .current_line(active_revision, active_len, 0)
+            .is_some());
         match kind {
             StaleKind::Revision => staged.revision = active_revision.saturating_add(1),
             StaleKind::TextLen => staged.text_len = active_len.saturating_add(1),
         }
+        assert!(staged
+            .current_line(active_revision, active_len, 0)
+            .is_none());
         harness.app.highlight_staged = Some(staged);
 
         harness.app.maybe_apply_staged_highlight(Instant::now());

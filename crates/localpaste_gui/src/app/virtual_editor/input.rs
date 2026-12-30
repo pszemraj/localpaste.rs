@@ -329,6 +329,11 @@ fn map_navigation_key(
         },
 
         // --- Insertion ---
+        egui::Key::Enter | egui::Key::Tab
+            if modifiers.ctrl || modifiers.command || modifiers.alt || modifiers.mac_cmd =>
+        {
+            None
+        }
         egui::Key::Enter => Some(VirtualInputCommand::InsertNewline),
         egui::Key::Tab => Some(if modifiers.shift {
             VirtualInputCommand::Unindent
@@ -393,7 +398,10 @@ fn commands_from_events_for_platform(
                 }
                 #[allow(deprecated)]
                 match ime {
-                    egui::ImeEvent::Enabled | egui::ImeEvent::Disabled => {}
+                    egui::ImeEvent::Enabled => {}
+                    egui::ImeEvent::Disabled => {
+                        out.push(VirtualInputCommand::ImePreedit(String::new()))
+                    }
                     egui::ImeEvent::Preedit { text, .. } => {
                         out.push(VirtualInputCommand::ImePreedit(text.clone()))
                     }

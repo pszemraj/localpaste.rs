@@ -35,15 +35,15 @@ egui-winit sends a Paste event without a V press. LocalPaste reads the ordered `
 
 Outside clicks, other inputs, discovery surfaces, and native deactivation release editor focus. Editor toolbar actions can preserve it. Deactivation applies earlier text and paste events first, keeps the selection, and ends any drag. The last native focus event in the frame decides ownership. While unfocused, `Ctrl/Cmd+C` still copies the editor selection if no other text input has focus. Returning to the window restores editor focus when the same draft is still open and no other control has taken focus.
 
-Uncommitted IME composition replaces the selection on screen. Saves preserve the original text until composition commits. Deactivation or focus moving to a discovery surface cancels composition and restores the original text and selection. Committing records one undoable replacement.
+Uncommitted IME composition replaces the selection on screen. Saves preserve the original text until composition commits. Clicking elsewhere, deactivation or focus moving to a discovery surface cancels composition and restores the original text and selection. Committing records one undoable replacement.
 
 IME surrounding-text deletion removes characters outside the selection or active preedit, preserving its text and direction. It records one undoable edit against the original text, so canceling or committing composition afterward never restores provisional text through Undo.
 
 - `Up`/`Down` move the sidebar selection only as bare arrows while neither the editor nor a text input owns the keyboard and no overlay, combo list, or menu is open, so arrows pressed with a language popup open never switch pastes or save its type-ahead choice. If the selected paste is not in the visible list, the first press selects the first visible row. Arrows with `Ctrl`/`Alt`/`Shift`/`Cmd` stay with editor-selection semantics.
-- `Tab` indents each selected line that has non-whitespace content by four spaces, and inserts four spaces at a single caret. `Shift+Tab` removes one leading tab or up to four spaces from each affected line. A partial single-line selection indents the whole line, directional selections survive indentation and undo/redo, and each indentation is one undo step.
+- Command-modified `Tab` and `Enter` leave the text alone. Plain `Tab` indents each selected line that has non-whitespace content by four spaces, and inserts four spaces at a single caret. `Shift+Tab` removes one leading tab or up to four spaces from each affected line. A partial single-line selection indents the whole line, directional selections survive indentation and undo/redo, and each indentation is one undo step.
 - Shift-click and Shift-drag extend the editor selection from its existing anchor using the modifiers captured at mouse press, even if Shift is released before the mouse. Clicks on floating windows, including their edges, leave the underlying caret and selection untouched.
 - Up and Down preserve the caret's visual row at a wrap boundary. Moving into a column covered by a wide glyph keeps the caret on the destination row.
-- CRLF is one navigation boundary: Left/Right and shifted selection cross both characters without placing the caret between them. Edits and undo/redo keep the caret on a visible position and preserve unedited line endings.
+- Horizontal steps, Backspace and Delete respect extended grapheme clusters, including emoji sequences and combined accents. CRLF is one navigation boundary. Left/Right and shifted selection cross both characters without placing the caret between them. Edits and undo/redo keep the caret on a visible position and preserve unedited line endings.
 - Over-wide glyph wrapping (emoji/CJK in very narrow viewports) consumes at least one glyph per row to avoid blank visual rows.
 - A tab is drawn four spaces wide with no tab stops, and wrapping, column mapping, and vertical caret movement count it the same way, so a tab-indented line wraps inside the editor instead of running past its right edge.
 
@@ -151,9 +151,9 @@ Typing, paste, and navigation reveal the caret. Document jumps and Find center i
 
 Dragging from the editor extends the selection beyond the viewport or window and autoscrolls until a document edge. Pressing below the last line anchors at EOF. Overlay clicks and the floating scrollbar preserve the selection. The scrollbar hit strip includes its expanded hover width and outer margin.
 
-In Markdown (including `md`), pasting one HTTP(S) URL over selected text inserts `[selection](URL)` as one undoable edit. [`format_markdown_link`](../../crates/localpaste_gui/src/app/util.rs) handles escaping and inline code. Surrounding whitespace and line breaks stay outside the brackets, including the trailing newline of a triple-clicked line.
+In Markdown (including `md`), pasting one HTTP(S) URL over a single line of selected text inserts `[selection](URL)` as one undoable edit. [`format_markdown_link`](../../crates/localpaste_gui/src/app/util.rs) handles escaping and inline code. Surrounding whitespace and line breaks stay outside the brackets, including the trailing newline of a triple-clicked line.
 
-An empty selection, only whitespace or an existing URL gets a normal paste. This lets you replace the destination of a link. Other languages and non-URL clipboard text also paste normally.
+A multiline selection, an empty selection, only whitespace or an existing URL gets a normal paste. This lets you replace the destination of a link. Other languages and non-URL clipboard text also paste normally.
 
 ### Search and paste picker
 

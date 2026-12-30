@@ -600,6 +600,13 @@ fn canceling_selected_text_ime_on_discovery_preserves_original_text() {
         key_event(egui::Key::F1, egui::Modifiers::NONE),
         discovery_chord(false),
         discovery_chord(true),
+        egui::Event::Ime(egui::ImeEvent::Commit(String::new())),
+        egui::Event::PointerButton {
+            pos: egui::pos2(12.0, 12.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
         egui::Event::WindowFocused(false),
     ] {
         let (mut harness, _events) = make_app_with_event_tx();

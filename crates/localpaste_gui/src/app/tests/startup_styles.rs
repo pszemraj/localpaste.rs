@@ -35,6 +35,22 @@ fn pump_until(
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn system_fonts_supply_missing_editor_glyphs() {
+    let mut h = make_app();
+    let ctx = egui::Context::default();
+    h.app.ensure_style(&ctx);
+    let _ = run_ui(&ctx, egui::RawInput::default(), |ui| {
+        let id = egui::TextStyle::Name(EDITOR_TEXT_STYLE.into()).resolve(ui.style());
+        ui.fonts_mut(|f| {
+            for ch in "中文日本語かなالعربيةעברית".chars() {
+                assert!(f.has_glyph(&id, ch), "missing {ch}");
+            }
+        });
+    });
+}
+
 #[test]
 fn normal_startup_first_paste_and_populated_restart_render_without_test_styles() {
     let _lock = env_lock().lock().unwrap();

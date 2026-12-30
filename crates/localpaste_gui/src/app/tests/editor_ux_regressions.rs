@@ -9,7 +9,18 @@ fn review_regression_line_break_deletion_joins_lines_atomically() {
     let ctx = egui::Context::default();
     for prefix in ["", "a", "é", "🦀"] {
         for separator in [
-            "\n", "\r", "\u{000b}", "\u{000c}", "\u{0085}", "\u{2028}", "\u{2029}", "\r\n",
+            "\n",
+            "\r",
+            "\u{000b}",
+            "\u{000c}",
+            "\u{0085}",
+            "\u{2028}",
+            "\u{2029}",
+            "\r\n",
+            "e\u{301}",
+            "👩‍💻",
+            "👍🏽",
+            "🇯🇵",
         ] {
             for suffix in ["", "b"] {
                 for backward in [false, true] {
@@ -65,6 +76,16 @@ fn markdown_url_paste_wraps_selection_and_is_one_reversible_edit() {
                     "[docs](https://example.test/docs)",
                 ),
                 (
+                    "page",
+                    "https://e.test/wiki/a(b)?c=1&d=2",
+                    "[page](https://e.test/wiki/a(b)?c=1&d=2)",
+                ),
+                (
+                    "page",
+                    "https://e.test/wiki/a)",
+                    "[page](<https://e.test/wiki/a)>)",
+                ),
+                (
                     "café 🦀",
                     "http://localhost:3055/a",
                     "[café 🦀](http://localhost:3055/a)",
@@ -77,12 +98,12 @@ fn markdown_url_paste_wraps_selection_and_is_one_reversible_edit() {
                 (
                     "[docs] \\ path",
                     "https://example.test/a(b)?x=&copy;",
-                    r"[\[docs\] \\ path](https://example.test/a\(b\)?x=\&copy;)",
+                    r"[\[docs\] \\ path](https://example.test/a(b)?x=\&copy;)",
                 ),
                 (
                     "line one\nline two",
                     "https://example.test",
-                    "[line one&#10;line two](https://example.test)",
+                    "https://example.test",
                 ),
                 (
                     "`[docs] \\ path`",
@@ -104,11 +125,7 @@ fn markdown_url_paste_wraps_selection_and_is_one_reversible_edit() {
                     "https://example.test",
                     r"[\<https://other.test\>](https://example.test)",
                 ),
-                (
-                    "one\n\ntwo",
-                    "https://example.test",
-                    "[one&#10;&#10;two](https://example.test)",
-                ),
+                ("one\n\ntwo", "https://example.test", "https://example.test"),
                 // A triple-clicked line ends with its newline, which stays a line break.
                 (
                     "two\n",
@@ -123,12 +140,12 @@ fn markdown_url_paste_wraps_selection_and_is_one_reversible_edit() {
                 (
                     "one\r\n\r\ntwo\n> quote",
                     "https://example.test",
-                    r"[one&#13;&#10;&#13;&#10;two&#10;\> quote](https://example.test)",
+                    "https://example.test",
                 ),
                 (
                     "`one\r\ntwo`",
                     "https://example.test",
-                    "[`one two`](https://example.test)",
+                    "https://example.test",
                 ),
                 (
                     r"\`[docs]\`",
@@ -647,6 +664,8 @@ fn indentation_preserves_direction_excludes_next_line_and_is_one_undo_step() {
                 harness.app.virtual_editor_state.anchor(),
             );
             assert_eq!(after.0 < after.1.unwrap(), reverse);
+            let selected = harness.app.virtual_selected_text().unwrap();
+            assert_eq!(selected, expected.split("untouched").next().unwrap());
             harness
                 .app
                 .apply_virtual_commands(&ctx, &[VirtualInputCommand::Undo]);

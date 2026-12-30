@@ -47,6 +47,9 @@ impl VirtualGalleyContext {
     }
 }
 
+/// Bound live glyph geometry even when scrolling a single very long line.
+const MAX_CACHED_ROWS: usize = 512;
+
 #[derive(Default)]
 struct LineGalleyCache {
     rows: Vec<Option<Arc<Galley>>>,
@@ -57,6 +60,7 @@ struct LineGalleyCache {
 pub(crate) struct VirtualGalleyCache {
     lines: Vec<LineGalleyCache>,
     context: Option<VirtualGalleyContext>,
+    inserted: usize,
 }
 
 impl VirtualGalleyCache {
@@ -135,16 +139,23 @@ impl VirtualGalleyCache {
     /// - `row_in_line`: Wrapped-row index within the line.
     /// - `galley`: Shaped galley to cache.
     pub(crate) fn insert(&mut self, line_idx: usize, row_in_line: usize, galley: Arc<Galley>) {
+        // Count insertions conservatively, so edits and partial invalidations
+        // never require a full scan to account for removed entries.
+        if self.inserted >= MAX_CACHED_ROWS {
+            self.evict_all();
+        }
         let Some(line) = self.lines.get_mut(line_idx) else {
             return;
         };
         if let Some(slot) = line.rows.get_mut(row_in_line) {
             *slot = Some(galley);
+            self.inserted += 1;
         }
     }
 
     /// Invalidates every cached galley entry while preserving cache shape.
     pub(crate) fn evict_all(&mut self) {
+        self.inserted = 0;
         for line in &mut self.lines {
             for row in &mut line.rows {
                 *row = None;
@@ -184,6 +195,7 @@ mod tests {
                 LineGalleyCache::default(),
             ],
             context: None,
+            inserted: 0,
         };
         let delta = VirtualEditDelta {
             start_line: 1,
@@ -206,6 +218,14 @@ mod tests {
         assert_eq!(cache.lines[0].rows.len(), 2);
         cache.sync_line_rows(0, 1);
         assert_eq!(cache.lines[0].rows.len(), 1);
+        cache.sync_line_rows(0, MAX_CACHED_ROWS + 1);
+        let galley = shaped_test_galley();
+        for row in 0..=MAX_CACHED_ROWS {
+            cache.insert(0, row, galley.clone());
+        }
+        assert!(cache.get(0, 0).is_none());
+        assert!(cache.get(0, MAX_CACHED_ROWS).is_some());
+        assert!(Arc::strong_count(&galley) <= 3);
     }
 
     #[test]

@@ -150,6 +150,7 @@ fn environment_reference_matches_runtime_readers() {
     for key in [
         "HOME",
         "USERPROFILE",
+        "WINDIR",
         "HOMEDRIVE",
         "HOMEPATH",
         "LOCALAPPDATA",

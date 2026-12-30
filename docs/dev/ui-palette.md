@@ -26,4 +26,4 @@ Command palette, paste picker, Diff, and History rows use the tertiary hover fil
 
 ## Editor font
 
-The native editor uses the bundled 0xProto Regular NL font. The Editor text style uses 0xProto with the egui monospace fonts as fallbacks. If the style is missing, row geometry uses the resolved monospace font. See the [font](../../assets/fonts/0xProto/0xProto-Regular-NL.ttf) and its [license](../../assets/fonts/0xProto/LICENSE).
+The native editor uses the bundled 0xProto Regular NL font. The Editor text style uses 0xProto with the egui monospace fonts as fallbacks. When available, system fonts add glyphs for Chinese, Japanese, Arabic and Hebrew in the editor and interface. Script shaping and bidirectional layout still depend on the renderer. If the style is missing, row geometry uses the resolved monospace font. See the [font](../../assets/fonts/0xProto/0xProto-Regular-NL.ttf) and its [license](../../assets/fonts/0xProto/LICENSE).

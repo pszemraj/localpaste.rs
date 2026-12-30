@@ -233,6 +233,30 @@ pub(super) struct HighlightRender {
     pub(super) lines: Vec<HighlightRenderLine>,
 }
 
+impl HighlightRender {
+    /// Unchanged cached rows move with the rope. New rows may only use a matching snapshot.
+    ///
+    /// # Returns
+    /// Spans for this physical line when both the revision and body length still match.
+    ///
+    /// # Arguments
+    /// - `revision`: Active buffer revision.
+    /// - `len`: Active character count.
+    /// - `line`: Zero-based physical line to shape.
+    pub(super) fn current_line(
+        &self,
+        revision: u64,
+        len: usize,
+        line: usize,
+    ) -> Option<&HighlightRenderLine> {
+        if self.revision == revision && self.text_len == len {
+            self.lines.get(line)
+        } else {
+            None
+        }
+    }
+}
+
 /// Highlight patch output for a changed line range within a buffer snapshot.
 #[derive(Clone)]
 pub(super) struct HighlightPatch {

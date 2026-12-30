@@ -74,6 +74,11 @@ impl LocalPasteApp {
             return false;
         }
         let map_position = |position: usize| {
+            // At the start of a selected line, the new indent belongs to
+            // the block (and to a subsequent Copy), in either direction.
+            if range.start < range.end && position == range.start && position == start {
+                return start;
+            }
             let mut mapped = position;
             for &(start, removed, added) in &edits {
                 if position >= start {

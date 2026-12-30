@@ -38,6 +38,28 @@ fn review_frame(
 }
 
 #[test]
+fn double_click_inside_right_half_selects_one_letter_word() {
+    let (mut h, _tx) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    h.app.reset_virtual_editor("x word");
+    h.app.focus_editor_next = true;
+    for _ in 0..3 {
+        review_frame(&mut h.app, &ctx, vec![]);
+    }
+    let left = h.app.virtual_viewport.caret.unwrap().center();
+    h.app.virtual_editor_state.set_cursor(1, 6);
+    review_frame(&mut h.app, &ctx, vec![]);
+    let right = h.app.virtual_viewport.caret.unwrap().center();
+    let pos = left + 0.8 * (right - left);
+    for _ in 0..2 {
+        for press in [true, false] {
+            review_frame(&mut h.app, &ctx, primary_pointer_events(pos, press));
+        }
+    }
+    assert_eq!(h.app.virtual_selected_text().as_deref(), Some("x"));
+}
+
+#[test]
 fn clipped_editor_row_does_not_accept_a_press_above_the_viewport() {
     let (mut harness, _event_tx) = make_app_with_event_tx();
     let ctx = egui::Context::default();

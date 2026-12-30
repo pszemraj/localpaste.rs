@@ -104,6 +104,53 @@ impl MutedHintExt for egui::TextEdit<'_> {
     }
 }
 
+/// Append installed fonts for scripts missing from the bundled faces. Keep
+/// them last so ordinary code retains its fixed-width metrics.
+fn add_system_fallbacks(fonts: &mut FontDefinitions) {
+    #[cfg(target_os = "macos")]
+    let candidates = [
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+        "/System/Library/Fonts/GeezaPro.ttc",
+        "/System/Library/Fonts/SFHebrew.ttf",
+    ];
+    #[cfg(target_os = "windows")]
+    let candidates = ["msyh.ttc", "msgothic.ttc", "segoeui.ttf", "arial.ttf"];
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let candidates = [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf",
+    ];
+    static FALLBACKS: std::sync::OnceLock<Vec<(&str, std::sync::Arc<FontData>)>> =
+        std::sync::OnceLock::new();
+    let installed = FALLBACKS.get_or_init(|| {
+        candidates
+            .into_iter()
+            .filter_map(|name| {
+                #[cfg(target_os = "windows")]
+                let path = std::path::PathBuf::from(std::env::var_os("WINDIR")?)
+                    .join("Fonts")
+                    .join(name);
+                #[cfg(not(target_os = "windows"))]
+                let path = name;
+                let bytes = std::fs::read(path).ok()?;
+                Some((name, FontData::from_owned(bytes).into()))
+            })
+            .collect()
+    });
+    for (name, data) in installed {
+        fonts.font_data.insert((*name).into(), data.clone());
+        for names in fonts.families.values_mut() {
+            names.push((*name).into());
+        }
+    }
+}
+
 impl LocalPasteApp {
     /// Applies LocalPaste UI theme/fonts once per app lifetime.
     pub(crate) fn ensure_style(&mut self, ctx: &egui::Context) {
@@ -140,6 +187,7 @@ impl LocalPasteApp {
         if !editor_font_ready {
             warn!("0xProto font missing; falling back to monospace in editor");
         }
+        add_system_fallbacks(&mut fonts);
         ctx.set_fonts(fonts);
 
         let mut style = (*ctx.global_style()).clone();

@@ -416,16 +416,7 @@ impl LocalPasteApp {
                         let start = if *word {
                             self.virtual_word_left(cursor)
                         } else {
-                            let previous = cursor.saturating_sub(1);
-                            // Delete the terminator, independently of a long line's rendered prefix.
-                            if previous > 0
-                                && self.virtual_editor_buffer.rope().char(previous) == '\n'
-                                && self.virtual_editor_buffer.rope().char(previous - 1) == '\r'
-                            {
-                                previous - 1
-                            } else {
-                                previous
-                            }
+                            self.virtual_editor_buffer.grapheme_boundary(cursor, false)
                         };
                         result.changed |= self.replace_virtual_range(
                             start..cursor,
@@ -452,12 +443,7 @@ impl LocalPasteApp {
                         let end = if *word {
                             self.virtual_word_right_start(cursor)
                         } else {
-                            self.complete_virtual_forward_target(
-                                cursor,
-                                cursor
-                                    .saturating_add(1)
-                                    .min(self.virtual_editor_buffer.len_chars()),
-                            )
+                            self.virtual_editor_buffer.grapheme_boundary(cursor, true)
                         };
                         if end > cursor {
                             result.changed |= self.replace_virtual_range(
@@ -534,12 +520,12 @@ impl LocalPasteApp {
                         } else if *word {
                             self.virtual_word_left(cursor)
                         } else {
-                            cursor.saturating_sub(1)
+                            self.virtual_editor_buffer.grapheme_boundary(cursor, false)
                         }
                     } else if *word {
                         self.virtual_word_left(cursor)
                     } else {
-                        cursor.saturating_sub(1)
+                        self.virtual_editor_buffer.grapheme_boundary(cursor, false)
                     };
                     let target = self.clamp_virtual_cursor_for_render(target);
                     self.virtual_editor_state.move_cursor(
@@ -557,16 +543,12 @@ impl LocalPasteApp {
                         } else if *word {
                             self.virtual_word_right_start(cursor)
                         } else {
-                            cursor
-                                .saturating_add(1)
-                                .min(self.virtual_editor_buffer.len_chars())
+                            self.virtual_editor_buffer.grapheme_boundary(cursor, true)
                         }
                     } else if *word {
                         self.virtual_word_right_start(cursor)
                     } else {
-                        cursor
-                            .saturating_add(1)
-                            .min(self.virtual_editor_buffer.len_chars())
+                        self.virtual_editor_buffer.grapheme_boundary(cursor, true)
                     };
                     let target = self.complete_virtual_forward_target(cursor, target);
                     let target = self.clamp_virtual_cursor_for_render(target);
@@ -666,6 +648,11 @@ impl LocalPasteApp {
                     result.changed |= self.update_virtual_ime_preedit(text, now);
                 }
                 VirtualInputCommand::ImeCommit(text) => {
+                    if text.is_empty() {
+                        // Windows also sends an empty commit when composition is cancelled.
+                        result.changed |= self.cancel_virtual_ime_preedit_if_active(now);
+                        continue;
+                    }
                     // Record the committed replacement against the original selection,
                     // so undo cannot resurrect a temporary preedit string.
                     result.changed |= self.cancel_virtual_ime_preedit_if_active(now);

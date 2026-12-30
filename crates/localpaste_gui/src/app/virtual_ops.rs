@@ -201,6 +201,17 @@ impl LocalPasteApp {
         self.virtual_editor_state.clear_preferred_column();
     }
 
+    fn word_character_at(&self, index: usize) -> bool {
+        let rope = self.virtual_editor_buffer.rope();
+        let ch = rope.char(index);
+        is_editor_word_char(ch)
+            || (matches!(ch, '\'' | '’')
+                && index > 0
+                && index + 1 < rope.len_chars()
+                && rope.char(index - 1).is_alphanumeric()
+                && rope.char(index + 1).is_alphanumeric())
+    }
+
     /// Finds the previous word boundary for word-left navigation.
     ///
     /// Semantics are intentionally code-editor oriented:
@@ -213,7 +224,6 @@ impl LocalPasteApp {
     /// # Returns
     /// Cursor index positioned at the previous token start boundary.
     pub(super) fn virtual_word_left(&self, cursor: usize) -> usize {
-        let rope = self.virtual_editor_buffer.rope();
         let mut idx = self
             .clamp_virtual_cursor_for_render(cursor)
             .min(self.virtual_editor_buffer.len_chars());
@@ -222,12 +232,12 @@ impl LocalPasteApp {
         }
 
         // Skip separators/whitespace first…
-        while idx > 0 && !is_editor_word_char(rope.char(idx - 1)) {
+        while idx > 0 && !self.word_character_at(idx - 1) {
             idx -= 1;
         }
 
         // …then skip the word run itself.
-        while idx > 0 && is_editor_word_char(rope.char(idx - 1)) {
+        while idx > 0 && self.word_character_at(idx - 1) {
             idx -= 1;
         }
 
@@ -243,15 +253,13 @@ impl LocalPasteApp {
         keep_advancing: F,
     ) -> Option<usize>
     where
-        F: Fn(char) -> bool,
+        F: Fn(usize) -> bool,
     {
-        let rope = self.virtual_editor_buffer.rope();
         while *idx < len {
             if *capped && *idx >= *line_end {
                 return Some(*line_end);
             }
-            let ch = rope.char(*idx);
-            if !keep_advancing(ch) {
+            if !keep_advancing(*idx) {
                 break;
             }
             *idx += 1;
@@ -284,15 +292,17 @@ impl LocalPasteApp {
             len,
             &mut line_end,
             &mut capped,
-            is_editor_word_char,
+            |index| self.word_character_at(index),
         ) {
             return boundary;
         }
-        if let Some(boundary) =
-            self.advance_virtual_word_right_while(&mut idx, len, &mut line_end, &mut capped, |ch| {
-                !is_editor_word_char(ch)
-            })
-        {
+        if let Some(boundary) = self.advance_virtual_word_right_while(
+            &mut idx,
+            len,
+            &mut line_end,
+            &mut capped,
+            |index| !self.word_character_at(index),
+        ) {
             return boundary;
         }
 

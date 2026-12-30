@@ -558,6 +558,15 @@ fn platform_keymap_matrix_covers_arrows_boundaries_deletion_and_insertion() {
     };
     let cases = vec![
         PlatformCommandCase {
+            name: "modified keys do not insert whitespace",
+            events: vec![
+                key_event(egui::Key::Tab, non_mac_ctrl()),
+                key_event(egui::Key::Enter, non_mac_ctrl()),
+            ],
+            platform: PlatformFlavor::Other,
+            expected: vec![],
+        },
+        PlatformCommandCase {
             name: "other plain arrows",
             events: vec![
                 key_event(egui::Key::ArrowLeft, egui::Modifiers::default()),
