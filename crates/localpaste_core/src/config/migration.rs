@@ -32,6 +32,25 @@ impl Config {
         self.open_database_with_status().map(|(db, _)| db)
     }
 
+    /// Open the selected store and take the configured startup backup.
+    ///
+    /// A backup failure is logged and the open store remains available.
+    ///
+    /// # Errors
+    /// Returns an error if ownership, store selection or startup fails.
+    pub fn open_runtime_database(&mut self) -> Result<Database, AppError> {
+        let (database, existed) = self.open_database_with_status()?;
+        if self.auto_backup && existed {
+            let result = database
+                .backup_manager()
+                .and_then(|manager| manager.create_backup(&database.db));
+            if let Err(error) = result {
+                tracing::warn!("Failed to create startup backup: {error}");
+            }
+        }
+        Ok(database)
+    }
+
     /// Open the selected database and report whether it existed before startup.
     ///
     /// # Returns
@@ -271,7 +290,7 @@ mod move_store {
         let staged = TempPath::from_path(staging.path().join(REDB_FILE_NAME));
         fs::copy(original, &staged).map_err(storage)?;
         {
-            let db = redb::Database::open(&staged)?;
+            let db = crate::db::open_existing_redb(&staged)?;
             db.begin_read()?.open_table(PASTES)?;
         }
         fs::File::open(&staged)
@@ -752,7 +771,9 @@ mod tests {
             let bytes = fs::read(&staged).unwrap();
             let replaced = old.join("displaced-database");
             fs::rename(&original, &replaced).unwrap();
-            drop(Database::new(old.to_str().unwrap()).unwrap());
+            let replacement = new.join("replacement-source");
+            drop(Database::new(replacement.to_str().unwrap()).unwrap());
+            fs::rename(replacement.join(REDB_FILE_NAME), &original).unwrap();
             assert!(config.open_database().is_err());
             assert!(Config::from_env().is_err());
             assert_eq!(fs::read(&staged).unwrap(), bytes);
@@ -818,9 +839,11 @@ mod tests {
             move_store::retire_original(&original, &recovery).unwrap();
             let mut config = Config::from_env().unwrap();
             let independent = Paste::new("different body".into(), "destination".into());
-            let db = Database::new(new.to_str().unwrap()).unwrap();
+            let other = new.join("independent-store");
+            let db = Database::new(other.to_str().unwrap()).unwrap();
             db.pastes.create(&independent).unwrap();
             drop(db);
+            fs::rename(other.join(REDB_FILE_NAME), new.join(REDB_FILE_NAME)).unwrap();
 
             let err = api_addr_file_path_from_env_or_default().unwrap_err();
             assert!(err.contains("unfinished migration"), "{err}");

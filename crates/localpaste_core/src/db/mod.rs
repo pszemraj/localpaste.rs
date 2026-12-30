@@ -23,8 +23,10 @@ use crate::db::tables::{
 };
 use crate::error::AppError;
 use crate::folder_ops::reconcile_folder_invariants;
-use redb::{Database as RedbDatabase, DatabaseError};
+use redb::Database as RedbDatabase;
 use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -343,6 +345,91 @@ fn create_startup_schema_snapshot(db_file: &Path, db: &Connection) -> Result<(),
     Ok(())
 }
 
+/// Create a new database with private file permissions on Unix.
+///
+/// Opening an existing or partially initialized file is handled separately.
+pub(super) fn create_new_redb(path: &Path) -> Result<RedbDatabase, AppError> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path).map_err(|error| {
+        AppError::StorageMessage(format!(
+            "Could not create database '{}': {error}",
+            path.display()
+        ))
+    })?;
+    RedbDatabase::builder().create_file(file).map_err(|error| {
+        if let Err(cleanup) = fs::remove_file(path) {
+            tracing::warn!(path = %path.display(), "Could not remove incomplete database: {cleanup}");
+        }
+        error.into()
+    })
+}
+
+/// Contain redb's open-time assertions on malformed file headers.
+///
+/// Do not decode redb's private header format here or initialize an empty file
+/// when it is the only evidence that an existing store was truncated.
+pub(crate) fn open_existing_redb(path: &Path) -> Result<RedbDatabase, AppError> {
+    let db = std::panic::catch_unwind(|| RedbDatabase::open(path))
+        .map_err(|_| {
+            AppError::StorageMessage(format!(
+                "Could not open database '{}': the file is corrupt or truncated. Keep it and restore a verified backup to a separate directory.",
+                path.display()
+            ))
+        })?
+        .map_err(AppError::from)?;
+    #[cfg(unix)]
+    if let Err(error) = restrict_database_file_permissions(path) {
+        tracing::warn!(path = %path.display(), "Could not restrict database permissions: {error}");
+    }
+    Ok(db)
+}
+
+/// Remove group and world permissions from a database file created by an older version.
+#[cfg(unix)]
+fn restrict_database_file_permissions(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(path)?.permissions();
+    let mode = permissions.mode();
+    if mode & 0o077 != 0 {
+        permissions.set_mode(mode & !0o077);
+        fs::set_permissions(path, permissions)?;
+    }
+    Ok(())
+}
+
+/// Check for prior database state before initializing an apparently fresh directory.
+fn check_for_missing_store(db_dir: &Path) -> Result<(), AppError> {
+    for entry in db_dir.read_dir().map_err(|error| {
+        AppError::StorageMessage(format!(
+            "Could not inspect database directory '{}': {error}",
+            db_dir.display()
+        ))
+    })? {
+        let entry = entry.map_err(|error| AppError::StorageMessage(error.to_string()))?;
+        let name = entry.file_name();
+        if name == "gui-state.ron"
+            || name == crate::constants::API_ADDR_FILE_NAME
+            || name == "data.redb.before-migration"
+            || name == ".data.redb.migrating"
+            || name == ".data.redb.migration-source"
+            || name.to_string_lossy().starts_with("data.redb.backup.")
+        {
+            return Err(AppError::StorageMessage(format!(
+                "Database '{}' is missing, but '{}' exists. Check your storage or restore a verified backup to a separate directory.",
+                db_dir.join(REDB_FILE_NAME).display(),
+                entry.path().display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl Database {
     fn shared_folder_txn_lock_for_db(db: &Arc<Connection>) -> Result<Arc<Mutex<()>>, AppError> {
         static REGISTRY: OnceLock<Mutex<HashMap<usize, Weak<Mutex<()>>>>> = OnceLock::new();
@@ -504,8 +591,20 @@ impl Database {
         let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(path)?);
         validate()?;
         let db_file = guard.db_dir.join(REDB_FILE_NAME);
-        let existed = db_file.is_file();
-        let db = Self::finish_open(&db_file, guard, RedbDatabase::create(&db_file), existed)?;
+        let (opened, existed) = match fs::symlink_metadata(&db_file) {
+            Ok(_) => (open_existing_redb(&db_file), true),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                check_for_missing_store(&guard.db_dir)?;
+                (create_new_redb(&db_file), false)
+            }
+            Err(error) => {
+                return Err(AppError::StorageMessage(format!(
+                    "Could not inspect database '{}': {error}",
+                    db_file.display()
+                )));
+            }
+        };
+        let db = Self::finish_open(&db_file, guard, opened, existed)?;
         Ok((db, existed))
     }
 
@@ -542,42 +641,50 @@ impl Database {
         db_file: &Path,
         guard: Arc<lock::OwnerLockGuard>,
     ) -> Result<Self, AppError> {
-        Self::finish_open(db_file, guard, RedbDatabase::open(db_file), true)
+        Self::finish_open(db_file, guard, open_existing_redb(db_file), true)
     }
 
     fn finish_open(
         db_file: &Path,
         guard: Arc<lock::OwnerLockGuard>,
-        opened: Result<RedbDatabase, DatabaseError>,
+        opened: Result<RedbDatabase, AppError>,
         db_file_existed: bool,
     ) -> Result<Self, AppError> {
         let db = match opened {
             Ok(db) => Arc::new(Connection::owned(db, db_file, guard.clone())?),
-            Err(DatabaseError::DatabaseAlreadyOpen) => match localpaste_process_probe() {
-                ProcessProbeResult::Running => {
-                    return Err(AppError::StorageMessage(
+            Err(AppError::Database(redb::Error::DatabaseAlreadyOpen)) => {
+                match localpaste_process_probe() {
+                    ProcessProbeResult::Running => {
+                        return Err(AppError::StorageMessage(
                         "Another LocalPaste instance is already running.\n\
                         Please close it first, or set DB_PATH to use a different database location."
                             .to_string(),
                     ));
-                }
-                ProcessProbeResult::Unknown => {
-                    return Err(AppError::StorageMessage(
+                    }
+                    ProcessProbeResult::Unknown => {
+                        return Err(AppError::StorageMessage(
                         "Database appears to be open, but LocalPaste process ownership could not be verified.\n\
                         Treat this as potentially active usage. Close localpaste/localpaste-gui/\
                         generate-test-data processes and retry, or set DB_PATH to a different location."
                             .to_string(),
                     ));
-                }
-                ProcessProbeResult::NotRunning => {
-                    return Err(AppError::StorageMessage(
-                        "Database appears to be open by another writer.\n\
+                    }
+                    ProcessProbeResult::NotRunning => {
+                        return Err(AppError::StorageMessage(
+                            "Database appears to be open by another writer.\n\
                         Stop other LocalPaste processes or set DB_PATH to a different location."
-                            .to_string(),
-                    ));
+                                .to_string(),
+                        ));
+                    }
                 }
-            },
-            Err(err) => return Err(AppError::Database(err.into())),
+            }
+            Err(err @ AppError::StorageMessage(_)) => return Err(err),
+            Err(err) => {
+                return Err(AppError::StorageMessage(format!(
+                    "Could not open database '{}': {err}",
+                    db_file.display()
+                )));
+            }
         };
 
         if db_file_existed && needs_startup_schema_snapshot(db.as_ref())? {

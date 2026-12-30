@@ -63,20 +63,6 @@ fn strict_bind_address(port: u16, allow_public_access: bool) -> anyhow::Result<S
     Ok(parsed)
 }
 
-/// Open the selected store and take its configured startup backup.
-fn open_server_database(config: &mut Config) -> anyhow::Result<localpaste_server::Database> {
-    let (database, db_exists_before_open) = config.open_database_with_status()?;
-    if config.auto_backup && db_exists_before_open {
-        let result = database
-            .backup_manager()
-            .and_then(|manager| manager.create_backup(database.db.as_ref()));
-        if let Err(err) = result {
-            tracing::warn!("Failed to create auto-backup: {}", err);
-        }
-    }
-    Ok(database)
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::registry()
@@ -109,7 +95,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("Could not bind to {bind_addr}"))?;
 
-    let database = open_server_database(&mut config)?;
+    let database = config.open_runtime_database()?;
     localpaste_core::detection::prewarm();
 
     let state = AppState::new(config, database);
@@ -178,7 +164,12 @@ fn run_backup(config: &Config) -> anyhow::Result<()> {
     if let Some(backup_path) = config.backup_database()? {
         println!("Database backed up to: {}", backup_path);
     } else {
-        println!("No existing database to backup");
+        anyhow::bail!(
+            "No database file exists at '{}'. Check DB_PATH before running a backup.",
+            std::path::Path::new(&config.db_path)
+                .join(localpaste_server::db::tables::REDB_FILE_NAME)
+                .display(),
+        );
     }
     Ok(())
 }
@@ -287,7 +278,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let db = super::open_server_database(&mut config).unwrap();
+        let db = config.open_runtime_database().unwrap();
         assert!(backups().is_empty());
         let paste = Paste::new("before migration".into(), "kept".into());
         db.pastes.create(&paste).unwrap();
@@ -299,7 +290,7 @@ mod tests {
         fs::copy(&staged, cache.join("data.redb.before-migration")).unwrap();
 
         let mut config = Config::from_env_strict().unwrap();
-        drop(super::open_server_database(&mut config).unwrap());
+        drop(config.open_runtime_database().unwrap());
         let snapshots = backups();
         assert_eq!(snapshots.len(), 1);
         let restored = home.path().join("restored");
@@ -313,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn run_backup_skips_when_data_file_is_missing() {
+    fn run_backup_fails_when_data_file_is_missing() {
         let temp_dir = TempDir::new().expect("temp dir");
         let db_dir = temp_dir.path().join("db");
         std::fs::create_dir_all(&db_dir).expect("create db dir");
@@ -326,7 +317,8 @@ mod tests {
             search_case_sensitive: false,
         };
 
-        run_backup(&config).expect("backup mode should succeed when db file is missing");
+        let error = run_backup(&config).expect_err("missing database must fail a backup");
+        assert!(error.to_string().contains(&config.db_path));
 
         let db_file = db_dir.join(localpaste_server::db::tables::REDB_FILE_NAME);
         assert!(

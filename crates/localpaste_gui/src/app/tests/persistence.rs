@@ -217,12 +217,18 @@ fn native_options_keep_custom_database_gui_state_in_its_directory() {
 fn gui_state_file_does_not_disturb_opening_its_database() {
     let dir = TempDir::new().expect("temp dir");
     let db_dir = dir.path().join("db");
-    std::fs::create_dir_all(&db_dir).expect("create db dir");
+    let path = db_dir.to_str().expect("db path");
+    let db = Database::new(path).expect("create db");
+    let stored = localpaste_core::models::paste::Paste::new("saved text".into(), "saved".into());
+    db.pastes.create(&stored).expect("save paste");
+    drop(db);
     let state_file = db_dir.join("gui-state.ron");
     std::fs::write(&state_file, "{}").expect("write state file");
 
-    let db = Database::new(db_dir.to_str().expect("db path"))
-        .expect("a GUI state file alone must not read as a legacy store");
-    drop(db);
+    let db = Database::new(path).expect("GUI state must allow reopening a healthy store");
+    assert_eq!(
+        db.pastes.get(&stored.id).unwrap().unwrap().content,
+        "saved text"
+    );
     assert_eq!(std::fs::read_to_string(&state_file).expect("read"), "{}");
 }

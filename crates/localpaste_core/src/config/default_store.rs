@@ -199,7 +199,7 @@ fn select_default_store() -> Result<String, String> {
         } else if pin.is_some() || retired {
             let backup = if retired { recovery } else { source };
             return Err(format!(
-                "Database missing from '{}'. A recovery copy exists at '{}'. Copy it to a separate directory as data.redb and set DB_PATH to that directory.",
+                "Database missing from '{}'. Check the previous machine, home directory, or XDG_DATA_HOME and set DB_PATH to your active store if it moved. The migration recovery file at '{}' may be out of date. To inspect it, copy it to a separate directory as data.redb and set DB_PATH to that directory.",
                 persistent.display(), backup.display()
             ));
         } else if has_store(&cached)? {

@@ -143,7 +143,7 @@ impl BackupManager {
     /// staged database has committed and closed.
     ///
     /// # Returns
-    /// The created backup file path, or an empty string when no database file exists.
+    /// The created backup file path.
     ///
     /// # Errors
     /// Returns an error when a storage operation or backup publication fails.
@@ -154,13 +154,16 @@ impl BackupManager {
     /// Write an already captured backup, releasing its read transaction before publication.
     ///
     /// # Returns
-    /// The published path, or an empty string if the source file is absent.
+    /// The published path.
     ///
     /// # Errors
     /// Returns an error on storage or publication failure.
     pub fn write_snapshot(&self, snapshot: BackupSnapshot) -> Result<String, AppError> {
         if !self.db_file_path.exists() {
-            return Ok(String::new());
+            return Err(AppError::StorageMessage(format!(
+                "No database file exists at '{}'. Check DB_PATH before running a backup",
+                self.db_file_path.display()
+            )));
         }
 
         self.prepare_backup_dir()?;
@@ -173,7 +176,7 @@ impl BackupManager {
         let staged = TempPath::from_path(staging_dir.path().join(REDB_FILE_NAME));
 
         let BackupSnapshot(source_read) = snapshot;
-        let backup_db = redb::Database::create(&staged)?;
+        let backup_db = super::create_new_redb(&staged)?;
         let backup_write = backup_db.begin_write()?;
         Self::copy_table(&source_read, &backup_write, PASTES)?;
         Self::copy_table(&source_read, &backup_write, PASTES_META)?;
@@ -639,6 +642,16 @@ mod tests {
         let backup_path = manager
             .create_backup(db.db.as_ref())
             .expect("create backup path");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for file in [
+                db_path.join(REDB_FILE_NAME),
+                std::path::PathBuf::from(&backup_path),
+            ] {
+                assert_eq!(fs::metadata(file).unwrap().permissions().mode() & 0o077, 0);
+            }
+        }
         let restore_path = temp_dir.path().join("restored");
         fs::create_dir(&restore_path).expect("create restore directory");
         fs::copy(&backup_path, restore_path.join(REDB_FILE_NAME)).expect("copy backup");

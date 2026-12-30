@@ -24,7 +24,7 @@ The GUI shows a dialog if startup cannot select, migrate or open the database.
 
 ## Backend and file layout
 
-- `DB_PATH/data.redb` holds the database in redb 3.x format.
+- `DB_PATH/data.redb` holds the database in redb 3.x format. On Unix, LocalPaste creates new databases and backups with owner-only permissions and removes group and other permissions when opening an existing database. It logs a warning if the filesystem prevents that change.
 - `DB_PATH/db.owner.lock` coordinates writers.
 - `DB_PATH/.api-addr` serves [GUI endpoint discovery](architecture.md#discovery-and-trust).
 - `DB_PATH/gui-state.ron` can hold the window and session state separately from database backups. See [where GUI state lives](dev/gui-notes.md#startup-and-styling).
@@ -68,6 +68,8 @@ If a historical body is missing, the GUI completes the deletion without Undo and
 ## Compatibility policy
 
 LocalPaste can reject older databases or leave individual pastes unreadable. Moving the default directory leaves row formats intact. Legacy sled directories without `data.redb` are refused. If an existing database is rejected, point `DB_PATH` at a fresh directory.
+
+A zero-byte or truncated database must be restored from a verified copy. LocalPaste also refuses to initialize a missing database if its directory contains a prior backup, GUI state, API discovery data or a migration file.
 
 ### Startup repair
 

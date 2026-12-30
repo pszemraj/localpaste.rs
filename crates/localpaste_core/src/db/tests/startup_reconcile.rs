@@ -25,6 +25,35 @@ fn database_new_reports_error_for_non_directory_db_path() {
 }
 
 #[test]
+fn existing_database_is_never_reinitialized_when_empty_truncated_or_missing() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let db = open_test_database_result(path).unwrap();
+    let saved = Paste::new("keep me".into(), "existing paste".into());
+    db.pastes.create(&saved).unwrap();
+    let backup = db.backup_manager().unwrap().create_backup(&db.db).unwrap();
+    drop(db);
+    let data = dir.path().join(REDB_FILE_NAME);
+    let bytes = std::fs::read(&data).unwrap();
+    for chunk in [&bytes[..4096], &[][..]] {
+        std::fs::write(&data, chunk).unwrap();
+        let error = open_test_database_result(path).err().unwrap();
+        assert!(error.to_string().contains(REDB_FILE_NAME), "{error}");
+        assert_eq!(std::fs::read(&data).unwrap(), chunk);
+    }
+    std::fs::remove_file(&data).unwrap();
+    let error = open_test_database_result(path).err().unwrap();
+    assert!(error.to_string().contains("missing"), "{error}");
+    assert!(!data.exists());
+    std::fs::copy(backup, &data).unwrap();
+    let restored = open_test_database_result(path).unwrap();
+    assert_eq!(
+        restored.pastes.get(&saved.id).unwrap().unwrap().content,
+        saved.content
+    );
+}
+
+#[test]
 fn database_new_creates_backup_before_existing_schema_repair() {
     let temp_dir = TempDir::new().expect("temp dir");
     let db_path = temp_dir.path().join("db");

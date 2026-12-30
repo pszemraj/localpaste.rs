@@ -155,7 +155,7 @@ impl Connection {
             ));
         }
         Ok(OpenDatabase {
-            inner: Database::open(&path).map_err(|error| open_error(&error))?,
+            inner: super::open_existing_redb(&path).map_err(|error| open_error(&error))?,
             _owner: Some(recovery.owner.clone()),
         })
     }
