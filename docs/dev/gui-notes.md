@@ -124,13 +124,15 @@ The GUI sets its process AppUserModelID to `io.github.pszemraj.localpaste` befor
 
 ![Sidebar search for "infra" showing four matching pastes, with Dockerfile selected](../../assets/screenshots/sidebar-search.png)
 
-The sidebar groups pastes by updated time into Today, Yesterday, This Week, and Earlier. Search shows ranked results without date headers. Sidebar, picker, and Diff rows use full-width click targets with ellipsized titles and right-aligned language labels. Clicking the normal space between paste rows in the sidebar or Diff selects the nearer row.
+The sidebar groups pastes by the local date of the last update. **Today** and **Yesterday** have their own headings. **This Week** covers the remaining dates back through the same weekday last week. Older pastes appear under **Earlier**. The **This Week** filter includes Today and Yesterday as well. **Recent (30d)** uses the last 30 days measured from the time of the query. **Unfiled** shows pastes without a folder.
+
+Search shows ranked results without date headers. Sidebar, picker, and Diff rows use full-width click targets with ellipsized titles and right-aligned language labels. Clicking the normal space between paste rows in the sidebar or Diff selects the nearer row.
 
 Selection and filter changes reveal the selected row and its date header, if applicable, once the resulting rows appear. Refreshes, saves, and renames under unchanged filters preserve manual scroll. A selection excluded by the current filters can be revealed when later filters include it.
 
 Within each date group, gaps above the median receive extra vertical space up to 12 points, scaled by `(gap - median) / (gap + median)`. The calculation uses [the displayed rows](../../crates/localpaste_gui/src/app/ui/sidebar/list.rs) and ignores their absolute age. Space stays empty and unclickable. Search results and rows next to date headers have no extra gaps.
 
-The scope menu and language filter split the row below search. The language filter appears when any paste has a language or a filter is still active, offers **All languages**, and combines with [the smart filter](../language-detection.md#filter-and-search-semantics). Smart chips use three rows for time windows, content kinds, and Unfiled or Short. The rows wrap in a narrower sidebar and fit its default width at display scales from 100% to 200%. The minimum window fits six paste rows.
+The scope menu and language filter split the row below search. The language filter appears when any paste has a language or a filter is still active, offers **All languages**, and combines with [the smart filter](../language-detection.md#filter-and-search-semantics). At the default sidebar width, the first row of chips selects a time window, the second selects a content kind and the third offers **Unfiled**, **Short** and **Other**. The rows wrap in a narrower sidebar and fit its default width at display scales from 100% to 200%. The minimum window fits six paste rows.
 
 Under unchanged search and filter settings the open draft and its edit lock survive a refresh, even when a save removes its row from the results. Queued input stays with its target even if a refresh omits its row. Undo restores the deleted paste without interrupting a selection waiting for saves or a body load. Otherwise it saves the current draft, including tags, before opening the restored paste. Selecting the active paste cancels a pending switch unless it would discard [queued input during repair](#keyboard-and-navigation-contract). A repeated load reply cannot overwrite an initialized draft.
 
@@ -160,7 +162,7 @@ A multiline selection, an empty selection, only whitespace or an existing URL ge
 
 ### Search and paste picker
 
-The sidebar and picker keep independent queries and scopes for the session. An open scope menu owns the arrows, `Enter`, and `Escape`. Opening discovery closes the menu. See [search fields and ranking](../language-detection.md#search-matching-and-ranking).
+The sidebar and picker keep independent queries and scopes for the session. Sidebar search applies the active filters before returning up to 512 matches. The picker searches across collections and languages and returns up to 40 matches. Use it to open a paste without changing the sidebar filters. An open scope menu owns the arrows, `Enter`, and `Escape`. Opening discovery closes the menu. See [search fields and ranking](../language-detection.md#search-matching-and-ranking).
 
 Sidebar scope changes keep the prior rows and reading position until results arrive. Empty results show `No matching pastes` or `No pastes match these filters`. A failure preserves the rows and shows **Retry search**. Edits schedule a debounced request even when the UI is otherwise idle. If a query is edited and then restored before its reply lands, it is sent again.
 
@@ -232,7 +234,11 @@ With a paste selected, open **Diff** or **History** in the toolbar. In the comma
 
 ### History
 
+![History with the newest stored snapshot selected and actions to restore it or duplicate it as a new paste](../../assets/screenshots/history.png)
+
 **Current working copy** previews the editor, including unsaved edits. Stored versions show age, size and language, such as `3 min ago | 705 B | rust`. After a week the row shows the date. Hover for local save time or select a row for the full timestamp, size and preview.
+
+Use **Older** and **Newer** or the down and up arrows to move between versions. For bodies larger than 256 KiB, the preview shows numbered rows with up to 10,000 characters per line. Restore and Duplicate use the full stored text. To inspect a long line in full before restoring, [fetch the snapshot with `lpaste get-version`](../cli-gui-workflows.md#compare-and-recover-versions).
 
 - **Restore this version** opens a modal confirmation with the version identifier, local save time and retention limit, and applies pending title and tag edits. The selected paste stays read-only until the restore finishes. A failure leaves the draft open. See [restore and duplication](../storage.md#version-history-storage) for what each operation keeps.
 - **Duplicate as New Paste** creates a separate copy of the stored snapshot. Close History to open the copy. Choosing Restore before closing History leaves the restored paste open instead.
@@ -242,11 +248,13 @@ With a paste selected, open **Diff** or **History** in the toolbar. In the comma
 
 ![Diff window comparing the open paste against another paste, with removed lines in red and added lines in green](../../assets/screenshots/diff.png)
 
-Each time Diff opens, it focuses the comparison query. Focus survives egui's sizing pass and release of the opening toolbar click. Subsequent navigation keeps the user's chosen focus.
+Each time Diff opens, it focuses the comparison query. Search by title, ID, tag or stored language. Diff shows up to 40 matching candidates, excluding the open paste. To compare against a historical version, use [`lpaste diff`](../cli-gui-workflows.md#compare-and-recover-versions).
+
+Query focus survives egui's sizing pass and release of the opening toolbar click. Subsequent navigation keeps the user's chosen focus.
 
 The left side includes unsaved edits from `active_snapshot`. Loading another paste for comparison leaves the current selection and edit locks alone. Diff keeps autosave running. The backend compares frozen text snapshots and the UI renders the cached result.
 
-[Diff row tints](ui-palette.md) extend across gaps. Changed rows mark CRLF, CR and missing line endings in brackets. An unmarked changed row ends with LF. Each line stays on one row, with an ellipsis for overflow. Layout stops at `MAX_RENDER_CHARS_PER_LINE`. When the combined input exceeds `MAX_DIFF_INPUT_BYTES` or the diff exceeds `MAX_INLINE_DIFF_LINES`, the preview shows the sizes and limit instead of rows.
+[Diff row tints](ui-palette.md) extend across gaps. Changed rows mark CRLF, CR and missing line endings in brackets. An unmarked changed row ends with LF. Each line stays on one row, with an ellipsis for overflow. Layout stops at [10,000 characters per line](../../crates/localpaste_gui/src/app/mod.rs). The [preview](../../crates/localpaste_gui/src/app/ui/diff_modal.rs) reports the limit if the inputs exceed [1 MiB combined](../architecture.md#versions-and-comparisons) or the result exceeds 20,000 rows, including context and separators.
 
 ### Window behavior
 

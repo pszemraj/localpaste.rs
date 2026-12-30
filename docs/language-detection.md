@@ -23,7 +23,11 @@ cargo run -p localpaste_gui --bin localpaste-gui --no-default-features
 
 ## Detection flow
 
-[Auto detection](../crates/localpaste_core/src/detection/mod.rs) requires at least 64 trimmed Unicode characters. Selecting Auto clears a pinned label and defers detection until a content edit. A detected label can change on subsequent content edits. Metadata edits preserve it. Pick a language or **Plain text** to pin that choice. Existing pinned labels remain pinned, including labels that an older release pinned automatically. To refresh one of these on future edits, select **Auto**. An unresolved paste shows `auto` below the [plain-text threshold](#virtual-editor-async-highlight-flow) and `plain` at or above it in the list.
+The toolbar and Properties show your language **setting**. With **Auto** selected, read the **result** on the sidebar row. For example, the selector can say **Auto** while the row says `rust` and the editor highlights Rust. An unresolved paste shows `auto` in the list. At the [plain-text threshold](#virtual-editor-async-highlight-flow) the list shows `plain` regardless of the stored label.
+
+[Auto detection](../crates/localpaste_core/src/detection/mod.rs) requires at least 64 Unicode characters after trimming. A detected label can change on subsequent content edits. Renaming a paste or editing its tags preserves the label. Pick a language or **Plain text** to pin that choice. Existing pinned labels remain pinned, including labels that an older release pinned automatically.
+
+To unpin a language, select **Auto**. If you save only that change, the label clears until the next content edit. If you save a changed body at the same time, LocalPaste checks the new text immediately.
 
 For API creates, a supplied `language` takes precedence and locks by default. Without a language, omitting `language_is_manual` runs detection immediately, and setting it to `false` defers detection to a content update. An update can return a locked paste to Auto with `language_is_manual: false` and no `language`. When that request also supplies content, detection runs on the new body.
 
@@ -116,7 +120,7 @@ Shell control lines count as commands in balanced blocks when their headers have
   An unlabeled single URL is a Link and a dotenv assignment is Config at any length. Structured training metrics, a timestamp with a level, a Rust panic header or `Segmentation fault (core dumped)` can qualify as a Log at any length. A lone `[INFO] Server started` stays Short. A stored language can determine the kind even for a short body. For example, `fn main() {}` labeled Rust is Code, and a short note labeled plain text is a Document.
 - **Other.** Remaining content, including hexadecimal blobs, delimited tables such as TSV and a single word such as `hi` stored as plain text.
 
-The sidebar uses these kinds for Documents, Code, Config, Logs, Links, Short and Other. Short and Other list pastes of their respective kinds. A Log appears only under Logs.
+To see why a paste matches a filter or metadata query, open Properties with `Ctrl/Cmd+I`. **Derived retrieval** shows the kind, handle and terms for the saved paste. The sidebar uses these kinds for Documents, Code, Config, Logs, Links, Short and Other. Short and Other list pastes of their respective kinds. Among these content filters, a Log appears only under Logs.
 
 A Document labeled Markdown, reStructuredText, LaTeX, BibTeX or Diff stays in Documents even if its title is `deploy.log`. For other Documents, a matching language, a whole word in a tag, or a specific title pattern can move the paste to Code, Config, Logs or Links. Title patterns include file suffixes, commands, URLs, `Dockerfile` and `Makefile`. For example, `deploy.log` qualifies for Logs while `holographic otter` does not.
 
@@ -166,7 +170,7 @@ Search applies filters before ranking. The search keeps the best rows up to the 
 
 ## GUI highlight resolution
 
-![YAML, SQL, Markdown, and shell pastes highlighted in the editor, each with its detected language in the toolbar](../assets/screenshots/highlighting.png)
+![YAML and SQL above Markdown and shell, all highlighted with Auto selected in the toolbar](../assets/screenshots/highlighting.png)
 
 The editor normalizes the language label and then chooses a syntect grammar. JSON Lines shares JSON highlighting. Markdown uses the [LocalPaste grammar](dev/highlighting.md#markdown-grammar), and `text` and its aliases render as plain text. The remaining labels use this lookup order.
 
