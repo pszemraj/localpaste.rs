@@ -38,12 +38,14 @@ fn list_and_load_versions_decode_legacy_metadata_without_language_fields() {
     ];
     let legacy_meta: Vec<_> = history
         .iter()
-        .map(|&(version_id_ms, content, created_at)| LegacyVersionMetaForTest {
-            version_id_ms,
-            created_at,
-            content_hash: blake3::hash(content.as_bytes()).to_hex().to_string(),
-            len: content.len(),
-        })
+        .map(
+            |&(version_id_ms, content, created_at)| LegacyVersionMetaForTest {
+                version_id_ms,
+                created_at,
+                content_hash: blake3::hash(content.as_bytes()).to_hex().to_string(),
+                len: content.len(),
+            },
+        )
         .collect();
     let encoded_meta = bincode::serialize(&legacy_meta).expect("serialize legacy metadata");
     let write_txn = db.db.begin_write().expect("begin write");
