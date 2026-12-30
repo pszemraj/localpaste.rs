@@ -44,7 +44,8 @@ fn system_fonts_supply_missing_editor_glyphs() {
     let _ = run_ui(&ctx, egui::RawInput::default(), |ui| {
         let id = egui::TextStyle::Name(EDITOR_TEXT_STYLE.into()).resolve(ui.style());
         ui.fonts_mut(|f| {
-            for ch in "中文日本語かなالعربيةעברית한글ไทยहिन्दी🙂".chars() {
+            for ch in "中文日本語かなالعربيةעברית한글ไทยहिन्दी🙂".chars()
+            {
                 assert!(f.has_glyph(&id, ch), "missing {ch}");
             }
         });
@@ -58,19 +59,36 @@ fn normal_startup_first_paste_and_populated_restart_render_without_test_styles()
     let _db = EnvGuard::set("DB_PATH", dir.path().join("db").to_str().unwrap());
     let _port = EnvGuard::set("PORT", "0");
     let _probe = EnvGuard::remove("LOCALPASTE_NAV_PROBE_LOG");
+    // An unavailable interface must not make the database inaccessible.
+    let bind = EnvGuard::set("BIND", "[2001:db8::fffe]:0");
+    let public = EnvGuard::set("ALLOW_PUBLIC_ACCESS", "true");
+    let discovery = dir
+        .path()
+        .join("db")
+        .join(localpaste_core::API_ADDR_FILE_NAME);
+    drop(Config::from_env().unwrap().open_runtime_database().unwrap());
+    std::fs::write(&discovery, "http://127.0.0.1:1").unwrap();
     let ctx = egui::Context::default();
     let mut app = LocalPasteApp::new().unwrap();
+    assert!(app.server.is_none());
+    assert!(!discovery.exists());
     pump_until(&mut app, &ctx, |_| true);
     assert!(app.selected_id.is_none());
     app.create_new_paste_with_content("first paste café 🦀".into());
     pump_until(&mut app, &ctx, |app| app.selected_paste.is_some());
     let id = app.selected_id.clone().unwrap();
     assert_eq!(app.active_snapshot(), "first paste café 🦀");
+    assert!(app
+        .command_palette_actions()
+        .iter()
+        .all(|row| row.label != "Copy link"));
     app.flush_pending_saves_for_shutdown();
     drop(app);
+    drop((bind, public));
 
     let ctx = egui::Context::default();
     let mut app = LocalPasteApp::new().unwrap();
+    assert!(app.server.is_some());
     pump_until(&mut app, &ctx, |app| app.selected_paste.is_some());
     assert_eq!(app.selected_id.as_deref(), Some(id.as_str()));
     assert_eq!(app.active_snapshot(), "first paste café 🦀");

@@ -344,7 +344,10 @@ impl LocalPasteApp {
     ) -> bool {
         let button = toolbar_button(MORE_MENU_LABEL).small();
         let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-            if ui.add(toolbar_button("Copy Link")).clicked() {
+            if ui
+                .add_enabled(self.server.is_some(), toolbar_button("Copy Link"))
+                .clicked()
+            {
                 requests.copy_link = true;
             }
             if ui

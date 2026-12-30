@@ -36,6 +36,9 @@ impl LocalPasteApp {
 
         let locks = Arc::new(PasteLockManager::default());
         let server_db = db.share()?;
+        let discovery = db
+            .owned_directory()
+            .map(|dir| dir.join(localpaste_core::API_ADDR_FILE_NAME));
         let state = AppState::with_locks(config.clone(), server_db, locks.clone());
         let allow_public = localpaste_core::config::env_flag_enabled("ALLOW_PUBLIC_ACCESS");
         if allow_public {
@@ -51,11 +54,25 @@ impl LocalPasteApp {
         let api_refresh = Arc::new(api_refresh::ApiRefresh::default());
         let notify = api_refresh.clone();
         let query_generation = backend.query_generation();
-        let server =
-            EmbeddedServer::start_with_mutation_callback(state, allow_public, move || {
-                query_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                notify.notify();
-            })?;
+        let server = EmbeddedServer::start_with_mutation_callback(state, allow_public, move || {
+            query_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            notify.notify();
+        })
+        .inspect_err(|error| {
+            warn!("Embedded API unavailable, continuing with local editing: {error}");
+            // A previous process may have exited without unpublishing its endpoint.
+            if let Some(path) = discovery {
+                if let Err(err) = std::fs::remove_file(&path) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        warn!(
+                            "Cannot clear stale API address at {}: {err}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        })
+        .ok();
         let highlight_worker = spawn_highlight_worker();
 
         let mut app = Self::from_resources(
@@ -87,7 +104,7 @@ impl LocalPasteApp {
     /// - `highlight_worker`: Existing syntax-highlighting worker.
     /// - `locks`: Shared edit-lock manager.
     /// - `lock_owner_id`: Owner used by this app's backend and edit locks.
-    /// - `server`: Existing embedded API server.
+    /// - `server`: Bound API server, or local editing only if startup failed.
     ///
     /// # Returns
     /// App state without environment reads, probe setup, or initial requests.
@@ -98,10 +115,8 @@ impl LocalPasteApp {
         highlight_worker: HighlightWorker,
         locks: Arc<PasteLockManager>,
         lock_owner_id: LockOwnerId,
-        server: EmbeddedServer,
+        server: Option<EmbeddedServer>,
     ) -> Self {
-        let server_addr = server.addr();
-        let server_used_fallback = server.used_fallback();
         Self {
             backend,
             all_pastes: Vec::new(),
@@ -190,9 +205,7 @@ impl LocalPasteApp {
             db_path: config.db_path.clone(),
             locks,
             lock_owner_id,
-            _server: server,
-            server_addr,
-            server_used_fallback,
+            server,
             status: None,
             toasts: VecDeque::with_capacity(TOAST_LIMIT),
             pending_undo_restore_tokens: HashSet::new(),

@@ -34,8 +34,7 @@ impl LocalPasteApp {
                     self.set_status("Copied paste content.");
                 }
                 if toolbar.copy_link {
-                    self.queue_clipboard_text(super::super::util::api_paste_link_for_copy(self.server_addr, &id));
-                    self.set_status("Copied API paste link.");
+                    self.copy_selected_link();
                 }
                 if toolbar.duplicate {
                     self.create_new_paste_with_content(self.draft_for_storage().to_string());

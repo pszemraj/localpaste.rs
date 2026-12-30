@@ -135,6 +135,14 @@ impl LocalPasteApp {
         let _ = ctx.with_plugin::<NativeClipboardObserver, _>(|observer| observer.pass = pass);
     }
 
+    /// Copy the current paste link only when an API endpoint exists.
+    pub(super) fn copy_selected_link(&mut self) {
+        if let (Some(server), Some(id)) = (&self.server, &self.selected_id) {
+            self.queue_clipboard_text(super::util::api_paste_link_for_copy(server.addr(), id));
+            self.set_status("Copied API paste link.");
+        }
+    }
+
     /// Queues clipboard text and supersedes any older detached copy request.
     ///
     /// # Arguments

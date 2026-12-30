@@ -548,7 +548,7 @@ fn make_app() -> TestHarness {
         highlight::HighlightWorker::from_channels(highlight_tx, highlight_evt_rx),
         locks,
         LockOwnerId::new("test-owner".to_string()),
-        server,
+        Some(server),
     );
     app.all_pastes = vec![test_summary("alpha", "Alpha", None, 7)];
     app.pastes = vec![test_summary("alpha", "Alpha", None, 7)].into();

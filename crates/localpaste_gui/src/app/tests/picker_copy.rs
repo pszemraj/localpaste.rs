@@ -336,7 +336,9 @@ fn review_regression_editor_and_toolbar_copies_supersede_picker_requests() {
         }
         let expected = match action {
             "toolbar copy" => "dirty alpha".to_string(),
-            "toolbar link" => util::api_paste_link_for_copy(harness.app.server_addr, "alpha"),
+            "toolbar link" => {
+                util::api_paste_link_for_copy(harness.app.server.as_ref().unwrap().addr(), "alpha")
+            }
             _ => "alpha".to_string(),
         };
         let mut beta = Paste::new("stale beta".into(), "Beta".into());
@@ -465,7 +467,7 @@ fn command_palette_copies_supersede_a_pending_picker_copy() {
         let expected = if query == "copy paste" {
             "dirty alpha".to_string()
         } else {
-            util::api_paste_link_for_copy(harness.app.server_addr, "alpha")
+            util::api_paste_link_for_copy(harness.app.server.as_ref().unwrap().addr(), "alpha")
         };
         assert!(!harness.app.command_palette_open);
         assert!(harness.app.pending_copy_action.is_none());

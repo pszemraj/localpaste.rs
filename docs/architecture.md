@@ -34,7 +34,7 @@ Both processes use the same [Axum routes and middleware](../crates/localpaste_se
 
 ### GUI-primary topology
 
-`localpaste-gui` runs the UI, [backend workers](#gui-save-pipeline) and [embedded API](../crates/localpaste_server/src/embedded.rs) in one process. If the configured address is in use, the embedded server tries a free port on the same interface. It publishes its address in `DB_PATH/.api-addr` for [CLI discovery](#discovery-and-trust).
+`localpaste-gui` runs the UI, [backend workers](#gui-save-pipeline) and [embedded API](../crates/localpaste_server/src/embedded.rs) in one process. If the configured address is in use, the embedded server tries a free port on the same interface. It publishes its address in `DB_PATH/.api-addr` for [CLI discovery](#discovery-and-trust). If API startup fails, the GUI reports the outage in the status bar and keeps local editing and saving available. Copy Link and CLI access to this store require a working API.
 
 ### Headless topology
 

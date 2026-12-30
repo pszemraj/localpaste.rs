@@ -217,9 +217,7 @@ impl LocalPasteApp {
                 self.command_palette_open = false;
             }
             CommandPaletteAction::CopyLink => {
-                if let Some(id) = &self.selected_id {
-                    self.queue_clipboard_text(util::api_paste_link_for_copy(self.server_addr, id));
-                }
+                self.copy_selected_link();
                 self.command_palette_open = false;
             }
             CommandPaletteAction::Find => {
@@ -321,6 +319,9 @@ impl LocalPasteApp {
                 ("Copy link", CommandPaletteAction::CopyLink),
                 ("Find in paste", CommandPaletteAction::Find),
             ] {
+                if self.server.is_none() && matches!(action, CommandPaletteAction::CopyLink) {
+                    continue;
+                }
                 items.push(CommandPaletteItem {
                     label: label.into(),
                     hint: String::new(),

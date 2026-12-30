@@ -137,10 +137,12 @@ impl LocalPasteApp {
                 // Keep API metadata on its own row so long DB paths and status text
                 // cannot starve/right-clip the endpoint label at narrow widths.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let api_label = if self.server_used_fallback {
-                        format!("API: http://{} (auto)", self.server_addr)
-                    } else {
-                        format!("API: http://{}", self.server_addr)
+                    let api_label = match &self.server {
+                        Some(server) if server.used_fallback() => {
+                            format!("API: http://{} (auto)", server.addr())
+                        }
+                        Some(server) => format!("API: http://{}", server.addr()),
+                        None => "API unavailable · local editing only".into(),
                     };
                     ui.label(
                         egui::RichText::new(api_label)

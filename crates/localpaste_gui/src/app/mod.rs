@@ -61,7 +61,6 @@ use pending_editor::{EditorInputBatch, EditorOpenPhase, EditorOpenTarget, Pendin
 use perf_trace::VirtualInputPerfStats;
 use shortcuts::{pressed_runtime_shortcuts, RuntimeShortcutAction};
 use std::collections::{HashSet, VecDeque};
-use std::net::SocketAddr;
 use std::ops::Range;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -189,9 +188,7 @@ pub(crate) struct LocalPasteApp {
     db_path: String,
     locks: Arc<PasteLockManager>,
     lock_owner_id: LockOwnerId,
-    _server: EmbeddedServer,
-    server_addr: SocketAddr,
-    server_used_fallback: bool,
+    server: Option<EmbeddedServer>,
     status: Option<StatusMessage>,
     toasts: VecDeque<ToastMessage>,
     pending_undo_restore_tokens: HashSet<String>,
