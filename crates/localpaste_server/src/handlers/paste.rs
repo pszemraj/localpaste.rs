@@ -9,7 +9,10 @@ use axum::{
     response::Response,
     Json,
 };
-use localpaste_core::constants::{MAX_PASTE_LIST_PAGE_SIZE, PASTE_LIST_NEXT_CURSOR_HEADER};
+use localpaste_core::constants::{
+    MAX_PASTE_LIST_PAGE_SIZE, PASTE_LIST_NEXT_CURSOR_HEADER, PASTE_LIST_PAGINATION_HEADER,
+    PASTE_LIST_PAGINATION_VERSION,
+};
 use localpaste_core::detection::auto_detect_language;
 use localpaste_core::diff::{DiffRequest, DiffResponse, EqualResponse};
 use localpaste_core::folder_ops::map_missing_folder_for_request;
@@ -58,6 +61,7 @@ fn metadata_response(
     let limit = limit.unwrap_or(50).min(MAX_PASTE_LIST_PAGE_SIZE);
     let folder = normalize_optional_nonempty(folder);
     let folder_filter_used = folder.is_some();
+    let paginated = matches!(&query, MetadataQuery::List(_));
     let mut has_next_page = false;
     let mut items = match query {
         MetadataQuery::List(q) => {
@@ -95,6 +99,12 @@ fn metadata_response(
     };
     let mut response =
         maybe_with_folder_deprecation_headers(Json(items), folder_filter_used, route_hint);
+    if paginated {
+        response.headers_mut().insert(
+            PASTE_LIST_PAGINATION_HEADER,
+            HeaderValue::from_static(PASTE_LIST_PAGINATION_VERSION),
+        );
+    }
     if let Some(next_cursor) = next_cursor {
         response
             .headers_mut()

@@ -70,6 +70,9 @@ enum Commands {
         /// Read paste content from a file instead of stdin.
         #[arg(short, long)]
         file: Option<PathBuf>,
+        /// Existing directory for a private stdin recovery file.
+        #[arg(long, conflicts_with = "file")]
+        recovery_dir: Option<PathBuf>,
         /// Optional paste name. When omitted, the server generates one.
         #[arg(short, long)]
         name: Option<String>,
@@ -191,6 +194,7 @@ enum Commands {
 enum ApiCommand {
     New {
         file: Option<PathBuf>,
+        recovery_dir: Option<PathBuf>,
         name: Option<String>,
     },
     Get {
@@ -263,7 +267,15 @@ fn case_sensitive_override(case_sensitive: bool, case_insensitive: bool) -> Opti
 fn classify_command(command: Commands) -> Result<ApiCommand, Shell> {
     match command {
         Commands::Completions { shell } => Err(shell),
-        Commands::New { file, name } => Ok(ApiCommand::New { file, name }),
+        Commands::New {
+            file,
+            recovery_dir,
+            name,
+        } => Ok(ApiCommand::New {
+            file,
+            recovery_dir,
+            name,
+        }),
         Commands::Get { id } => Ok(ApiCommand::Get { id }),
         Commands::List { limit, all } => Ok(ApiCommand::List { limit, all }),
         Commands::Search {
@@ -428,8 +440,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             timing,
         )
     };
-    if let ApiCommand::New { file, name } = command {
-        return new_paste::create(file, name, json, timing, connect).await;
+    if let ApiCommand::New {
+        file,
+        recovery_dir,
+        name,
+    } = command
+    {
+        return new_paste::create(file, recovery_dir.as_deref(), name, json, timing, connect).await;
     }
     if let ApiCommand::Delete { id, yes: false } = &command {
         eprintln!("Delete would permanently remove paste {id} and its history. Rerun with --yes to apply.");

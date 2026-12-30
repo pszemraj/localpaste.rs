@@ -46,7 +46,9 @@ Pass a UTF-8 file to `new` or [pipe text on stdin](../README.md#server-and-cli).
 lpaste --json new --file notes.txt --name "meeting notes"
 ```
 
-`new` rejects empty input. For piped input, the CLI stages the bytes in a private temporary file before connecting. It removes the file after confirmed creation or empty input. If submission fails, look for `Captured stdin kept at` in the error output. For an invalid UTF-8 stream, convert the file to UTF-8 first.
+`new` rejects empty input. For piped input, the CLI attempts to stage a private recovery file before submission. A full or unavailable temporary directory still allows submission. If submission fails and the temporary file could not be written, the CLI tries to keep a private copy in your home directory. Use `lpaste new --recovery-dir "<writable-directory>"` to select an existing directory for recovery, including one on another volume. The CLI removes temporary copies after confirmed creation.
+
+On failure, look for `Captured stdin kept at` in the error output. If no file could be kept, the diagnostic tells you to save the input at its source or use another recovery directory. For an invalid UTF-8 stream, convert the file to UTF-8 first.
 
 If the server may have committed before the response failed, check `lpaste list` before retrying. To resubmit, use the printed path with `lpaste new --file "<recovery-path>"`. Verify the saved paste, then remove the temporary file.
 
@@ -131,6 +133,8 @@ lpaste reset-hard "<paste-id>" "<version-id-ms>" --yes
 ## Scripted export of pastes
 
 Run either script in a directory where you can create a new `localpaste-export/` folder. The scripts stop if it already exists, so a rerun cannot mix old and new files. They save `index.json` from every [metadata page](architecture.md#paste-routes) plus one `<safe-name>--<id>.json` file per paste with the current saved content and metadata.
+
+Use a GUI or server that advertises [list pagination](architecture.md#paste-routes). On an older endpoint, `lpaste list --all` returns an error before printing rows. Upgrade the endpoint or use `lpaste list --limit` for a single page.
 
 Pause edits during the export. If a request fails, the directory may contain a partial export. For a consistent snapshot that includes version history, use a [database backup](deployment.md#backups).
 

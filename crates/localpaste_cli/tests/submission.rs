@@ -268,6 +268,45 @@ fn stdin_failure_keeps_exact_bytes_and_empty_input_makes_no_request() {
 }
 
 #[test]
+fn stdin_submission_does_not_depend_on_the_system_temp_directory() {
+    let root = tempfile::tempdir().expect("isolate input recovery");
+    let bad_temp = root.path().join("missing-temp");
+    let (api, url) = listener();
+    let server = thread::spawn(move || {
+        let mut stream = accept(&api);
+        let (target, body) = request(&mut stream);
+        assert_eq!(target, "POST /api/paste HTTP/1.1");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["content"],
+            std::str::from_utf8(BODY).unwrap()
+        );
+        respond(&mut stream, "200 OK", "", CREATED);
+    });
+    let mut cmd = command(root.path(), Some(&url));
+    cmd.env("TMPDIR", &bad_temp)
+        .env("TMP", &bad_temp)
+        .env("TEMP", &bad_temp)
+        .arg("new");
+    let output = piped(cmd, BODY);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    server.join().unwrap();
+
+    let (inactive, url) = listener();
+    drop(inactive);
+    let mut cmd = command(root.path(), Some(&url));
+    cmd.env("TMPDIR", &bad_temp)
+        .env("TMP", &bad_temp)
+        .env("TEMP", &bad_temp)
+        .args(["new", "--recovery-dir"])
+        .arg(root.path());
+    assert_recovery(&piped(cmd, BODY), BODY, root.path());
+}
+
+#[test]
 fn creation_uses_direct_connection_and_refuses_redirects() {
     let root = tempfile::tempdir().expect("isolate CLI store path");
     let (proxy, proxy_url) = listener();
@@ -361,12 +400,12 @@ fn list_all_follows_cursors_and_delete_requires_confirmation() {
         for (expected, headers, body) in [
             (
                 "GET /api/pastes/meta?limit=100 HTTP/1.1",
-                "X-LocalPaste-Next-Cursor: 1:100\r\n",
+                "X-LocalPaste-List-Pagination: cursor-v1\r\nX-LocalPaste-Next-Cursor: 1:100\r\n",
                 r#"[{"id":"100","name":"one"}]"#,
             ),
             (
                 "GET /api/pastes/meta?limit=100&cursor=1%3A100 HTTP/1.1",
-                "",
+                "X-LocalPaste-List-Pagination: cursor-v1\r\n",
                 r#"[{"id":"200","name":"two"}]"#,
             ),
             ("DELETE /api/paste/100 HTTP/1.1", "", r#"{"success":true}"#),
@@ -399,6 +438,47 @@ fn list_all_follows_cursors_and_delete_requires_confirmation() {
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn list_all_rejects_a_legacy_page_without_printing_partial_results() {
+    let root = tempfile::tempdir().expect("isolate CLI store path");
+    let (api, url) = listener();
+    let server = thread::spawn(move || {
+        let page = serde_json::to_string(
+            &(0..100)
+                .map(|i| serde_json::json!({"id": i.to_string(), "name": format!("paste {i}")}))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let mut stream = accept(&api);
+            assert_eq!(
+                request(&mut stream).0,
+                "GET /api/pastes/meta?limit=100 HTTP/1.1"
+            );
+            respond(&mut stream, "200 OK", "", &page);
+        }
+    });
+    let export = command(root.path(), Some(&url))
+        .args(["--json", "list", "--all"])
+        .output()
+        .expect("request legacy export");
+    assert_eq!(export.status.code(), Some(1));
+    assert!(export.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&export.stderr).contains("Upgrade the server"));
+    let limited = command(root.path(), Some(&url))
+        .args(["--json", "list", "--limit", "100"])
+        .output()
+        .expect("request a limited legacy list");
+    assert!(limited.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Vec<Value>>(&limited.stdout)
+            .unwrap()
+            .len(),
+        100
     );
     server.join().unwrap();
 }

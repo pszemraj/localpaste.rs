@@ -2,7 +2,10 @@
 
 use super::discovery::{api_url, request_error, send, Connection};
 use super::output::{ensure_success, format_summary_output};
-use localpaste_core::constants::{MAX_PASTE_LIST_PAGE_SIZE, PASTE_LIST_NEXT_CURSOR_HEADER};
+use localpaste_core::constants::{
+    MAX_PASTE_LIST_PAGE_SIZE, PASTE_LIST_NEXT_CURSOR_HEADER, PASTE_LIST_PAGINATION_HEADER,
+    PASTE_LIST_PAGINATION_VERSION,
+};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::time::Instant;
@@ -54,6 +57,13 @@ pub(super) async fn list(
 
         let parse_start = Instant::now();
         if all {
+            if response.headers().get(PASTE_LIST_PAGINATION_HEADER)
+                != Some(&reqwest::header::HeaderValue::from_static(
+                    PASTE_LIST_PAGINATION_VERSION,
+                ))
+            {
+                return Err("Server does not confirm support for --all. Upgrade the server or use list --limit for a single page.".to_string());
+            }
             cursor = response
                 .headers()
                 .get(PASTE_LIST_NEXT_CURSOR_HEADER)
@@ -63,7 +73,7 @@ pub(super) async fn list(
         }
         let page: Vec<Value> = response.json().await.map_err(request_error)?;
         if let Some(cursor) = &cursor {
-            if page.is_empty() || !seen_cursors.insert(cursor.clone()) {
+            if cursor.is_empty() || page.is_empty() || !seen_cursors.insert(cursor.clone()) {
                 return Err("Server did not advance the list cursor.".to_string());
             }
         }

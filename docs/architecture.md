@@ -57,7 +57,7 @@ The [HTTP handlers](../crates/localpaste_server/src/handlers/paste.rs), GUI back
 
 List and search return arrays of [`PasteMeta`](../crates/localpaste_core/src/models/paste.rs). Each row includes `content_len` in UTF-8 bytes and `derived` search metadata. Fetch the individual paste for `content` and `language_is_manual`. The list and search routes without `/meta` also return `x-localpaste-response-shape: meta-only`.
 
-List and search accept `limit` (default 50, maximum 100). Only lists paginate. On a list response with more rows available, pass the value of the `X-LocalPaste-Next-Cursor` header as the URL-encoded `cursor` query parameter on the next request with the same filter. Stop when the header is absent. Each page reflects the store when requested.
+List and search accept `limit` (default 50, maximum 100). List responses include `X-LocalPaste-List-Pagination: cursor-v1` even when the result is empty or fits on one page. With more rows available, pass the value of `X-LocalPaste-Next-Cursor` as the URL-encoded `cursor` query parameter on the next request with the same filter. Stop when that cursor header is absent. Each page reflects the store when requested.
 
 ### Creating and updating a paste
 

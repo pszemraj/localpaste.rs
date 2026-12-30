@@ -30,6 +30,10 @@ pub const LOCALPASTE_SERVER_HEADER: &str = "x-localpaste-server";
 pub const LOCALPASTE_SERVER_VALUE: &str = "1";
 /// Header carrying an opaque continuation cursor for the paste list routes.
 pub const PASTE_LIST_NEXT_CURSOR_HEADER: &str = "x-localpaste-next-cursor";
+/// Header identifying a response that supports paste list cursors, including on the last page.
+pub const PASTE_LIST_PAGINATION_HEADER: &str = "x-localpaste-list-pagination";
+/// Version of the paste list cursor protocol supported by this client and server.
+pub const PASTE_LIST_PAGINATION_VERSION: &str = "cursor-v1";
 /// Maximum number of metadata rows returned by a paste list request.
 pub const MAX_PASTE_LIST_PAGE_SIZE: usize = 100;
 

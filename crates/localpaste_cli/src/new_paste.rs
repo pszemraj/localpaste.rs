@@ -2,8 +2,9 @@
 
 use super::discovery::{api_url, request_error, send, Connection};
 use super::output::{ensure_success, paste_id_and_name};
-use std::io::{self, Read, Seek, Write};
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tempfile::NamedTempFile;
 
@@ -11,6 +12,7 @@ use tempfile::NamedTempFile;
 ///
 /// # Arguments
 /// - `file`: File to read, or `None` to capture stdin.
+/// - `recovery_dir`: Explicit directory for the stdin recovery file.
 /// - `name`: User-supplied paste name, if any.
 /// - `json`: Whether to print the JSON response.
 /// - `timing`: Whether to print request timing.
@@ -23,36 +25,32 @@ use tempfile::NamedTempFile;
 /// Returns an error for unreadable or empty input, an unconfirmed creation, or an output failure.
 pub(super) async fn create(
     file: Option<PathBuf>,
+    recovery_dir: Option<&Path>,
     name: Option<String>,
     json: bool,
     timing: bool,
     connect: impl FnOnce() -> Result<Connection, String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut recovery = None;
+    let mut stdin = Vec::new();
     let result = async {
+        let file_content;
         let content = match file {
-            Some(path) => std::fs::read_to_string(&path)
-                .map_err(|err| format!("Could not read {} as UTF-8: {err}", path.display()))?,
+            Some(path) => {
+                file_content = std::fs::read_to_string(&path)
+                    .map_err(|err| format!("Could not read {} as UTF-8: {err}", path.display()))?;
+                file_content.as_str()
+            }
             None => {
-                // Create a private file before consuming any input. It also preserves non-UTF-8 bytes.
-                let staged = recovery.insert(
-                    tempfile::Builder::new()
-                        .prefix("lpaste-stdin-")
-                        .tempfile()
-                        .map_err(|err| format!("Could not stage stdin: {err}"))?,
-                );
-                io::copy(&mut io::stdin().lock(), staged.as_file_mut())
-                    .map_err(|err| format!("Could not capture all of stdin: {err}"))?;
-                staged
-                    .as_file_mut()
-                    .rewind()
-                    .map_err(|err| format!("Could not rewind captured stdin: {err}"))?;
-                let mut content = String::new();
-                staged
-                    .as_file_mut()
-                    .read_to_string(&mut content)
-                    .map_err(|err| format!("Could not read captured stdin as UTF-8: {err}"))?;
-                content
+                // The request needs the entire body in memory. Keep the original bytes so
+                // recovery write errors cannot truncate an in-flight submission.
+                let captured = io::stdin().lock().read_to_end(&mut stdin);
+                if !stdin.is_empty() {
+                    recovery = Some(stage_input(recovery_dir, |file| file.write_all(&stdin)));
+                }
+                captured.map_err(|err| format!("Could not capture all of stdin: {err}"))?;
+                std::str::from_utf8(&stdin)
+                    .map_err(|err| format!("Could not read captured stdin as UTF-8: {err}"))?
             }
         };
         if content.is_empty() {
@@ -70,7 +68,10 @@ pub(super) async fn create(
             output
         }
         Err(message) => {
-            let recovery_hint = recovery.map_or_else(String::new, keep_input);
+            let recovery_hint = recovery.map_or_else(String::new, |staged| {
+                let fallback = recovery_dir.is_none().then(std::env::home_dir).flatten();
+                retain_input(staged, &stdin, fallback.as_deref())
+            });
             return Err(format!("New failed: {message}{recovery_hint}").into());
         }
     };
@@ -78,12 +79,50 @@ pub(super) async fn create(
     Ok(())
 }
 
-/// Retain the captured bytes and report the recovery location without echoing the content.
-fn keep_input(staged: NamedTempFile) -> String {
-    match staged.keep() {
-        Ok((_, path)) => format!("\nCaptured stdin kept at {}", path.display()),
-        Err(err) => format!("\nCould not keep the captured stdin file: {}", err.error),
+/// Write a complete private recovery file or remove the incomplete file on error.
+fn stage_input(
+    directory: Option<&Path>,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".lpaste-stdin-");
+    let mut staged = match directory {
+        Some(directory) => builder.tempfile_in(directory)?,
+        None => builder.tempfile()?,
+    };
+    write(staged.as_file_mut())?;
+    Ok(staged)
+}
+
+/// Keep the original capture in a private file after an unconfirmed submission.
+fn retain_input(
+    staged: io::Result<NamedTempFile>,
+    bytes: &[u8],
+    fallback: Option<&Path>,
+) -> String {
+    match staged.and_then(keep_input) {
+        Ok(path) => format!("\nCaptured stdin kept at {}", path.display()),
+        Err(err) => {
+            let reason = if let Some(directory) = fallback {
+                match stage_input(Some(directory), |file| file.write_all(bytes))
+                    .and_then(keep_input)
+                {
+                    Ok(path) => return format!("\nCaptured stdin kept at {}", path.display()),
+                    Err(fallback_err) => {
+                        format!("{err}. Home directory fallback failed: {fallback_err}")
+                    }
+                }
+            } else {
+                err.to_string()
+            };
+            format!("\nCould not keep stdin: {reason}. Use --recovery-dir on a writable volume or save the input to a file before retrying.")
+        }
     }
+}
+
+/// Retain the captured bytes and report the recovery location without echoing the content.
+fn keep_input(staged: NamedTempFile) -> io::Result<PathBuf> {
+    staged.keep().map(|(_, path)| path).map_err(|err| err.error)
 }
 
 /// Submit text and require a success response with the new paste's identity.
@@ -92,7 +131,7 @@ fn keep_input(staged: NamedTempFile) -> String {
 /// Returns the failure to confirm creation so the caller can retain stdin.
 async fn submit(
     connection: Connection,
-    content: String,
+    content: &str,
     name: Option<String>,
     json: bool,
     timing: bool,
@@ -121,5 +160,29 @@ async fn submit(
             .map_err(|err| format!("Could not format response: {err}"))
     } else {
         Ok(format!("Created: {name} ({id})"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{retain_input, stage_input};
+    use std::io::{self, Write};
+    use std::path::Path;
+
+    #[test]
+    fn recovery_after_a_full_disk_preserves_the_complete_capture() {
+        let primary = tempfile::tempdir().unwrap();
+        let fallback = tempfile::tempdir().unwrap();
+        let bytes = b"prefix\r\nmore text and a raw byte \xFF";
+        let staged = stage_input(Some(primary.path()), |file| {
+            file.write_all(&bytes[..8])?;
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        });
+        assert!(std::fs::read_dir(primary.path()).unwrap().next().is_none());
+
+        let hint = retain_input(staged, bytes, Some(fallback.path()));
+        let saved = Path::new(hint.strip_prefix("\nCaptured stdin kept at ").unwrap());
+        assert!(saved.starts_with(fallback.path()));
+        assert_eq!(std::fs::read(saved).unwrap(), bytes);
     }
 }

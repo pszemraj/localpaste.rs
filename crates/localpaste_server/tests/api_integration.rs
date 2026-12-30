@@ -4,7 +4,9 @@
 pub mod support;
 
 use axum::http::StatusCode;
-use localpaste_core::constants::PASTE_LIST_NEXT_CURSOR_HEADER;
+use localpaste_core::constants::{
+    PASTE_LIST_NEXT_CURSOR_HEADER, PASTE_LIST_PAGINATION_HEADER, PASTE_LIST_PAGINATION_VERSION,
+};
 use localpaste_server::LockOwnerId;
 use serde_json::json;
 use support::{
@@ -117,6 +119,7 @@ async fn test_paste_list_continues_beyond_the_metadata_page_cap() {
     let last = page.last().unwrap();
     let cursor = format!("{}:{}", last.updated_at.timestamp_millis(), last.id);
     response.assert_header(PASTE_LIST_NEXT_CURSOR_HEADER, &cursor);
+    response.assert_header(PASTE_LIST_PAGINATION_HEADER, PASTE_LIST_PAGINATION_VERSION);
     for row in page {
         assert!(ids.remove(&row.id), "repeated ID: {}", row.id);
     }
@@ -126,6 +129,7 @@ async fn test_paste_list_continues_beyond_the_metadata_page_cap() {
         .await;
     assert_eq!(response.status_code(), StatusCode::OK);
     assert!(!response.contains_header(PASTE_LIST_NEXT_CURSOR_HEADER));
+    response.assert_header(PASTE_LIST_PAGINATION_HEADER, PASTE_LIST_PAGINATION_VERSION);
     let page: Vec<localpaste_core::models::paste::PasteMeta> = response.json();
     assert_eq!(page.len(), 2);
     for row in page {
