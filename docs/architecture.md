@@ -34,7 +34,7 @@ Both processes use the same [Axum routes and middleware](../crates/localpaste_se
 
 ### GUI-primary topology
 
-`localpaste-gui` runs the UI, [backend workers](#gui-save-pipeline) and [embedded API](../crates/localpaste_server/src/embedded.rs) in one process. It publishes the [listener address](config_reference.env) for [CLI discovery](#discovery-and-trust). If API startup fails, the GUI reports the outage in the status bar. Local editing and saving still work, but Copy Link and CLI access require a working API.
+`localpaste-gui` runs the UI, [backend workers](#gui-save-pipeline) and [embedded API](../crates/localpaste_server/src/embedded.rs) in one process. The [listener](config_reference.env) can serve direct clients even when [CLI discovery](#discovery-and-trust) fails. If API startup fails, the GUI reports the outage in the status bar. Local editing and saving still work, but Copy Link and CLI access require a working API.
 
 ### Headless topology
 
@@ -161,7 +161,9 @@ sequenceDiagram
     end
 ```
 
-The GUI and CLI independently [derive a store ID](../crates/localpaste_core/src/config.rs) by hashing the canonical database directory path. The embedded server also exposes the API under `/store/{id}`. The CLI uses this prefix for the probe and every discovered request, so a different store that takes over the same port cannot handle the command, even if the port changes hands after the probe.
+The GUI writes the listener URL to `DB_PATH/.api-addr`. Only after a successful write does the [embedded server](../crates/localpaste_server/src/embedded.rs) also serve requests under `/store/{id}`. If publication fails, the GUI logs a warning. The ordinary `/api` routes remain available with an [explicit server URL](cli-gui-workflows.md#connect-to-the-running-gui).
+
+The GUI and CLI independently [derive a store ID](../crates/localpaste_core/src/config.rs) by hashing the canonical database directory path. The CLI uses the store prefix for the probe and every discovered request. A different LocalPaste store that takes over the same port after the probe cannot handle the command.
 
 Discovered endpoints must use HTTP with a loopback host and return `200` from `/store/{id}/api/pastes/meta?limit=1` with JSON content type, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `x-localpaste-server: 1` headers.
 

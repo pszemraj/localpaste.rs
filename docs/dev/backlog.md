@@ -9,7 +9,7 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 - [ ] Extract the virtual input-routing/control-flow block from `LocalPasteApp::ui` into a dedicated per-frame input pipeline API.
 - [ ] Break `render_virtual_editor_panel` into smaller helpers once the virtual input pipeline is separate.
 - [ ] Combine `active_text_len_bytes`, `active_text_chars`, `active_revision` and `active_snapshot` only if a shared buffer interface makes the editor easier to read or measurably faster.
-- [ ] Preserve CRLF in [clipboard pastes](gui-notes.md#keyboard-and-navigation-contract). Investigate reading the original clipboard text on paste chords as part of [native paste support (#35)](https://github.com/pszemraj/localpaste.rs/issues/35).
+- [ ] Preserve CRLF in [clipboard pastes](gui-notes.md#clipboard-shortcuts). Investigate reading the original clipboard text on paste chords as part of [native paste support (#35)](https://github.com/pszemraj/localpaste.rs/issues/35).
 - [ ] Add a muted second sidebar metadata line when a derived handle exists.
 - [ ] Evaluate code-editor-style smart Home behavior for the virtual editor (first non-whitespace <-> column 0) without regressing platform-native line/document key bindings.
 - [ ] Decide whether sidebar recency grouping should keep the current [This Week grouping](gui-notes.md#sidebar-and-filters), switch to local-calendar week semantics, or rename the bucket to `Last 7 Days`.
@@ -44,7 +44,7 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 
 ## Native checks and tooling
 
-- [ ] Add a native cold-start visibility check to the navigation probe, because headless tests stop at the rendering boundary. Keyboard ownership is covered by the macOS, Linux X11, and Windows runners in [the navigation probe](gui-notes.md#navigation-probe).
+- [ ] Check visible window creation on a cold start in the [macOS navigation probe](gui-notes.md#navigation-probe). It waits for process registration and editor readiness. The Linux X11 and Windows runners also check the native window.
 - [ ] Check [fresh MSI installs and upgrades](gui-notes.md#windows-installer-taskbar-check), startup with a clean Windows profile, physical hold and release gestures, and intercepted F1. Synthetic chords do not cover these cases. IME and CJK checks are optional.
 - [ ] Review the assetless [v0.5.0 release](https://github.com/pszemraj/localpaste.rs/releases/tag/v0.5.0) and [its queued packaging run](https://github.com/pszemraj/localpaste.rs/actions/runs/38269439538) separately from the current draft-first release workflow.
 - [ ] Run a [hosted dry-run rehearsal](release-pipeline.md#verify-a-hosted-rehearsal) of the draft-first release workflow and verify all platform artifacts before the first publish.

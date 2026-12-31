@@ -14,7 +14,7 @@
 
 ## Requests
 
-At or above the [plain-rendering threshold](../language-detection.md#virtual-editor-async-highlight-flow), the editor clears pending, staged, and current highlight state and stops sending requests. Matching pending work and exact current or staged renders suppress duplicate requests. During debounce, edits postpone requests only while work is pending or a render exists.
+At or above the [plain-rendering threshold](../language-detection.md#plain-text-threshold), the editor clears pending, staged, and current highlight state and stops sending requests. Matching pending work and exact current or staged renders suppress duplicate requests. During debounce, edits postpone new requests only while work is pending or the editor has an applied render.
 
 The debounce window depends on buffer size and edit size. A small edit, at most `HIGHLIGHT_TINY_EDIT_MAX_CHARS` inserted plus deleted characters across at most two lines, in a buffer below `HIGHLIGHT_DEBOUNCE_LARGE_BYTES` uses the short `HIGHLIGHT_DEBOUNCE_TINY` window. Every other edit uses `HIGHLIGHT_DEBOUNCE_MEDIUM`, or `HIGHLIGHT_DEBOUNCE_LARGE` once the buffer reaches the large size, which avoids snapshotting a large buffer on every keystroke.
 

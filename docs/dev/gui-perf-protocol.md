@@ -4,7 +4,7 @@
 
 Use the [GUI-primary topology](../architecture.md#gui-primary-topology) with an isolated `DB_PATH` for English-language editing.
 
-Scroll through `perf-scroll-5k-lines`. In the `local perf snapshot` log, look for `avg_fps` of at least 45 and `p95_ms` of at most 25 while scrolling. Samples measure time between rendered frames and include idle gaps, so compare samples from sustained scrolling. Highlighting should recover without staying in plain text for several seconds after a burst of newlines. Measure those bursts before considering a tighter p95 limit of 16 ms.
+Scroll through `perf-scroll-5k-lines`. In the `local perf snapshot` log, look for `avg_fps` of at least 45 and `p95_ms` of at most 25 while scrolling. The GUI logs at most once every two seconds using the last 240 intervals between UI passes. Those intervals include sizing passes and idle gaps, so compare samples from sustained scrolling. Highlighting should recover without staying in plain text for several seconds after a burst of newlines. Measure those bursts before considering a tighter p95 limit of 16 ms.
 
 ## Headless checks
 
@@ -18,11 +18,13 @@ Measure Markdown parsing with 1,000, 5,000, and 10,000 inline spans and compare 
 cargo test -p localpaste_gui --lib list_inline_span_scaling_probe -- --ignored --nocapture
 ```
 
-The test reports parser time and rendered span counts. Keep the build profile fixed when comparing runs.
+The test reports input bytes, styled segment count and elapsed time for parsing and building the segments. Keep the build profile fixed when comparing runs.
 
 ## Runbook
 
-The commands below populate a fresh database and start the GUI. For launches without visible console output, set [`LOCALPASTE_LOG_FILE`](../config_reference.env) in the first terminal. If you already set `RUST_LOG`, include `localpaste_gui=info` so the trace messages appear. In the second terminal, copy only the URL from the test GUI’s status bar. Omit `API:` and any `(auto)` suffix.
+Use synthetic input only. The commands enable [editor input tracing](../config_reference.env), which can write paste contents to the log. Check the log before sharing it.
+
+The commands populate a fresh database and start the GUI. For launches without visible console output, set [`LOCALPASTE_LOG_FILE`](../config_reference.env) in the first terminal. If you already set `RUST_LOG`, include `localpaste_gui=info` so the trace messages appear. In the second terminal, copy only the URL from the test GUI's status bar. Omit `API:` and any `(auto)` suffix.
 
 ### PowerShell
 
@@ -109,7 +111,7 @@ Run the [functional GUI checklist](gui-notes.md#manual-gui-checklist) first.
 1. In a 1 to 10 KiB paste, type at the start, middle and end. Each edit should appear promptly.
 2. In a 10 to 50 KiB paste, check that highlighting stays visible while edits accumulate.
 3. Choose a paste of 50 KiB or more that is still below the plain-text threshold. Confirm that highlighting stays visible or returns after a brief fallback.
-4. Check the [plain-text threshold](../language-detection.md#virtual-editor-async-highlight-flow) and smooth scrolling with `perf-300kb-rust`.
+4. Check the [plain-text threshold](../language-detection.md#plain-text-threshold) and smooth scrolling with `perf-300kb-rust`.
 5. In a document with 5,000 to 50,000 lines, hold a key for three seconds near the middle. Watch for visible pauses and compare p95 with the threshold.
 6. Type near the middle of a long wrapped line such as minified JSON. Check for stalls spanning several frames.
 7. Open a paste of about 200 KiB. CPU use should drop near idle between repaints.

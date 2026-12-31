@@ -26,7 +26,7 @@ cargo --version
 cargo run
 ```
 
-Press `Ctrl/Cmd+N` to start a new paste, then type or paste text into the editor. Press `F1` for shortcuts, including how to [create or append from the clipboard](docs/dev/gui-notes.md#keyboard-and-navigation-contract).
+Press `Ctrl/Cmd+N` to start a new paste, then type or paste text into the editor. Press `F1` for shortcuts. You can also [create or append from the clipboard](docs/dev/gui-notes.md#clipboard-shortcuts).
 
 Press `Ctrl/Cmd+S` or wait for autosave. Look for **Saved** in the status bar. If a save fails, keep the draft open and [retry or copy the text](docs/dev/gui-notes.md#status-and-notifications) before closing.
 

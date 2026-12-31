@@ -1,6 +1,6 @@
 # Language Detection and Highlighting
 
-Language detection supplies a stored label for highlighting and export. Search and smart collections use [separate metadata derived from the paste](#filter-and-search-semantics).
+Language detection supplies a stored label for highlighting and export. Search and smart collections also use [metadata derived from the paste](#filter-and-search-semantics).
 
 ## Feature topology
 
@@ -8,7 +8,9 @@ Language detection supplies a stored label for highlighting and export. Search a
 - `localpaste_gui` and `localpaste_server` enable `magika` by default.
 - `localpaste_cli` sends content to the HTTP API, which runs the same detector in the GUI and headless server.
 
-Magika builds download ONNX Runtime binaries. [`MAGIKA_FORCE_CPU`](config_reference.env) controls provider selection. To try detection without Magika, disable the binary crate’s default features. The example uses a [disposable database](dev/devlog.md#build-and-run) and an OS-assigned port.
+Magika builds download ONNX Runtime binaries. [`MAGIKA_FORCE_CPU`](config_reference.env) controls provider selection. The GUI backend and server call `prewarm()` at startup to load the shared model session.
+
+To try detection without Magika, disable the binary crate's default features. The example uses a [disposable database](dev/devlog.md#build-and-run) and an OS-assigned port.
 
 ```bash
 (
@@ -23,7 +25,7 @@ cargo run -p localpaste_gui --bin localpaste-gui --no-default-features
 
 ## Detection flow
 
-The toolbar and Properties show your language **setting**. With **Auto** selected, read the **result** on the sidebar row. For example, the selector can say **Auto** while the row says `rust` and the editor highlights Rust. An unresolved paste shows `auto` in the list. Large pastes use the [plain-text display](#virtual-editor-async-highlight-flow).
+The toolbar and Properties show your language **setting**. With **Auto** selected, read the **result** on the sidebar row. For example, the selector can say **Auto** while the row says `rust` and the editor highlights Rust. An unresolved paste shows `auto` in the list. Large pastes use the [plain-text display](#plain-text-threshold).
 
 [Auto detection](../crates/localpaste_core/src/detection/mod.rs) requires at least 64 Unicode characters after trimming. A detected label can change on subsequent content edits. Renaming a paste or editing its tags preserves the label. Pick a language or **Plain text** to pin that choice. Existing pinned labels remain pinned, including labels that an older release pinned automatically.
 
@@ -55,11 +57,9 @@ A Python definition needs an identifier, then the parameter list for a function 
 
 A leading Rust `fn` or `impl` item with an opening brace avoids relying on a model to recognize a lone function. Blank lines, line comments, attributes, and imports can precede the item. The item needs evidence such as `&` parameters, a `self` receiver, a `->` return type, a `::` path, `let mut`, a macro call, or the `impl` keyword. Prose quoting a signature or following it as an unindented sentence fails this check. Rust-like languages such as Gleam can still match this rule. See [Rust item checks](../crates/localpaste_core/src/detection/rust.rs).
 
-Magika shares one lazily initialized model session. The GUI backend and server call `prewarm()` at startup so the first save can use the loaded session.
-
 ## Normalization contract
 
-Normalization maps legacy aliases and user-entered variants to stable labels (examples):
+LocalPaste normalizes aliases and user-entered variants to stable labels.
 
 - `csharp`, `c#` -> `cs`
 - `c++` -> `cpp`
@@ -79,7 +79,7 @@ The GUI language picker stores the values in [`MANUAL_LANGUAGE_OPTIONS`](../crat
 
 ## Filter and search semantics
 
-LocalPaste derives a kind, a short handle, and search terms from the stored language and a sample of up to 64 KiB and 256 lines of the trimmed body. If the byte cap cuts a line short, the sample ends at the previous line break when one exists. The [classifier](../crates/localpaste_core/src/semantic.rs) uses local rules. [Startup repair](storage.md#startup-repair) rebuilds the index without changing the stored label or its lock.
+LocalPaste derives a kind, a short handle, and search terms from the stored language and a sample of up to 64 KiB and 256 lines of the trimmed body. If the byte cap cuts a line short, the sample ends at the previous line break when one exists. The [classifier](../crates/localpaste_core/src/semantic.rs) checks the full body for a standalone Markdown fence and samples [JSON Lines](#label-refinement) separately. [Startup repair](storage.md#startup-repair) rebuilds the index without changing the stored label or its lock.
 
 Structural evidence can override the label when assigning a kind. A runtime header, command sequence, or Python definition can identify a mislabeled technical paste. A note stored as Shell or Makefile, a Makefile-labeled chat transcript, or a JavaScript-labeled sentence with `let` and `function` can still derive the Document kind.
 
@@ -87,7 +87,7 @@ Structural evidence can override the label when assigning a kind. A runtime head
 
 A command-led paste starts with a recognized executable such as `git`, `cargo`, `npm`, `grep`, `rsync`, or `ffmpeg`, or a setup builtin such as `cd`, `export`, `source`, or `set`. Common words such as `find`, `cat`, and `open` are excluded.
 
-Unquoted function words, contractions, and sentence-ending punctuation indicate prose even alongside flags, paths, or operators. Quoted arguments and Git ranges such as `main..` bypass that check. Git needs a recognized subcommand or explicit shell syntax. A setup builtin with plain operands, such as `cd repo`, needs a following command. The detector joins escaped newlines before checking loop headers. A comment after `done` leaves the loop intact, while a `done` inside a comment cannot close it. See the [shell command rules](../crates/localpaste_core/src/semantic/commands.rs).
+Unquoted function words, contractions, and sentence-ending punctuation indicate prose even alongside flags, paths, or operators. Quoted arguments and Git ranges such as `main..` bypass that check. Git needs a recognized subcommand or explicit shell syntax. [Setup commands](../crates/localpaste_core/src/semantic/commands.rs) accept assignments, options and paths depending on the builtin. A following command can disambiguate plain operands, as in `cd repo` followed by `git pull`. The detector joins escaped newlines before checking loop headers. A comment after `done` leaves the loop intact, while a `done` inside a comment cannot close it.
 
 `echo` and `printf` accept messages that start with a capital letter, quote, or variable expansion. A leading pronoun such as `I` and lowercase prose such as `echo chamber is a common expression` fail the standalone check. A separate non-setup command such as `git pull` lets `echo` or `printf` print any message in the same script.
 
@@ -113,8 +113,8 @@ Shell control lines count as commands in balanced blocks when their headers have
     - Process termination includes fatal signals (`Segmentation fault (core dumped)`, `Segmentation fault: 11`, `zsh: segmentation fault  ./a.out`, `Killed`) and exit reports (`exit code 1`, `exit status 2`, `Process finished with exit code 1`).
   - Lines outside the crash must also be output. Python definitions and imports or Rust items keep a program with a quoted failure in Code. Frame source and commands typed after `>>> ` belong to the output. A `#` comment, a question, first- or second-person commentary or an English sentence ending in `.`, `!` or `:` can make a bug report a Document. A status like `Starting server on port 8080` passes, but `Saved the checkpoint to disk.` reads as a note. Prompts, progress ellipses and labeled output such as `UserWarning: ...` or `wandb: ...` are exempt.
 
-  Training output also qualifies when every record has a numeric training counter and metric. This includes pipe- or comma-delimited fields, Hugging Face Trainer dictionaries with Python syntax, and epoch meters such as `Epoch: [1][250/500] Loss 1.2345 (1.5678)`. Valid JSON objects and JSON Lines containing training metrics are Config even with a stored `log` label. Other recognized runtime structures can override incidental Code, Config, or Markdown labels, including locked labels.
-- **Link.** A sample with one nonblank line starting with `https://`, `http://` or `www.` qualifies unless the stored label is reStructuredText or LaTeX. `https://example.com/docs` is a Link with the handle `example.com`.
+  Training output also qualifies when every record has a numeric training counter and metric. This includes pipe- or comma-delimited fields, Hugging Face Trainer dictionaries with Python syntax, and epoch meters such as `Epoch: [1][250/500] Loss 1.2345 (1.5678)`. Even with a stored `log` label, [recognized JSON Lines](#label-refinement) and complete JSON objects or arrays of up to 64 KiB count as Config. Other recognized runtime structures can override incidental Code, Config, or Markdown labels, including locked labels.
+- **Link.** A sample with one nonblank line starting with `https://`, `http://` or `www.` qualifies unless the stored label is reStructuredText, LaTeX, BibTeX or Diff. `https://example.com/docs` is a Link with the handle `example.com`.
 - **Short.** Unlabeled text below the [detection minimum](#detection-flow), including an empty paste, `hello new paste`, a two-line `def main():` with an indented `pass`, or `debug: True` over `trace: False`. Once an edit reaches the minimum, the classifier applies the rules above.
 
   An unlabeled single URL is a Link and dotenv assignments and valid JSON Lines are Config at any length. Structured training metrics, a timestamp with a level, a Rust panic header or `Segmentation fault (core dumped)` can qualify as a Log at any length. A lone `[INFO] Server started` stays Short. A stored language can determine the kind even for a short body. For example, `fn main() {}` labeled Rust is Code, and a short note labeled plain text is a Document.
@@ -141,7 +141,9 @@ Command operands and config values keep up to 24 characters. The parser strips s
 
 A command operand ends at whitespace. Config values can contain spaces, which collapse to one. For example, `name: My Project # prod` gives `name My Project`. The limit keeps whole words unless the first word alone is too long. Both limits count characters.
 
-Derived metadata for dotenv assignments and AWS credentials profiles uses key names only, including inside a standalone Markdown fence. Quoted and unquoted values may contain spaces. For example, `SENSOR=Calibrated Value` contributes only `sensor`. An explicit `dotenv` label or standalone `dotenv` fence suppresses value metadata even when an assignment is incomplete. Shell snippets made up of assignments and exports also use variable names for terms. For recognized credential assignments, extraction excludes the value. This includes shell assignments after a prompt or export and assignments preceding a command. A recognized function or other definition retains its handle and terms from independent source lines. A quoted credential that may continue onto another line ends the sample. Body search still covers the full text.
+Derived metadata for dotenv assignments and AWS credentials profiles uses key names only, including inside a standalone Markdown fence. Quoted and unquoted values may contain spaces. For example, `SENSOR=Calibrated Value` contributes only `sensor`. An explicit `dotenv` label or standalone `dotenv` fence suppresses value metadata even when an assignment is incomplete. Shell snippets made up of assignments and exports also use variable names for terms.
+
+In mixed scripts, LocalPaste excludes values for recognized credential assignments, including assignments after a prompt or `export` and those preceding a command. A recognized function or other definition retains its handle and terms from independent source lines. A quoted credential that may continue onto another line ends the sample. These rules only affect handles and terms. Anyone with [API access](security.md#threat-model) can still search and read the full body.
 
 ### Search terms
 
@@ -160,13 +162,25 @@ Metadata search matches titles, tags, stored language, handles, terms, and the k
 
 The language filter always compares [normalized labels](#normalization-contract), so `cs` also lists pastes stored as `csharp`. Case-insensitive free-text search checks language aliases too. Case-sensitive free-text search compares substrings of the stored label.
 
-Title and Body scopes match substrings in the relevant field. Body also matches consecutive complete query words across whitespace such as line wraps. In case-insensitive mode, literal matching folds ASCII letters for ASCII queries and uses Unicode lowercasing for other queries. Body can then match an accented Latin letter by its base letter, as in `café` and `cafe`. All fields ranks a literal title hit first, then a full tag match, a literal body hit, a body match across whitespace or accent variants, and other metadata matches. A partial hit on a generated title, such as `torch` in `silver-torch`, ranks with the other metadata matches. Within each group it uses metadata scoring, omitting derived handles, terms and kind labels when the body matches or case-sensitive mode is enabled. The paste picker builds body excerpts from the same read snapshot used for ranking. See [Find](dev/gui-notes.md#find) for in-editor matching.
+Title and Body scopes match substrings in the relevant field. Body also matches consecutive complete query words across whitespace such as line wraps. In case-insensitive mode, literal matching folds ASCII letters for ASCII queries and uses Unicode lowercasing for other queries. Body can then match an accented Latin letter by its base letter, as in `café` and `cafe`.
+
+In All fields, results appear in this order.
+
+1. Literal title matches. For titles the [name generator](../crates/localpaste_core/src/naming/mod.rs) could produce, the whole title must match. For example, `silver-torch` qualifies here for `silver-torch` but a search for `torch` alone gets no title priority.
+2. Exact tag matches.
+3. Literal body matches.
+4. Body matches across whitespace or accent differences.
+5. Other metadata matches.
+
+Within each group, LocalPaste uses metadata scores. It omits derived handles, terms and kind labels when the body matches or case-sensitive mode is enabled. The paste picker builds body excerpts from the same read snapshot used for ranking. See [Find](dev/gui-notes.md#find) for in-editor matching.
 
 Search applies filters before ranking. The search keeps the best rows up to the limit and returns them by descending score and then most recent update. See the [CLI search examples](cli-gui-workflows.md#search-and-retrieve-pastes) and [read paths](architecture.md#read-and-write-paths).
 
 ## Text export extensions
 
-[`preferred_extension`](../crates/localpaste_core/src/detection/extensions.rs) supplies the extension independently of grammar support. Zig, CSV, TSV, JSON Lines, Markdown, reStructuredText, and LaTeX export as `.zig`, `.csv`, `.tsv`, `.jsonl`, `.md`, `.rst`, and `.tex`. In plain or unknown formats, export preserves an existing title suffix and adds `.txt` only when the title has none. Export writes the current editor content unchanged.
+[`preferred_extension`](../crates/localpaste_core/src/detection/extensions.rs) supplies the extension independently of grammar support. Zig, CSV, TSV, JSON Lines, Markdown, reStructuredText, and LaTeX export as `.zig`, `.csv`, `.tsv`, `.jsonl`, `.md`, `.rst`, and `.tex`.
+
+The GUI appends the extension unless the title already ends in it, ignoring case. For Python, `train.PY` stays `train.PY` and `train.v2` becomes `train.v2.py`. With a `.txt` fallback, export preserves any existing suffix, so an undetected `train.py` keeps its name. Export writes the current editor content unchanged.
 
 ## GUI highlight resolution
 
@@ -186,7 +200,7 @@ The fallback table is deliberately small. A few high-priority labels borrow a ne
 
 The lookup order and fallback candidates are in [`syntax.rs`](../crates/localpaste_gui/src/app/highlight/syntax.rs).
 
-## Virtual editor async highlight flow
+## Plain-text threshold
 
 At 256 KiB or more, the active editor stops highlighting. The sidebar, picker, Diff candidate list, and History version list display `plain` at this size. The toolbar keeps the editable language setting. The stored language stays available for filters and export. See [highlight request handling](dev/highlighting.md#requests).
 
@@ -195,22 +209,22 @@ At 256 KiB or more, the active editor stops highlighting. The sidebar, picker, D
 Magika may report a structured format for a note, header, or prose. LocalPaste [checks the body](../crates/localpaste_core/src/detection/mod.rs) before accepting the label.
 
 - Markdown labels on wholly technical text may be replaced. A shell sequence or Makefile-shaped body can resolve to `shell`, structured runtime output to `log`, and Python source to `python`.
-- Makefile: uses the [compound Python and note rules](#detection-flow) to distinguish source and prose.
-- Python: dropped when prose or Markdown document evidence contradicts the label, including invalid `def` or `class` headings.
-- YAML: requires a document marker, nested indentation, flow collections, block scalars, anchors, structured sequence items, or multiple config-shaped flat mappings. Single-line and prose-like mappings also match notes, logs, and email or HTTP headers.
+- Makefile detection uses the [target and recipe rules](#makefile-and-note-boundaries) to distinguish notes from build instructions and [checks for Python blocks](#python-and-rust-source-boundaries).
+- LocalPaste drops a Python label when prose or Markdown structure contradicts it, including invalid `def` or `class` headings.
+- YAML requires a document marker, nested indentation, flow collections, block scalars, anchors, structured sequence items, or multiple config-shaped flat mappings. Single-line and prose-like mappings also match notes, logs, and email or HTTP headers.
 - An SCSS result becomes CSS when the body contains braces, a colon and either a semicolon or newline, and lacks SCSS-specific syntax such as nested selectors.
-- gitattributes: requires a path pattern with attribute tokens or recognized attribute assignments, so short clipboard prose does not qualify.
-- reStructuredText: recognizes distinctive constructs such as `.. note::` directives and `.. _target:` hyperlink targets. An rST example inside a Markdown fence or multiline source string does not set the containing document’s label. A setext-style heading also occurs in Markdown, so it alone does not determine the format.
-- Batch: a recognized standalone shell command keeps its shell label. Batch is rejected for prose such as a sentence beginning with `set`, `export`, or `source` whose arguments lack setup-command structure (an assignment, option, or path operand as checked by `setup_command_is_valid`), or one with `in`, `at`, or `by` before a later path. A stored Batch label on such prose derives the Document kind.
-- JSON and JSON Lines: Magika can assign either label to a single value or a record stream. Multiple valid line records identify `jsonl`.
+- A `gitattributes` label requires a path pattern with attribute tokens or recognized attribute assignments, so short clipboard prose does not qualify.
+- LocalPaste recognizes reStructuredText by constructs such as `.. note::` directives and `.. _target:` hyperlink targets. An rST example inside a Markdown fence or multiline source string does not set the containing document's label. A setext-style heading also occurs in Markdown, so it alone does not determine the format.
+- A recognized [shell command](#shell-commands-and-transcripts) keeps its shell label even if Magika predicts Batch. LocalPaste rejects a Batch label for prose such as `set timer for 10 minutes` or `source code is at https://example.com`. Even if the stored label is Batch, these notes count as Document.
+- Magika can assign JSON or JSON Lines to a single value or a record stream. [JSON Lines detection](../crates/localpaste_core/src/detection/heuristic.rs) requires at least two nonblank lines, each a valid JSON object or array. It checks the first 64 KiB of trimmed text. If a record crosses that boundary, detection completes it only if the record itself fits in 64 KiB. Later records go unchecked.
 
 ## Validation targets
 
 Run core detection, classification, and search tests from the workspace root. The first run enables Magika. The second exercises the build without it.
 
 ```bash
-cargo test --locked -p localpaste_core --all-features --lib -- detection:: semantic:: db::paste::helpers::tests db::paste::search_tests
-cargo test --locked -p localpaste_core --no-default-features --lib -- detection:: semantic:: db::paste::helpers::tests db::paste::search_tests
+cargo test --locked -p localpaste_core --all-features --lib -- detection:: semantic:: db::paste::helpers::tests db::paste::search_tests db::tests::search_and_meta db::tests::search_ranking models::
+cargo test --locked -p localpaste_core --no-default-features --lib -- detection:: semantic:: db::paste::helpers::tests db::paste::search_tests db::tests::search_and_meta db::tests::search_ranking models::
 ```
 
 For editor or grammar changes, run the [GUI highlight tests](dev/highlighting.md#tracing-and-validation).

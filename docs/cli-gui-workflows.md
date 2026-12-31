@@ -4,14 +4,16 @@
 
 ## Connect to the running GUI
 
-Run `lpaste` with the same [database directory](storage.md#choosing-a-database) as the GUI. For a custom directory, set `DB_PATH` in both processes. Use an absolute path if they start in different working directories. [Discovery](architecture.md#discovery-and-trust) follows the GUI’s loopback HTTP listener across port changes. Clear any previous server override first with `unset LP_SERVER` in Bash or Zsh, or `$env:LP_SERVER = $null` in PowerShell.
+Run `lpaste` with the same [database directory](storage.md#choosing-a-database) as the GUI. For a custom directory, set `DB_PATH` in both processes. Use an absolute path if they start in different working directories. [Discovery](architecture.md#discovery-and-trust) follows the GUI's loopback HTTP listener across port changes. Clear any previous server override first with `unset LP_SERVER` in Bash or Zsh, or `$env:LP_SERVER = $null` in PowerShell.
 
 ```bash
 lpaste list --limit 20
 lpaste search-meta fsdp2
 ```
 
-If `lpaste` reports **No verified LocalPaste GUI endpoint**, check the database path and API address in the GUI status bar. Discovery stops if the address is missing, serves another store or belongs to an older GUI without store-specific routes. Update the GUI and CLI together. To see how the client chose a connection, run `lpaste --timing list --limit 1`. Diagnostics go to stderr, so you can also use `--json` for the results. The request timeout defaults to 30 seconds. Use `--timeout` with a positive number of seconds to change it.
+If `lpaste` reports **No verified LocalPaste GUI endpoint**, check the database path and API address in the GUI status bar. Discovery stops if the address is missing, serves another store or belongs to an older GUI without store-specific routes. If the GUI shows a working API but [could not publish its address](architecture.md#discovery-and-trust), use `--server` with the displayed URL.
+
+To see how the client chose a connection, run `lpaste --timing list --limit 1`. Diagnostics go to stderr, so you can also use `--json` for the results. The request timeout defaults to 30 seconds. Use `--timeout` with a positive number of seconds to change it.
 
 For a non-loopback GUI listener or a standalone server, supply a reachable URL with the displayed port. On the same machine, replace `0.0.0.0` with `127.0.0.1` and `[::]` with `[::1]`. `--server` takes precedence over `LP_SERVER`. Either skips discovery, so check the destination before writing even if you set `DB_PATH`. [`PORT` and `BIND`](config_reference.env) only configure the listener.
 
@@ -50,7 +52,7 @@ lpaste --json new --file notes.txt --name "meeting notes"
 
 On failure, look for `Captured stdin kept at` in the error output. If no file could be kept, the diagnostic tells you to save the input at its source or use another recovery directory. For an invalid UTF-8 stream, convert the file to UTF-8 first.
 
-If the server may have committed before the response failed, check `lpaste list` before retrying. To resubmit, use the printed path with `lpaste new --file "<recovery-path>"`. Verify the saved paste, then remove the temporary file.
+If the server might have saved the paste before the response failed, check `lpaste list --all` or [search for the paste](#search-and-retrieve-pastes) and verify its content with `lpaste get` before retrying. To resubmit, use `lpaste new --file "<recovery-path>"`. Verify the saved paste before removing the recovery file.
 
 ## Delete a paste
 
@@ -62,9 +64,11 @@ lpaste delete "<paste-id>" --yes
 
 ## Search and retrieve pastes
 
-Replace quoted `<...>` placeholders with IDs from `lpaste list` or `lpaste versions`. The list starts with the most recently updated paste. Use `--limit` for 0 to 100 rows (default 10) or `--all` to follow every page. The two options are mutually exclusive. Plain text lists IDs and titles. Use `--json` to include fields such as `tags`, `language`, `content_len` in bytes and [`derived` metadata](language-detection.md#filter-and-search-semantics).
+Replace quoted `<...>` placeholders with IDs from `lpaste list` or `lpaste versions`. The list starts with the most recently updated paste. Use `--limit` for 0 to 100 rows (default 10) or `--all` to follow every page on a [server with pagination](architecture.md#paste-routes). The two options are mutually exclusive. If the server cannot confirm pagination, `--all` fails before printing any rows. Upgrade the server or use `--limit` for a single page.
 
-Use [`search-meta`](language-detection.md#search-matching-and-ranking) to match metadata or `search` to include the body.
+Plain text lists IDs and titles. Use `--json` for the full [metadata rows](architecture.md#paste-routes).
+
+Use `search-meta` to match titles and [other metadata](language-detection.md#search-matching-and-ranking). Use `search` to include the body.
 
 `search` and `search-meta` print metadata rows, at most 50. They inherit the server's default case behavior, set by [`LOCALPASTE_SEARCH_CASE_SENSITIVE`](config_reference.env). Use an explicit flag to override the default.
 
@@ -118,7 +122,7 @@ lpaste duplicate-version "<paste-id>" "<version-id-ms>" --name "recovered-snapsh
 
 ### Preview a hard reset
 
-A [hard reset](storage.md#version-history-storage) discards history. You can preview it while the paste is open in the GUI. The preview leaves the paste unchanged and exits with status 2. With `--json`, read the count in `snapshots_to_remove`.
+A [hard reset](storage.md#version-history-storage) replaces the current body and language without saving a recovery snapshot. Preview the number of snapshots it will remove, even while the paste is open in the GUI. A successful preview leaves the paste unchanged and exits with status 2. With `--json`, read the count in `snapshots_to_remove`.
 
 ```bash
 lpaste reset-hard "<paste-id>" "<version-id-ms>"
@@ -132,9 +136,7 @@ lpaste reset-hard "<paste-id>" "<version-id-ms>" --yes
 
 ## Scripted export of pastes
 
-Run either script in a directory where you can create a new `localpaste-export/` folder. The scripts stop if it already exists, so a rerun cannot mix old and new files. They save `index.json` from `lpaste --json list --all` plus one `<safe-name>--<id>.json` file per paste with the current saved content and metadata.
-
-Use a GUI or server that advertises [list pagination](architecture.md#paste-routes). On an older endpoint, `lpaste list --all` returns an error before printing rows. Upgrade the endpoint or use `lpaste list --limit` for a single page.
+Run either script in a directory where you can create a new `localpaste-export/` folder. The scripts stop if it already exists, so a rerun cannot mix old and new files. They save `index.json` from [`lpaste --json list --all`](#search-and-retrieve-pastes) plus one `<safe-name>--<id>.json` file per paste with the current saved content and metadata.
 
 Pause edits during the export. If a request fails, the directory may contain a partial export. For a consistent snapshot that includes version history, use a [database backup](deployment.md#backups).
 

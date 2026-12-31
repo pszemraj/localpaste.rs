@@ -20,7 +20,7 @@ Manual runs default to `current_ref` with `dry_run` enabled. To publish, select 
 
 1. Set the workspace version in [`Cargo.toml`](../../Cargo.toml), build once to record it in [`Cargo.lock`](../../Cargo.lock), and merge both. Release builds use `--locked`.
 2. [Verify a hosted rehearsal](#verify-a-hosted-rehearsal) on the branch before tagging.
-3. Create and push the tag `vX.Y.Z` on the merged release commit. In GitHub Releases, choose **Draft a new release**, select that tag and save the draft with the release notes. Use [the v0.5.3 notes](../releases/v0.5.3.md) for the store move and CLI changes.
+3. Create and push the tag `vX.Y.Z` on the merged release commit. In GitHub Releases, choose **Draft a new release**, select that tag and save the draft with the release notes. When pasting [release notes](../releases/v0.5.3.md) into GitHub, replace relative links with permalinks to the tagged files.
 4. Dispatch `release-gui` from the branch with the current workflow, using the [publish settings](#source-modes). The publish job verifies that the installer and archive for each platform are present, nonempty and match that platform's manifest for the tag. It uploads those assets and `checksums.sha256` to the draft before making it public.
 
 If the build, verification or upload fails, the draft remains private. Merge workflow or helper fixes and retry using the same tag. If the workflow artifacts expire, start a fresh run to rebuild every platform. A retry replaces same-named draft assets. Rust source fixes need a new version.

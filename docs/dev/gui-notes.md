@@ -24,15 +24,25 @@ Outside text fields and popups, request deletion of the selected paste with `Ctr
 
 In the focused editor, `Ctrl/Cmd+A/C/X/Z/Y` select all, copy, cut, undo, and redo. `Ctrl/Cmd+Shift+Z` also redoes. Undoing a deletion, cut, or selection replacement restores the text and its original selection direction. Undo keeps up to 500 steps and 8 MiB of inserted and removed text. The latest edit is always kept, even if it displaces all earlier steps. Typing starts a new step at line breaks and after 256 bytes. Switching pastes retains up to eight recent histories within a 32 MiB budget including saved bodies. Reopening a changed body drops its old Undo history.
 
+### Clipboard shortcuts
+
 - `Ctrl/Cmd+V` pastes into the focused editor or text field. Without a focused text input, it creates a paste and puts the caret after the text. Whitespace-only text raises a toast and creates nothing.
 - `Ctrl/Cmd+Shift+V` pastes at the caret in the focused editor. Outside the editor, including the title and sidebar search, it appends on a new last line of the paste being opened, or the current paste if no switch is pending. A refresh keeps that destination. If the paste is gone, the append is canceled. With no open or pending paste, it uses the first visible sidebar row. If no row is visible, it creates a paste. The palette, picker, and help route the text to their own queries.
-- When New or a clipboard action creates a paste, or Shift+Paste targets a body that is still loading, edits and Save wait for the previous draft to save and the target body to load. A later focus shortcut waits behind those edits. LocalPaste ignores pointer presses during this wait because rows and toolbar actions can move. [Save](../architecture.md#gui-save-pipeline) includes only edits that precede the shortcut. Separate Cut gestures stay distinct. Find refreshes before the caret moves to the end.
+
+When New or Paste creates a paste or Shift+Paste targets a body that is still loading, edits and Save wait for the previous draft to save and the target body to load. A later focus shortcut waits behind those edits. LocalPaste ignores pointer presses during this wait because rows and toolbar actions can move. [Save](../architecture.md#gui-save-pipeline) includes only edits that precede the shortcut. Separate Cut gestures stay distinct. Find refreshes before the caret moves to the end.
+
+egui-winit sends a Paste event without a V press. LocalPaste reads the ordered `ModifiersChanged` events and records each paste chord before deferring any input. Releasing Ctrl/Cmd or Shift in the same batch preserves the routing above. Native deactivation clears the modifier state. egui-winit normalizes clipboard CRLF to LF. Text submitted through the API or CLI keeps its original line endings.
+
+### Recovering queued input
+
+These steps apply to New and clipboard actions. [Opening a picker result](#search-and-paste-picker) has different cancellation rules.
+
 - If creation fails, the original content and queued typing stay in memory. Typing after the failure still goes to the new paste until you retry or cancel. Press `Ctrl/Cmd+S` to retry in a new, empty paste. LocalPaste replays the retained input there so you can shorten an oversized body. Press `Escape` to discard the queued input.
 - If an outgoing save fails or LocalPaste cannot lock or read the target of New or a queued append, continued typing stays with the target. When the target is unavailable, correction keys also stay with the queued input until you explicitly change focus. `Ctrl/Cmd+S` retries the switch, reads the latest saved body under the lock and saves the queued edits. Edits after the retry shortcut belong to the target, even in the same frame or while an earlier autosave is pending. `Escape` dismisses an open menu, palette, picker or shortcut help, closes focused Find or cancels a focused metadata edit first. Otherwise it discards input still queued for the target editor.
 - To repair a failed save, click the outgoing draft, move its caret, undo or delete. Autosave keeps that draft open. While input is queued for the failed switch, LocalPaste blocks New, History, Diff, switching elsewhere and deleting either paste. Clicking sidebar search or a metadata field gives that field focus and preserves the queued edits. Find and its navigation and case controls send typing to the query. A retry from Find still saves the queued text. Closing Find returns focus to the outgoing editor.
 - With focus back in the outgoing draft, `Ctrl/Cmd+S` saves the repair and resumes the switch. The target opens with the queued text ready for autosave or another explicit Save. You can also choose the same target in the picker to resume typing there.
 
-egui-winit sends a Paste event without a V press. LocalPaste reads the ordered `ModifiersChanged` events and records each paste chord before deferring any input. Releasing Ctrl/Cmd or Shift in the same batch preserves the routing above. Native deactivation clears the modifier state. egui-winit normalizes clipboard CRLF to LF. Text submitted through the API or CLI keeps its original line endings.
+### Focus and text navigation
 
 Outside clicks, other inputs, discovery surfaces, and native deactivation release editor focus. Editor toolbar actions can preserve it. Deactivation applies earlier text and paste events first, keeps the selection, and ends any drag. The last native focus event in the frame decides ownership. While unfocused, `Ctrl/Cmd+C` still copies the editor selection if no other text input has focus. Returning to the window restores editor focus when the same draft is still open and no other control has taken focus.
 
@@ -134,7 +144,7 @@ Within each date group, gaps above the median receive extra vertical space up to
 
 The scope menu and language filter split the row below search. The language filter appears when any paste has a language or a filter is still active, offers **All languages**, and combines with [the smart filter](../language-detection.md#filter-and-search-semantics). At the default sidebar width, the first row of chips selects a time window, the second selects a content kind and the third offers **Unfiled**, **Short** and **Other**. The rows wrap in a narrower sidebar and fit its default width at display scales from 100% to 200%. The minimum window fits six paste rows.
 
-Under unchanged search and filter settings the open draft and its edit lock survive a refresh, even if the row disappears or the paste opened outside the results. Undo restores the deleted paste without interrupting a selection waiting for saves or a body load. Otherwise it saves the current draft, including tags, before opening the restored paste. Selecting the active paste cancels a pending switch unless it would discard [queued input during repair](#keyboard-and-navigation-contract). A repeated load reply cannot overwrite an initialized draft.
+Under unchanged search and filter settings the open draft and its edit lock survive a refresh, even if the row disappears or the paste opened outside the results. Undo restores the deleted paste without interrupting a selection waiting for saves or a body load. Otherwise it saves the current draft, including tags, before opening the restored paste. Selecting the active paste cancels a pending switch unless it would discard [queued input during repair](#recovering-queued-input). A repeated load reply cannot overwrite an initialized draft.
 
 See [API refresh and polling](../architecture.md#gui-save-pipeline) for when sidebar rows and open-picker results update.
 
@@ -182,9 +192,11 @@ The picker **Delete** button opens confirmation for that result. Deleting the op
 
 ### Find
 
-**Find** selects a literal match in the open body and scrolls it into view. Its label and count sit inside the query field. Switching pastes keeps the query and reveals its first match. The caret lands after the match without selecting its text. Opening a sidebar or picker All fields or Body hit primes Find with the originating query when it matches the body. This also works when the picker reopens the active draft. Metadata-only hits leave the existing Find query alone.
+**Find** selects a literal match in the open body and scrolls it into view. Its label and count sit inside the query field. Switching pastes keeps the query and reveals the first match with the caret after it, so typing leaves the match intact.
 
-Growing the query refines the current match from its start. Navigation follows the current caret or selection after an edit. Prev, Next, Case, `Enter`, and `Shift+Enter` keep keyboard focus in the query. Closing with `Escape` or **Close** returns focus to the editor and preserves the selected match and query. Find and picker excerpts follow the [body search case rules](../language-detection.md#search-matching-and-ranking).
+Opening an All fields or Body result from the sidebar or picker fills Find with the search query only if it matches the body literally under the current case setting. This also works when the picker reopens the active draft. Metadata hits and [body matches](../language-detection.md#search-matching-and-ranking) that rely on whitespace or accent differences leave the existing query alone.
+
+Growing the query refines the current match from its start. Navigation follows the current caret or selection after an edit. Prev, Next, Case, `Enter`, and `Shift+Enter` keep keyboard focus in the query. Closing with `Escape` or **Close** returns focus to the editor and preserves the selected match and query.
 
 ### Discovery overlays and help
 
@@ -206,7 +218,7 @@ The palette also offers [database backups](../deployment.md#backups) without a s
 
 The status bar shows **Unsaved**, **Saving...** or **Saved** for the current draft, including metadata. A failed save leaves the draft open and pauses automatic retries for that revision. Another edit starts the autosave timer again. Check the message before retrying.
 
-- For an oversized paste, copy the text somewhere safe and shorten the body to fit [the configured byte limit](../security.md#request-size). If creation failed, follow the [New and paste retry steps](#keyboard-and-navigation-contract).
+- For an oversized paste, copy the text somewhere safe and shorten the body to fit [the configured byte limit](../security.md#request-size). If creation failed, follow the [New and paste retry steps](#recovering-queued-input).
 - For a [storage failure](../storage.md#durability-and-atomicity), fix the reported problem, press `Ctrl/Cmd+S` and check for **Saved**. If the worker has disconnected, copy the unsaved text out of the editor before restarting.
 - To abandon changes to an open paste after a failed save, close any overlay, click **Discard edits…** in the status bar and confirm **Discard unsaved edits**. The button stays hidden while a save or queued editor input is pending.
 
@@ -298,7 +310,7 @@ Run these checks after changes to detection, highlighting, or filters.
    - Set active language filter to `shell`. Verify `bash`/`sh` labeled content matches.
 8. Check the [resolver's expected language mappings](../language-detection.md#gui-highlight-resolution), including unsupported labels that render as plain text. In Markdown, exercise the [list, quote, and fence cases](highlighting.md#markdown-grammar) below.
    - In Markdown, put a Rust fence after a `- ` list marker, add an indented body, then an unindented `ordinary prose` line. The final line returns to prose colors. Repeat with an ordered marker, tildes, and a following sibling list item.
-   - In Markdown, use the following quoted fence. The body and fence delimiters use code colors. The last two lines return to prose colors. Repeat with tildes and with a single quote marker.
+   - In Markdown, use the following quoted fence. The body uses one code color and the delimiters use the theme's keyword color. The last two lines return to prose colors. Repeat with tildes and with a single quote marker.
 
      ~~~~markdown
      > > ```rust
@@ -337,7 +349,7 @@ Start the GUI with the [disposable fixture dataset](gui-perf-protocol.md#runbook
 - Paste a 20-30 line block near the bottom of the visible editor. Check that the inserted tail and caret appear.
 - In Markdown, select `phrase` and paste `https://example.com/docs`. Check `[phrase](https://example.com/docs)`, Undo with selection restored, Redo, and persistence after restart. Repeat with non-URL text, a plain paste, an empty selection, and the URL destination selected. Compare with the [Markdown paste behavior](#editor).
 - Run the [native paste probes](#navigation-probe) for app switching, F1 dismissal, rapid repeats, and persisted records. Also leave a sidebar filter active and Find open on `foo`. Create a paste from `foo bar` and immediately paste `!`. The editor should contain `foo bar!` even if the filter hides it.
-- Check [shifted paste routing](#keyboard-and-navigation-contract) from the title, sidebar search, focused editor, and no open paste. Click another paste and issue the chord before it loads. Immediately type a suffix and press Save. Reopen both pastes to verify that only the newly selected body has the appended text and suffix.
+- Check [shifted paste routing](#clipboard-shortcuts) from the title, sidebar search, focused editor, and no open paste. Click another paste and issue the chord before it loads. Immediately type a suffix and press Save. Reopen both pastes to verify that only the newly selected body has the appended text and suffix.
 - Start **Paste as new paste**, open Help, dismiss it, then paste fresh text. Verify that a delayed clipboard reply from the canceled action cannot overwrite the fresh paste.
 
 - With a native IME, select `日本` in `a日本b`. Begin composition and wait beyond the autosave delay. Use [`lpaste get`](../cli-gui-workflows.md#search-and-retrieve-pastes) to check that the saved text still contains `日本`. Cancel and check the original selection. Repeat, commit, and verify that Undo restores the original text as one step.

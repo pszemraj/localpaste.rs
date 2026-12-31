@@ -12,6 +12,8 @@ Treat additional normalization, matching, collation, segmentation, input-method 
 
 Use a disposable directory and an OS-assigned port for local experiments. Without `DB_PATH`, source builds can migrate or repair your [default store](../storage.md#startup-repair).
 
+If Cargo uses a custom output directory, replace `target/` in the examples with the `target_directory` from `cargo metadata --no-deps --format-version 1`.
+
 ```bash
 cargo build --workspace --release
 ./target/release/lpaste --help
@@ -67,7 +69,7 @@ After these checks, run the [server/CLI smoke test](#server-and-cli-smoke-test) 
 
 For documentation-only changes, verify the affected commands, links and examples. When editing environment readers, update the [reference](../config_reference.env) and run `cargo test -p localpaste_tools --test config_reference` to check the key list, defaults and [example](../../.env.example).
 
-For changes to `.github/workflows/*` or `.github/scripts/*`, run the following checks locally. See [workflow triggers and packaging checks](release-pipeline.md#workflows) for CI coverage.
+For changes to `.github/workflows/*`, `.github/scripts/*` or `packaging/`, run the following checks locally. See [workflow triggers and packaging checks](release-pipeline.md#workflows) for CI coverage.
 
 ```bash
 # release helper regression tests
@@ -81,7 +83,7 @@ Use Python 3.11, PyYAML and `yamllint` to match the workflow's lint job. Bash is
 
 ## Server and CLI smoke test
 
-Build the two debug binaries from the repository root. In a fresh shell, run the Bash or PowerShell example to verify the saved content after restart and confirm deletion. Both use a separate database and an OS-assigned port.
+Build the two debug binaries from the repository root. In a fresh shell, run the Bash or PowerShell example to check that a body search returns the created paste, verify the saved content after restart and confirm deletion. Both use a separate database and an OS-assigned port.
 
 ```bash
 cargo build -p localpaste_server --bin localpaste
@@ -92,7 +94,7 @@ cargo build -p localpaste_cli --bin lpaste
 
 ```bash
 (
-set -eu
+set -euo pipefail
 DB_PATH=$(mktemp -d "$PWD/target/lpaste-smoke-XXXXXX")
 export DB_PATH BIND=127.0.0.1:0 RUST_LOG=info AUTO_BACKUP=false
 cli=./target/debug/lpaste
@@ -124,7 +126,8 @@ trap 'if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; fi' EXIT
 start_server
 printf 'smoke hello' | "$cli" new --name smoke-test
 id=$("$cli" list --limit 1 | awk '{print $1}')
-"$cli" search smoke
+[[ -n "$id" ]]
+[[ $("$cli" search hello | awk '{print $1}') == "$id" ]]
 [[ $("$cli" get "$id") == "smoke hello" ]]
 stop_server
 
@@ -167,8 +170,10 @@ foreach ($pass in 1, 2) {
         if ($pass -eq 1) {
             "smoke hello" | .\target\debug\lpaste.exe new --name smoke-test
             if ($LASTEXITCODE -ne 0) { throw "Create failed" }
-            $id = (Invoke-Paste --json list --limit 1 | ConvertFrom-Json)[0].id
-            Invoke-Paste search smoke
+            $rows = Invoke-Paste --json list --limit 1 | Out-String | ConvertFrom-Json
+            $id = @($rows)[0].id
+            $hits = Invoke-Paste --json search hello | Out-String | ConvertFrom-Json
+            if (!$id -or @($hits).Count -ne 1 -or @($hits)[0].id -ne $id) { throw "Search did not return the created paste" }
         }
         if ((Invoke-Paste get $id | Out-String).Trim() -ne "smoke hello") { throw "Content mismatch" }
         if ($pass -eq 2) {
@@ -182,7 +187,7 @@ foreach ($pass in 1, 2) {
 }
 ```
 
-The database and logs remain under `target/` for inspection. If Cargo uses a custom output directory, substitute the `target_directory` from `cargo metadata --no-deps --format-version 1` in the example.
+The database and logs remain under `target/` for inspection.
 
 ## Tooling CLI contracts
 
