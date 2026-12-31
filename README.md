@@ -6,7 +6,7 @@ LocalPaste stores technical text locally for editing, search, diff, and version 
 
 Save snippets, logs, stack traces, config fragments, prompts, queries, links or notes. The GUI [detects the language](docs/language-detection.md) and highlights supported formats. Search titles, metadata or body text, then narrow the list by language or a smart filter such as Today, Code or Logs.
 
-Open the command palette with `Ctrl/Cmd+K` or use the [paste picker](docs/dev/gui-notes.md#search-and-paste-picker) with `Ctrl/Cmd+Shift+K` to find, open, copy or delete a paste across all collections. Use [Diff](docs/dev/gui-notes.md#diff) to compare pastes and [History](docs/dev/gui-notes.md#history) to recover a version. To reverse a GUI deletion, click [Undo](docs/storage.md#delete-undo-staging) while it appears. CLI and API deletes are permanent.
+Use the [command palette](docs/dev/gui-notes.md#discovery-overlays-and-help) for actions and the [paste picker](docs/dev/gui-notes.md#search-and-paste-picker) to open, copy or delete a paste across collections. Compare pastes in [Diff](docs/dev/gui-notes.md#diff) or recover a version in [History](docs/dev/gui-notes.md#history). Only GUI deletions offer [Undo](docs/storage.md#delete-undo-staging).
 
 The desktop app exposes a [localhost API](docs/architecture.md#paste-routes) for terminal capture and scripts. Other local processes can [read and change pastes without signing in](docs/security.md). Use `lpaste` with an open GUI or run the standalone server when working without the desktop app.
 
@@ -14,7 +14,7 @@ The desktop app exposes a [localhost API](docs/architecture.md#paste-routes) for
 
 Download LocalPaste from [GitHub Releases](https://github.com/pszemraj/localpaste.rs/releases) and follow the [installation steps for your platform](docs/release-gui.md).
 
-If you use the CLI or standalone server, upgrade them alongside the GUI. Automatic discovery requires a GUI that supports [store-specific requests](docs/cli-gui-workflows.md#connect-to-the-running-gui). On Linux and macOS, older binaries can reopen the old cache location after [the database moves on first launch](docs/storage.md#choosing-a-database). Check [where to keep backups](docs/deployment.md#backups) before upgrading.
+Upgrade the GUI, standalone server and `lpaste` together. Check your [backup location](docs/deployment.md#backups) before the [first launch on Linux or macOS](docs/storage.md#choosing-a-database).
 
 Source builds need Git, Rust with Cargo, and a native C/C++ build toolchain. With rustup, [rust-toolchain.toml](rust-toolchain.toml) selects Rust 1.95.0. Linux builds also need `pkg-config` and OpenSSL development headers (`libssl-dev` on Debian and Ubuntu, `openssl-devel` on Fedora).
 
@@ -26,13 +26,13 @@ cargo --version
 cargo run
 ```
 
-Copy text, switch to LocalPaste and press `Ctrl/Cmd+V` with no text field focused. A new paste should appear in the sidebar. In the editor, both `Ctrl/Cmd+V` and `Ctrl/Cmd+Shift+V` insert at the caret. To append on a new line, click outside the editor and press `Ctrl/Cmd+Shift+V`. Use `Ctrl/Cmd+N` to start an empty paste or `F1` for [shortcuts](docs/dev/gui-notes.md#keyboard-and-navigation-contract).
+Press `Ctrl/Cmd+N` to start a new paste, then type or paste text into the editor. Press `F1` for shortcuts, including how to [create or append from the clipboard](docs/dev/gui-notes.md#keyboard-and-navigation-contract).
 
-Edits autosave after two seconds by default. Press `Ctrl/Cmd+S` to save immediately and look for **Saved** in the status bar. If a save fails, keep the draft open and [retry or copy the text](docs/dev/gui-notes.md#status-and-notifications) before closing.
+Press `Ctrl/Cmd+S` or wait for autosave. Look for **Saved** in the status bar. If a save fails, keep the draft open and [retry or copy the text](docs/dev/gui-notes.md#status-and-notifications) before closing.
 
 For a double-clickable macOS app that you can keep in the Dock, see [Build a local Mac app](docs/release-gui.md#build-a-local-mac-app).
 
-Default GUI and server builds use Magika. See [detection build options](docs/language-detection.md#feature-topology) if ONNX Runtime is unavailable on your platform.
+For builds without ONNX Runtime, see [detection build options](docs/language-detection.md#feature-topology).
 
 ## Server and CLI
 
@@ -45,14 +45,14 @@ localpaste --help
 lpaste --version
 ```
 
-If the GUI is running, skip terminal A. The GUI already serves the API and the [database allows one writer](docs/storage.md#operational-expectations). Otherwise, start the server in terminal A and leave it running.
+Skip terminal A if the GUI is running. Otherwise, start the [standalone server](docs/architecture.md#headless-topology) and leave it running.
 
 ```bash
 # Terminal A: serve on the default local endpoint, 127.0.0.1:38411
 localpaste
 ```
 
-For the standalone server, run the following command in terminal B, substituting the URL the server printed if it differs. For the GUI, skip this command and leave `LP_SERVER` unset so `lpaste` can [discover the running app](docs/cli-gui-workflows.md#connect-to-the-running-gui).
+In terminal B, use the standalone server's [listening address](docs/cli-gui-workflows.md#connect-to-the-running-gui). For the GUI, leave `LP_SERVER` unset and skip this command.
 
 ```bash
 export LP_SERVER=http://127.0.0.1:38411
@@ -74,7 +74,7 @@ Defaults work without a config file. LocalPaste reads [environment variables](do
 (set -a; . ./.env.example && cargo run)
 ```
 
-The [example](.env.example) applies only to that launch. The data stays in the checkout. From a second terminal in the same directory, check the example store with `(unset LP_SERVER; DB_PATH=./data/localpaste lpaste list)`. An [explicit API address](docs/cli-gui-workflows.md#connect-to-the-running-gui) takes precedence over the database directory.
+The [example](.env.example) applies only to that launch. The data stays in the checkout. From a second terminal in the same directory, check the example store with `(unset LP_SERVER; DB_PATH=./data/localpaste lpaste list)`.
 
 ## License
 

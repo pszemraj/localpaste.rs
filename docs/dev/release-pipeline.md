@@ -19,7 +19,7 @@ Manual runs default to `current_ref` with `dry_run` enabled. To publish, select 
 ## Cutting a release
 
 1. Set the workspace version in [`Cargo.toml`](../../Cargo.toml), build once to record it in [`Cargo.lock`](../../Cargo.lock), and merge both. Release builds use `--locked`.
-2. To rehearse, start `release-gui` manually on the branch with the defaults. Workflow artifacts are available for one day.
+2. [Verify a hosted rehearsal](#verify-a-hosted-rehearsal) on the branch before tagging.
 3. Create and push the tag `vX.Y.Z` on the merged release commit. In GitHub Releases, choose **Draft a new release**, select that tag and save the draft with the release notes. Use [the v0.5.3 notes](../releases/v0.5.3.md) for the store move and CLI changes.
 4. Dispatch `release-gui` from the branch with the current workflow, using the [publish settings](#source-modes). The publish job verifies that the installer and archive for each platform are present, nonempty and match that platform's manifest for the tag. It uploads those assets and `checksums.sha256` to the draft before making it public.
 
@@ -27,7 +27,7 @@ If the build, verification or upload fails, the draft remains private. Merge wor
 
 ### Verify a hosted rehearsal
 
-Before relying on a changed release workflow, dispatch it with `source_mode=current_ref` and `dry_run=true`. Use the branch containing the workflow changes. Check that the smoke job and all packaging jobs succeed, then download and verify the artifacts before they expire. Replace `<run-id>` and `<resolved-tag>` with the run ID and the packaging tag in the workflow summary.
+Dispatch `release-gui` on the branch containing the workflow changes with the [default inputs](#source-modes). Check that the smoke job and all packaging jobs succeed. Download and verify the artifacts within one day. Replace `<run-id>` and `<resolved-tag>` with the run ID and the packaging tag in the workflow summary.
 
 ```bash
 rehearsal=$(mktemp -d) &&

@@ -10,7 +10,7 @@ Scroll through `perf-scroll-5k-lines`. In the `local perf snapshot` log, look fo
 
 The [headless list and search test](../../crates/localpaste_gui/tests/headless_workflows.rs) times command submission through the worker reply on 1,500 generated pastes.
 
-The [backend scheduling tests](../../crates/localpaste_gui/src/backend/worker/tests.rs) hold a search open while loading a paste. They also check that each consumer replaces its own pending search, that closing a search surface suppresses its stale reply, and that a local write invalidating a search restarts the current query. An API write lets the active search finish.
+The [backend scheduling tests](../../crates/localpaste_gui/src/backend/worker/tests.rs) exercise [query cancellation and refresh](../architecture.md#gui-save-pipeline) and check that a paste can load during a search.
 
 Measure Markdown parsing with 1,000, 5,000, and 10,000 inline spans and compare timing growth across sizes.
 
@@ -100,13 +100,7 @@ seed perf-scroll-5k-lines "fn sample() {}" 5000
 )
 ```
 
-Run the seed commands once per fresh dataset. The random generator does not create these fixed names. Before measuring highlighting, select Python for the Python fixtures and Rust for both Rust fixtures. The repeated lines alone may not identify the language.
-
-For the standalone server, run the [restart and persistence test](devlog.md#server-and-cli-smoke-test).
-
-## Dataset expectations
-
-Generated pastes cover several languages and content sizes with folder and tag metadata. Use the named fixtures for repeatable text checks and the full dataset for [sidebar](gui-notes.md#sidebar-and-filters) scrolling and filtering.
+Seed each fresh dataset once. The generated pastes exercise [sidebar](gui-notes.md#sidebar-and-filters) scrolling and filtering across languages, sizes, folders and tags. The named fixtures give repeatable editing workloads. Before measuring highlighting, select Python for the Python fixtures and Rust for the Rust fixtures. Repeated lines alone may not identify the language.
 
 ## Manual verification checklist
 

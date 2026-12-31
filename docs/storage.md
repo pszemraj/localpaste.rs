@@ -28,7 +28,7 @@ The GUI shows a dialog if startup cannot select, migrate or open the database.
 - `DB_PATH/data.redb` holds the database in redb 3.x format. On Unix, LocalPaste creates new databases and backups with owner-only permissions and removes group and other permissions when opening an existing database. It logs a warning if the filesystem prevents that change.
 - `DB_PATH/db.owner.lock` coordinates writers and records whether a database was opened successfully in this directory.
 - `DB_PATH/.api-addr` serves [GUI endpoint discovery](architecture.md#discovery-and-trust).
-- `DB_PATH/gui-state.ron` can hold the window and session state separately from database backups. See [where GUI state lives](dev/gui-notes.md#startup-and-styling).
+- [GUI session state](dev/gui-notes.md#startup-and-styling) lives outside the database.
 
 ## Tables and projections
 
@@ -48,7 +48,7 @@ History and delete undo depend on separate stored rows.
 
 ## Version history storage
 
-History belongs to one paste in the same database. For example, create a paste containing `alpha`, replace it with `beta` and save. The current paste contains `beta` and the newest snapshot contains `alpha`. Each snapshot keeps the body, language and whether it was pinned. The title, tags and folder belong to the current paste. To recover from loss of the whole store, keep a separate [database backup](deployment.md#backups).
+Create a paste containing `alpha`, replace it with `beta` and save. The current paste contains `beta` and the newest snapshot contains `alpha`. Each snapshot keeps the body, language and whether it was pinned. The title, tags and folder belong to the current paste. For whole-store recovery, keep a separate [database backup](deployment.md#backups).
 
 A normal edit can archive the outgoing body in the same transaction as the change. It skips empty bodies and text identical to the latest snapshot. Clearing the editor and saving can therefore archive the text you cleared. Replacing the empty body later adds no empty snapshot.
 
@@ -106,4 +106,4 @@ After an I/O failure, fix the storage problem and retry the save or request. Onc
 
 ## Operational expectations
 
-One writer process can open a database at a time. Use the GUI's embedded API for CLI or automation access when it owns the store. Use separate `DB_PATH` directories for concurrent writers and isolated tests. See [lock recovery](deployment.md#lock-safety) if startup reports that another writer holds the lock.
+Only one writer can open a database at a time. Use the [embedded API](architecture.md#gui-primary-topology) to work with an open GUI or separate `DB_PATH` directories for concurrent writers. See [lock recovery](deployment.md#lock-safety) for startup conflicts.

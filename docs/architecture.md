@@ -34,7 +34,7 @@ Both processes use the same [Axum routes and middleware](../crates/localpaste_se
 
 ### GUI-primary topology
 
-`localpaste-gui` runs the UI, [backend workers](#gui-save-pipeline) and [embedded API](../crates/localpaste_server/src/embedded.rs) in one process. If the configured address is in use, the embedded server tries a free port on the same interface. It publishes its address in `DB_PATH/.api-addr` for [CLI discovery](#discovery-and-trust). If API startup fails, the GUI reports the outage in the status bar and keeps local editing and saving available. Copy Link and CLI access to this store require a working API.
+`localpaste-gui` runs the UI, [backend workers](#gui-save-pipeline) and [embedded API](../crates/localpaste_server/src/embedded.rs) in one process. It publishes the [listener address](config_reference.env) for [CLI discovery](#discovery-and-trust). If API startup fails, the GUI reports the outage in the status bar. Local editing and saving still work, but Copy Link and CLI access require a working API.
 
 ### Headless topology
 
@@ -69,11 +69,11 @@ Send `Content-Type: application/json`. The HTTP create, update and duplicate rou
 
 Use the returned `id` in `PUT /api/paste/:id`. Sending `{"tags":["rust","ci"]}` replaces the complete tag list and keeps the title and body. Send `{"tags":[]}` to remove all tags. JSON `null` has the same effect as omitting an optional field. To unpin a language, use [`language_is_manual`](language-detection.md#detection-flow).
 
-If the GUI has the paste open, reads return the saved state and an update returns [`423 Locked`](dev/locking-model.md#error-surface-contract). Select another paste and read the latest saved state before retrying.
+While the GUI has the paste open, reads return the saved state and updates return [`423 Locked`](dev/locking-model.md#error-surface-contract).
 
 ### Deprecated folder routes
 
-Use tags, search and smart filters for new workflows. The [folder handlers](../crates/localpaste_server/src/handlers/folder.rs) support `GET /api/folders`, `POST /api/folder`, `PUT /api/folder/:id` and `DELETE /api/folder/:id`. Deleting a folder [moves all pastes in its subtree to Unfiled](dev/locking-model.md#write-order) and removes the folder tree.
+Use tags, search and smart filters for new workflows. The [folder handlers](../crates/localpaste_server/src/handlers/folder.rs) support `GET /api/folders`, `POST /api/folder`, `PUT /api/folder/:id` and `DELETE /api/folder/:id`. See [folder moves and subtree deletion](dev/locking-model.md#write-order).
 
 Folder routes, nonblank `folder_id` filters on list or search, and paste writes supplying a `folder_id` value return [deprecation headers](../crates/localpaste_server/src/handlers/deprecation.rs) on success. The advertised sunset is December 31, 2027.
 
@@ -98,9 +98,11 @@ The sidebar and picker each have a read-only worker with room for one pending qu
 
 For a [manual backup](deployment.md#backups), the backend captures a read transaction in command order. A separate thread writes and publishes that snapshot while the backend continues to open and save pastes. Later edits stay out of the snapshot. Shutdown waits for publication before releasing the database lock.
 
-[Committed API writes](../crates/localpaste_gui/src/app/api_refresh.rs) invalidate query caches, wake the UI and refresh the sidebar and open picker. Successful GUI writes that change pastes also rerun a nonblank query in the open picker. The GUI requests a sidebar refresh 30 seconds after the last request, or immediately on regaining focus if at least two seconds have passed since that request. Only one list request can be pending at a time. Local writes invalidate older list and search results. Searches also discard results for outdated queries or filters.
+[Committed API writes](../crates/localpaste_gui/src/app/api_refresh.rs) invalidate query caches, wake the UI and refresh the sidebar and open picker. See [picker refresh behavior](dev/gui-notes.md#search-and-paste-picker) for local edits. The GUI requests a sidebar refresh 30 seconds after the last request, or immediately on regaining focus if at least two seconds have passed since that request. Only one list request can be pending at a time. Local writes invalidate older list and search results. Searches also discard results for outdated queries or filters.
 
-[Autosave](../crates/localpaste_gui/src/app/state_ops/save.rs) sends changes after the editing delay, including while the window is covered or minimized. [Manual Save](../crates/localpaste_gui/src/app/deferred_saves.rs) keeps the latest requested snapshot while an earlier write is pending. Later typing and Undo leave that snapshot intact and stay unsaved until their own write. When both the body and language change, the GUI saves them in one transaction so the previous version retains its language and Auto examines the new text. Other metadata can save independently. The [backend worker](../crates/localpaste_gui/src/backend/worker.rs) checks the editor rope's byte length against [`MAX_PASTE_SIZE`](config_reference.env) before allocating a string for storage. A native close request keeps the window alive for up to two seconds while the worker acknowledges both kinds of edits. A failure or timeout cancels the close and leaves the draft available. If the framework has already begun [shutdown](../crates/localpaste_gui/src/app/shutdown.rs), the last flush is best effort. The GUI waits up to five seconds for the worker to acknowledge shutdown.
+[Autosave](../crates/localpaste_gui/src/app/state_ops/save.rs) sends changes after the editing delay, including while the window is covered or minimized. [Manual Save](../crates/localpaste_gui/src/app/deferred_saves.rs) keeps the latest requested snapshot while an earlier write is pending. Later typing and Undo leave that snapshot intact and stay unsaved until their own write. When both the body and language change, the GUI saves them in one transaction so the previous version retains its language and Auto examines the new text. Other metadata can save independently. The [backend worker](../crates/localpaste_gui/src/backend/worker.rs) checks the editor rope's byte length against [`MAX_PASTE_SIZE`](config_reference.env) before allocating a string for storage.
+
+[Closing the window](dev/gui-notes.md#closing-the-window) gives the live editor a chance to finish its work. Once the framework begins [shutdown](../crates/localpaste_gui/src/app/shutdown.rs), the final flush is best effort. If input is still queued, the flush stops at the first Cut because the clipboard can no longer receive the selection. The GUI waits up to five seconds for the worker to acknowledge shutdown.
 
 ```mermaid
 sequenceDiagram

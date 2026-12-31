@@ -9,10 +9,10 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 - [ ] Extract the virtual input-routing/control-flow block from `LocalPasteApp::ui` into a dedicated per-frame input pipeline API.
 - [ ] Break `render_virtual_editor_panel` into smaller helpers once the virtual input pipeline is separate.
 - [ ] Combine `active_text_len_bytes`, `active_text_chars`, `active_revision` and `active_snapshot` only if a shared buffer interface makes the editor easier to read or measurably faster.
-- [ ] Preserve CRLF in [clipboard pastes](gui-notes.md#keyboard-and-navigation-contract). egui-winit normalizes line endings before the app receives the text. Investigate reading the original clipboard text on paste chords as part of [native paste support (#35)](https://github.com/pszemraj/localpaste.rs/issues/35).
+- [ ] Preserve CRLF in [clipboard pastes](gui-notes.md#keyboard-and-navigation-contract). Investigate reading the original clipboard text on paste chords as part of [native paste support (#35)](https://github.com/pszemraj/localpaste.rs/issues/35).
 - [ ] Add a muted second sidebar metadata line when a derived handle exists.
 - [ ] Evaluate code-editor-style smart Home behavior for the virtual editor (first non-whitespace <-> column 0) without regressing platform-native line/document key bindings.
-- [ ] Decide whether sidebar recency grouping should keep the current rolling seven-day `This Week` behavior, switch to local-calendar week semantics, or rename the bucket to `Last 7 Days`.
+- [ ] Decide whether sidebar recency grouping should keep the current [This Week grouping](gui-notes.md#sidebar-and-filters), switch to local-calendar week semantics, or rename the bucket to `Last 7 Days`.
 - [ ] Decide whether the virtual editor should expose a read-only AccessKit text node with caret and selection metadata, or leave screen-reader support out of scope.
 - [ ] Try VoiceOver on macOS, Narrator on Windows or Orca on Linux, starting with discovery dismissal and the Properties drawer. Headless checks verify focus nodes but cannot tell how a screen reader announces them.
 
@@ -33,7 +33,7 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 - [ ] Track folder-count drift with a persistent repair marker and run `reconcile_folder_invariants` in long-lived processes. [Count updates](../../crates/localpaste_core/src/db/transactions.rs) roll back with the paste write on error, but decrementing an already-zero count silently keeps it at zero.
 - [ ] Add an explicit runtime reconcile entrypoint/scheduler for metadata indexes so degraded states are repaired without restart.
 - [ ] Add low-cost semantic drift detection for `pastes_meta` rows (without full content deserialization in list/search hot paths), e.g. metadata hash/version marker validation at write/reconcile time.
-- [ ] Verify first-store publication, backup publication and retention on a mounted exFAT volume on macOS. Automated tests exercise the reservation and interrupted-publication paths.
+- [ ] Verify first-store publication, [backup publication and retention](../deployment.md#destination-and-retention) on a mounted exFAT volume on macOS.
 - [ ] Replace real `sleep(1100ms)` version-history/retention test waits with an injectable clock or deterministic snapshot timestamp hook across core and server tests.
 
 ## Language detection

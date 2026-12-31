@@ -40,7 +40,7 @@ lpaste completions bash > lpaste.bash && source ./lpaste.bash
 
 ## Capture a file
 
-Pass a UTF-8 file to `new` or [pipe text on stdin](../README.md#server-and-cli). Use a title of up to 1,024 UTF-8 bytes or omit `--name` to generate one. Use `--json` to read the new paste's `id` in a script.
+Pass a UTF-8 file to `new` or [pipe text on stdin](../README.md#server-and-cli). Supply `--name` within the [API title limit](architecture.md#creating-and-updating-a-paste) or omit it to generate a name. Use `--json` to read the new paste's `id` in a script.
 
 ```bash
 lpaste --json new --file notes.txt --name "meeting notes"
@@ -54,7 +54,7 @@ If the server may have committed before the response failed, check `lpaste list`
 
 ## Delete a paste
 
-Supply `--yes` to delete a paste and its history permanently. Without `--yes`, the CLI explains the action and exits with status 2 without contacting the server. If deletion returns `423 Locked`, [release the edit lock](dev/locking-model.md#error-surface-contract) by selecting another paste in the GUI or wait for the pending write to finish.
+Supply `--yes` to delete a paste and its history permanently. Without `--yes`, the CLI explains the action and exits with status 2 without contacting the server. For `423 Locked`, [release the edit lock or wait for the write](dev/locking-model.md#error-surface-contract).
 
 ```bash
 lpaste delete "<paste-id>" --yes
@@ -64,7 +64,7 @@ lpaste delete "<paste-id>" --yes
 
 Replace quoted `<...>` placeholders with IDs from `lpaste list` or `lpaste versions`. The list starts with the most recently updated paste. Use `--limit` for 0 to 100 rows (default 10) or `--all` to follow every page. The two options are mutually exclusive. Plain text lists IDs and titles. Use `--json` to include fields such as `tags`, `language`, `content_len` in bytes and [`derived` metadata](language-detection.md#filter-and-search-semantics).
 
-Use `search-meta` for [tags, language, or derived terms](language-detection.md#filter-and-search-semantics). Use `search` to include the body.
+Use [`search-meta`](language-detection.md#search-matching-and-ranking) to match metadata or `search` to include the body.
 
 `search` and `search-meta` print metadata rows, at most 50. They inherit the server's default case behavior, set by [`LOCALPASTE_SEARCH_CASE_SENSITIVE`](config_reference.env). Use an explicit flag to override the default.
 
@@ -84,7 +84,7 @@ When a reader closes the pipe early, as in `lpaste get "<paste-id>" | head`, `lp
 
 ## Compare and recover versions
 
-List [stored snapshots](architecture.md#versions-and-comparisons) and fetch one by its version ID. The first column of `versions` is the ID. A new paste can have an empty history until a saved edit replaces its first nonempty body. The current saved body is available through `get`. To see unsaved edits, use the GUI’s [working copy preview](dev/gui-notes.md#history).
+List [stored snapshots](storage.md#version-history-storage) and fetch one by the ID in the first column of `versions`. Use `get` for the current saved body and the GUI's [working copy preview](dev/gui-notes.md#history) for unsaved edits.
 
 ```bash
 lpaste versions "<paste-id>" --limit 20
@@ -104,7 +104,7 @@ lpaste diff "<paste-id>" "<paste-id>" --left-version "<older-version-id-ms>" --r
 
 ### Restore or duplicate
 
-If the target paste is open in the GUI, select another paste to release the [edit lock](dev/locking-model.md#error-surface-contract) before [restoring a snapshot in place](storage.md#version-history-storage) or applying a hard reset.
+[Release the edit lock](dev/locking-model.md#error-surface-contract) before [restoring a snapshot in place](storage.md#version-history-storage).
 
 ```bash
 lpaste restore "<paste-id>" "<version-id-ms>"
@@ -132,7 +132,7 @@ lpaste reset-hard "<paste-id>" "<version-id-ms>" --yes
 
 ## Scripted export of pastes
 
-Run either script in a directory where you can create a new `localpaste-export/` folder. The scripts stop if it already exists, so a rerun cannot mix old and new files. They save `index.json` from every [metadata page](architecture.md#paste-routes) plus one `<safe-name>--<id>.json` file per paste with the current saved content and metadata.
+Run either script in a directory where you can create a new `localpaste-export/` folder. The scripts stop if it already exists, so a rerun cannot mix old and new files. They save `index.json` from `lpaste --json list --all` plus one `<safe-name>--<id>.json` file per paste with the current saved content and metadata.
 
 Use a GUI or server that advertises [list pagination](architecture.md#paste-routes). On an older endpoint, `lpaste list --all` returns an error before printing rows. Upgrade the endpoint or use `lpaste list --limit` for a single page.
 

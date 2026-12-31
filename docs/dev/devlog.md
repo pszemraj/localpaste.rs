@@ -61,7 +61,7 @@ cargo build --workspace --all-targets --all-features
 rustdoc-checker crates --strict
 ```
 
-Core's Magika tests require the optional `magika` feature. When changing detection or the workspace feature graph, run the [fallback checks](../language-detection.md#validation-targets) as well.
+For detection or feature changes, also run the [Magika and fallback checks](../language-detection.md#validation-targets).
 
 After these checks, run the [server/CLI smoke test](#server-and-cli-smoke-test) and the [GUI checklist](gui-notes.md#manual-gui-checklist) as applicable, then commit the validated change. Resolve warnings or record a reason in the [backlog](backlog.md) or [LOC exceptions](loc-exceptions.toml).
 
@@ -188,7 +188,7 @@ The database and logs remain under `target/` for inspection. If Cargo uses a cus
 
 ### `generate-test-data`
 
-Use a disposable store. This tool writes paste and folder data. Choose a directory with `--db-path` or `DB_PATH`. A blank `DB_PATH` is invalid. Current and former platform store directories require `--allow-default-db`, including when supplied explicitly. Clearing requires both `--clear` and `--yes`.
+Write paste and folder fixtures to a disposable directory with `--db-path` or [`DB_PATH`](../config_reference.env). Both options protect the [current and former platform stores](../storage.md#choosing-a-database) unless you pass `--allow-default-db`. Clearing requires both `--clear` and `--yes`.
 
 ### `check-loc`
 
