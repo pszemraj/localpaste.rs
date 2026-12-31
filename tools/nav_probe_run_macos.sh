@@ -310,9 +310,9 @@ safe_name() {
     printf '%s' "$1" | sed -E 's/[^A-Za-z0-9_.-]/_/g'
 }
 
-process_exists() {
+window_visible() {
     local pid="$1"
-    "$driver" exists --pid "$pid" >/dev/null 2>&1
+    "$driver" visible --pid "$pid" >/dev/null 2>&1
 }
 
 activate_app() {
@@ -473,23 +473,23 @@ PY
     pid="$!"
     current_pid="$pid"
 
-    process_visible=0
+    visible=0
     for _ in $(seq 1 "$launch_poll_count"); do
         if ! kill -0 "$pid" >/dev/null 2>&1; then
             wait "$pid" || true
-            echo "localpaste-gui exited before exposing a macOS process" >&2
+            echo "localpaste-gui exited before showing its window" >&2
             exit 1
         fi
-        if process_exists "$pid"; then
-            process_visible=1
+        if window_visible "$pid"; then
+            visible=1
             break
         fi
         ms_sleep "$launch_poll_ms"
     done
-    if [[ "$process_visible" -ne 1 ]]; then
+    if [[ "$visible" -ne 1 ]]; then
         close_app "$pid"
         current_pid=""
-        echo "localpaste-gui did not expose a native process for $scenario_id" >&2
+        echo "localpaste-gui did not show a native window for $scenario_id" >&2
         exit 1
     fi
 

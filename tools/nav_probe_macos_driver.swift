@@ -33,7 +33,7 @@ func usage() -> Never {
         """
         Usage:
           nav_probe_macos_driver check-accessibility [--prompt]
-          nav_probe_macos_driver exists --pid PID
+          nav_probe_macos_driver visible --pid PID
           nav_probe_macos_driver activate --pid PID
           nav_probe_macos_driver frontmost --pid PID
           nav_probe_macos_driver key --pid PID --key-code CODE [--modifier NAME ...] [--modifiers CSV] [--key-delay-ms MS]
@@ -78,6 +78,21 @@ func runningApplication(pid: pid_t) throws -> NSRunningApplication {
         throw DriverError(description: "process not found for pid \(pid)")
     }
     return app
+}
+
+// A registered process can still be setting up its hidden window. Activating it
+// then can race the initial focus notifications used by accessibility clients.
+func hasVisibleWindow(pid: pid_t) -> Bool {
+    let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
+    return windows.contains { window in
+        guard window[kCGWindowOwnerPID as String] as? pid_t == pid,
+              window[kCGWindowLayer as String] as? Int == 0,
+              let bounds = window[kCGWindowBounds as String] as? [String: CGFloat] else {
+            return false
+        }
+        return (bounds["Width"] ?? 0) > 0 && (bounds["Height"] ?? 0) > 0
+    }
 }
 
 func frontmostApplicationPid() -> pid_t? {
@@ -582,8 +597,8 @@ do {
         }
         writeStderr("accessibility=not_trusted")
         exit(1)
-    case "exists":
-        _ = try runningApplication(pid: try requirePid(parsed))
+    case "visible":
+        guard hasVisibleWindow(pid: try requirePid(parsed)) else { exit(1) }
     case "activate":
         try activate(pid: try requirePid(parsed))
     case "frontmost":

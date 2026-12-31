@@ -88,7 +88,7 @@ tools/nav_probe_run_linux_x11.sh --build --paste-only --assert --summary
 tools/nav_probe_run_linux_x11.sh --only paste_linux_repeat_after_switch --assert --summary
 ```
 
-macOS automation requires Accessibility permission for the terminal running the script, because native key injection goes through the Swift/CoreGraphics helper built from `tools/nav_probe_macos_driver.swift`.
+macOS automation requires Accessibility permission for the terminal running the script. The [Swift driver](../../tools/nav_probe_macos_driver.swift) checks for an on-screen window owned by the launched process before the runner activates it and sends native keys. This check also runs when clipboard scenarios reopen the store.
 
 ```bash
 tools/nav_probe_run_macos.sh --build --assert --only cmd_up_from_middle --summary

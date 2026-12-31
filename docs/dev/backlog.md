@@ -44,7 +44,6 @@ An empty checkbox marks planned work. `[~]` marks work in progress.
 
 ## Native checks and tooling
 
-- [ ] Check visible window creation on a cold start in the [macOS navigation probe](gui-notes.md#navigation-probe). It waits for process registration and editor readiness. The Linux X11 and Windows runners also check the native window.
 - [ ] Check [fresh MSI installs and upgrades](gui-notes.md#windows-installer-taskbar-check), startup with a clean Windows profile, physical hold and release gestures, and intercepted F1. Synthetic chords do not cover these cases. IME and CJK checks are optional.
 - [ ] Review the assetless [v0.5.0 release](https://github.com/pszemraj/localpaste.rs/releases/tag/v0.5.0) and [its queued packaging run](https://github.com/pszemraj/localpaste.rs/actions/runs/38269439538) separately from the current draft-first release workflow.
 - [ ] Run a [hosted dry-run rehearsal](release-pipeline.md#verify-a-hosted-rehearsal) of the draft-first release workflow and verify all platform artifacts before the first publish.

@@ -118,11 +118,14 @@ def main() -> None:
         with stdout_path.open("ab") as stdout:
             process = subprocess.Popen([str(args.exe)], env=launch_env, stdout=stdout, stderr=stdout)
         endpoint = wait_for(lambda: read_api_endpoint(process, address_file), "isolated GUI API")
-        def native_ready() -> bool:
-            """Return whether the native driver can activate the GUI window."""
-            return subprocess.run([str(args.driver), "activate", "--pid", str(process.pid)],
+        def native_ready(command: str) -> bool:
+            """Poll window visibility before trying to activate the GUI."""
+            if process.poll() is not None:
+                raise RuntimeError(f"GUI exited before {command} with status {process.returncode}")
+            return subprocess.run([str(args.driver), command, "--pid", str(process.pid)],
                                   env=env, capture_output=True).returncode == 0
-        wait_for(native_ready, "native window activation")
+        wait_for(lambda: native_ready("visible"), "visible GUI window")
+        wait_for(lambda: native_ready("activate"), "native window activation")
         time.sleep(0.5)
 
     def stop() -> None:
