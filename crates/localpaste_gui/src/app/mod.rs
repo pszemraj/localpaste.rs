@@ -486,6 +486,9 @@ impl eframe::App for LocalPasteApp {
         if input.viewport().visible() == Some(false) {
             return;
         }
+        if let Some(probe) = self.nav_probe.as_mut() {
+            probe.capture_native_pastes(&input.events);
+        }
         Self::stage_native_paste_shortcuts(input, &mut self.native_modifiers);
         self.stage_discovery_input(ctx, input);
         // Staging can move a payload ahead of its shortcut marker on replay.

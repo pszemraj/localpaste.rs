@@ -123,7 +123,15 @@ fn native_shift_paste_keeps_pressed_modifiers_after_same_batch_release() {
 
 #[test]
 fn native_modifier_state_survives_batches_and_resets_before_plain_metadata_paste() {
+    use localpaste_core::env::{env_lock, EnvGuard};
+
     let mut harness = make_app();
+    let log = harness._dir.path().join("paste.ndjson");
+    harness.app.nav_probe = {
+        let _lock = env_lock().lock().expect("env lock");
+        let _log = EnvGuard::set("LOCALPASTE_NAV_PROBE_LOG", log.to_str().unwrap());
+        nav_probe::NavProbe::from_env()
+    };
     let ctx = egui::Context::default();
     harness.app.reset_virtual_editor("body");
     native_batch(
@@ -155,6 +163,17 @@ fn native_modifier_state_survives_batches_and_resets_before_plain_metadata_paste
     );
     assert_eq!(harness.app.active_snapshot(), "body\nonetwo");
     assert_eq!(harness.app.edit_name, format!("{name}title"));
+
+    // Both queued appends arrive together. The later title paste is a fresh
+    // event, and replaying the queued edits must not count them again.
+    let counts: Vec<_> = std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .map(|frame| frame["native_paste_count"].as_u64().unwrap())
+        .filter(|count| *count != 0)
+        .collect();
+    assert_eq!(counts, [2, 1]);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 ## Runtime flags
 
-Set [GUI environment variables](../config_reference.env) before launching the app. For [egui inspection](https://github.com/emilk/egui/blob/0.36.2/crates/egui_inspection/README.md), use a disposable `DB_PATH` and an unused API port. The inspection server lets clients read the widget tree, take screenshots, click controls and type into the running GUI.
+Set [GUI environment variables](../config_reference.env) before launching the app. To check [egui inspection](https://github.com/emilk/egui/blob/0.36.2/crates/egui_inspection/README.md), [start a disposable GUI](devlog.md#build-and-run) with `EGUI_INSPECTION=1`. In `egui-mcp`, use `ui_attach` and find **+ New Paste** with `ui_widget_tree`. Click it with `ui_click`, send synthetic text with `ui_type_text` and check the editor with `ui_screenshot`. Verify the saved body [through the CLI](../cli-gui-workflows.md#connect-to-the-running-gui). Restart with the variable unset and check that the app has no inspection listener.
 
 See the [performance runbook](gui-perf-protocol.md#runbook) for trace setup. Set `LOCALPASTE_NAV_PROBE_PYTHON` to select the Python executable for the [probe runners](#navigation-probe).
 
@@ -79,7 +79,9 @@ tools/nav_probe_run_linux_x11.sh --build --assert --only ctrl_home_from_middle
 tools/nav_probe_run_linux_x11.sh --assert --summary
 ```
 
-The opt-in Linux paste scenarios also require `xvfb-run`, `xauth`, `xclip`, and `xmessage`. Each starts a private Xvfb display with the GUI and a competing process pinned to one CPU. With an unsaved edit, the runner sends zero-delay native paste chords after switching windows or dismissing Help. It verifies Undo, Redo, and complete API records before and after reopening the disposable store. Run all four with `--paste-only` or select one with `--only`.
+The macOS and X11 clipboard probes check [paste routing](#clipboard-shortcuts) after a window switch with the caret inside a line and with no text input focused. For the latter, the runner focuses sidebar search and presses Escape before switching away. Both runners check native focus loss and return. The checker requires one native payload per paste chord. Each frame's `native_paste_count` counts arrivals before routing, since a queued append can consume the payload before it reaches the UI events in `raw_events`.
+
+The opt-in Linux paste scenarios also require `xvfb-run`, `xauth`, `xclip`, and `xmessage`. Each starts a private Xvfb display with the GUI and a competing process pinned to one CPU. With an unsaved edit, the runner sends zero-delay native paste chords after switching windows or dismissing Help. It verifies Undo, Redo, and complete API records before and after reopening the disposable store. Run them with `--paste-only` or select one with `--only`.
 
 ```bash
 tools/nav_probe_run_linux_x11.sh --build --paste-only --assert --summary

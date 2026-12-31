@@ -1121,14 +1121,65 @@
     {"id": "mac_wrapped_eof_visible", "platforms": ["macos"], "seed": {"text": "wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α wrapped document α \nEND", "cursor": "0:0"}, "driver": {"macos": {"keys": [{"key_code": 125, "modifiers": ["command"]}]}}, "expect": {"focus.virtual_editor": true, "editor.caret_visible": true, "cursor.line": 1, "cursor.col": 3}, "expect_contains": {"applied_commands": "MoveDocEnd"}},
 
     {
+      "id": "paste_linux_plain_after_switch_at_caret",
+      "platforms": ["linux"],
+      "seed": {"text": "alpha beta\n"},
+      "driver": {"linux_x11": {
+        "keys": ["ctrl+v"],
+        "paste": {"clipboard": "abc", "target": "editor", "switch_apps": true, "dismiss_help": false}
+      }},
+      "expect_events": [{"kind": "key", "key": "V", "pressed": true, "modifiers.ctrl": true, "modifiers.shift": false}],
+      "expect": {
+        "paste.before_editor_focused": true,
+        "paste.original_content": "alpha beta\nabcunsaved",
+        "paste.original_name": "Paste probe original",
+        "paste.original_tags": ["probe"],
+        "paste.original_language": "markdown",
+        "paste.original_language_is_manual": true,
+        "paste.undo_editor_content": "alpha beta\nunsaved",
+        "paste.count": 1,
+        "paste.restart_equal": true,
+        "focus.virtual_editor": true,
+        "editor.caret_visible": true,
+        "cursor.char_index": 14,
+        "selection": null
+      }
+    },
+    {
+      "id": "paste_linux_shift_after_switch_at_caret",
+      "platforms": ["linux"],
+      "seed": {"text": "alpha beta\n"},
+      "driver": {"linux_x11": {
+        "keys": ["ctrl+shift+v"],
+        "paste": {"clipboard": "abc", "target": "editor", "switch_apps": true, "dismiss_help": false}
+      }},
+      "expect_events": [{"kind": "key", "key": "V", "pressed": true, "modifiers.ctrl": true, "modifiers.shift": true}],
+      "expect": {
+        "paste.before_editor_focused": true,
+        "paste.original_content": "alpha beta\nabcunsaved",
+        "paste.original_name": "Paste probe original",
+        "paste.original_tags": ["probe"],
+        "paste.original_language": "markdown",
+        "paste.original_language_is_manual": true,
+        "paste.undo_editor_content": "alpha beta\nunsaved",
+        "paste.count": 1,
+        "paste.restart_equal": true,
+        "focus.virtual_editor": true,
+        "editor.caret_visible": true,
+        "cursor.char_index": 14,
+        "selection": null
+      }
+    },
+    {
       "id": "paste_linux_repeat_after_switch",
       "platforms": ["linux"],
       "seed": {"text": "alpha beta\n"},
       "driver": {"linux_x11": {
         "keys": ["ctrl+v", "ctrl+v"],
-        "paste": {"clipboard": "abc", "create": true, "switch_apps": true, "dismiss_help": false}
+        "paste": {"clipboard": "abc", "target": "unfocused", "switch_apps": true, "dismiss_help": false}
       }},
       "expect": {
+        "paste.before_editor_focused": false,
         "paste.original_content": "alpha beta\nunsaved",
         "paste.original_name": "Paste probe original",
         "paste.original_tags": ["probe"],
@@ -1137,7 +1188,6 @@
         "paste.other_contents": ["abcabc"],
         "paste.undo_editor_content": "abc",
         "paste.count": 2,
-        "paste.native_paste_seen": true,
         "paste.restart_equal": true,
         "focus.virtual_editor": true,
         "editor.caret_visible": true,
@@ -1151,9 +1201,10 @@
       "seed": {"text": "alpha beta\n"},
       "driver": {"linux_x11": {
         "keys": ["ctrl+shift+v"],
-        "paste": {"clipboard": "abc", "create": false, "switch_apps": true, "dismiss_help": false}
+        "paste": {"clipboard": "abc", "target": "unfocused", "switch_apps": true, "dismiss_help": false}
       }},
       "expect": {
+        "paste.before_editor_focused": false,
         "paste.original_content": "alpha beta\nunsaved\nabc",
         "paste.original_name": "Paste probe original",
         "paste.original_tags": ["probe"],
@@ -1161,7 +1212,6 @@
         "paste.original_language_is_manual": true,
         "paste.undo_editor_content": "alpha beta\nunsaved",
         "paste.count": 1,
-        "paste.native_paste_seen": true,
         "paste.restart_equal": true,
         "focus.virtual_editor": true,
         "editor.caret_visible": true,
@@ -1175,7 +1225,7 @@
       "seed": {"text": "alpha beta\n"},
       "driver": {"linux_x11": {
         "keys": ["ctrl+v"],
-        "paste": {"clipboard": "abc", "create": false, "switch_apps": false, "dismiss_help": true}
+        "paste": {"clipboard": "abc", "switch_apps": false, "dismiss_help": true}
       }},
       "expect": {
         "paste.original_content": "alpha beta\nunsavedabc",
@@ -1185,7 +1235,6 @@
         "paste.original_language_is_manual": true,
         "paste.undo_editor_content": "alpha beta\nunsaved",
         "paste.count": 1,
-        "paste.native_paste_seen": true,
         "paste.restart_equal": true,
         "app.shortcut_help_open": false,
         "focus.virtual_editor": true,
@@ -1200,7 +1249,7 @@
       "seed": {"text": "alpha beta\n"},
       "driver": {"linux_x11": {
         "keys": ["ctrl+shift+v"],
-        "paste": {"clipboard": "abc", "create": false, "switch_apps": false, "dismiss_help": true}
+        "paste": {"clipboard": "abc", "switch_apps": false, "dismiss_help": true}
       }},
       "expect": {
         "paste.original_content": "alpha beta\nunsavedabc",
@@ -1210,12 +1259,61 @@
         "paste.original_language_is_manual": true,
         "paste.undo_editor_content": "alpha beta\nunsaved",
         "paste.count": 1,
-        "paste.native_paste_seen": true,
         "paste.restart_equal": true,
         "app.shortcut_help_open": false,
         "focus.virtual_editor": true,
         "editor.caret_visible": true,
         "cursor.char_index": 21,
+        "selection": null
+      }
+    },
+    {
+      "id": "paste_after_app_switch_at_caret",
+      "platforms": ["macos"],
+      "seed": {"text": "alpha beta\ngamma delta\n"},
+      "driver": {"macos": {
+        "keys": [{"key_code": 9, "modifiers": ["command"]}],
+        "paste": {"mode": "insert", "target": "editor", "external_copy": true, "clipboard": "paste-probe-clipboard-2609", "selection_chars": 0}
+      }},
+      "expect_events": [{"kind": "key", "key": "V", "pressed": true, "modifiers.mac_cmd": true, "modifiers.shift": false}],
+      "expect": {
+        "paste.switched_away_seen": true,
+        "paste.switched_back_seen": true,
+        "paste.before_editor_focused": true,
+        "paste.original_content": "alphaXpaste-probe-clipboard-2609 beta\ngamma delta\n",
+        "paste.original_name": "Paste probe original",
+        "paste.original_tags": ["probe"],
+        "paste.count": 1,
+        "paste.restart_equal": true,
+        "editor.buffer_hash": "209add7a3603e5db",
+        "focus.virtual_editor": true,
+        "editor.caret_visible": true,
+        "cursor.char_index": 32,
+        "selection": null
+      }
+    },
+    {
+      "id": "paste_shift_after_app_switch_at_caret",
+      "platforms": ["macos"],
+      "seed": {"text": "alpha beta\ngamma delta\n"},
+      "driver": {"macos": {
+        "keys": [{"key_code": 9, "modifiers": ["command", "shift"]}],
+        "paste": {"mode": "insert", "target": "editor", "external_copy": true, "clipboard": "paste-probe-clipboard-2609", "selection_chars": 0}
+      }},
+      "expect_events": [{"kind": "key", "key": "V", "pressed": true, "modifiers.mac_cmd": true, "modifiers.shift": true}],
+      "expect": {
+        "paste.switched_away_seen": true,
+        "paste.switched_back_seen": true,
+        "paste.before_editor_focused": true,
+        "paste.original_content": "alphaXpaste-probe-clipboard-2609 beta\ngamma delta\n",
+        "paste.original_name": "Paste probe original",
+        "paste.original_tags": ["probe"],
+        "paste.count": 1,
+        "paste.restart_equal": true,
+        "editor.buffer_hash": "209add7a3603e5db",
+        "focus.virtual_editor": true,
+        "editor.caret_visible": true,
+        "cursor.char_index": 32,
         "selection": null
       }
     },
@@ -1239,7 +1337,7 @@
           ],
           "paste": {
             "mode": "new",
-            "target": "editor",
+            "target": "unfocused",
             "external_copy": true,
             "clipboard": "paste-probe-clipboard-2609",
             "selection_chars": 0
@@ -1254,8 +1352,12 @@
         ],
         "paste.count": 2,
         "paste.restart_equal": true,
-        "paste.native_paste_seen": true,
         "editor.buffer_hash": "bb13dbd232ce137c",
+        "paste.before_editor_focused": false,
+        "focus.virtual_editor": true,
+        "editor.caret_visible": true,
+        "cursor.char_index": 26,
+        "selection": null,
         "paste.other_contents": [
           "paste-probe-clipboard-2609"
         ],
@@ -1284,7 +1386,7 @@
           ],
           "paste": {
             "mode": "insert",
-            "target": "editor",
+            "target": "unfocused",
             "external_copy": true,
             "clipboard": "paste-probe-clipboard-2609",
             "selection_chars": 0
@@ -1299,9 +1401,9 @@
         ],
         "paste.count": 1,
         "paste.restart_equal": true,
-        "paste.native_paste_seen": true,
         "editor.buffer_hash": "27db2b2672ec9157",
         "cursor.char_index": 50,
+        "paste.before_editor_focused": false,
         "selection": null,
         "app.search_query_len": 0,
         "paste.editor_focused": true,
@@ -1345,7 +1447,6 @@
         ],
         "paste.count": 1,
         "paste.restart_equal": true,
-        "paste.native_paste_seen": true,
         "editor.buffer_hash": "27db2b2672ec9157",
         "cursor.char_index": 50,
         "selection": null,
@@ -1389,7 +1490,6 @@
         ],
         "paste.count": 1,
         "paste.restart_equal": true,
-        "paste.native_paste_seen": true,
         "editor.buffer_hash": "27db2b2672ec9157",
         "cursor.char_index": 50,
         "selection": null,
@@ -1433,7 +1533,6 @@
         ],
         "paste.count": 1,
         "paste.restart_equal": true,
-        "paste.native_paste_seen": true,
         "editor.buffer_hash": "681a27241c38d319",
         "paste.editor_focused": true,
         "paste.before_selected": null
@@ -1475,7 +1574,6 @@
         ],
         "paste.count": 1,
         "paste.restart_equal": true,
-        "paste.native_paste_seen": true,
         "editor.buffer_hash": "58e39fc6853e4eaa",
         "focus.virtual_editor": false,
         "paste.query": "paste-probe-clipboard-2609"
@@ -1517,7 +1615,6 @@
         ],
         "paste.count": 1,
         "paste.restart_equal": true,
-        "paste.native_paste_seen": true,
         "editor.buffer_hash": "58e39fc6853e4eaa",
         "focus.virtual_editor": false,
         "paste.query": "paste-probe-clipboard-2609"
@@ -1559,7 +1656,6 @@
         ],
         "paste.count": 1,
         "paste.restart_equal": true,
-        "paste.native_paste_seen": true,
         "editor.buffer_hash": "58e39fc6853e4eaa",
         "focus.virtual_editor": false,
         "paste.query": "paste-probe-clipboard-2609"
@@ -1600,7 +1696,6 @@
         ],
         "paste.count": 1,
         "paste.restart_equal": true,
-        "paste.native_paste_seen": true,
         "editor.buffer_hash": "faf9a091a8e4f897",
         "cursor.char_index": 34,
         "selection": null,
@@ -1642,7 +1737,6 @@
         ],
         "paste.count": 1,
         "paste.restart_equal": true,
-        "paste.native_paste_seen": true,
         "editor.buffer_hash": "359f3c8c6ded6357",
         "cursor.char_index": 32,
         "selection": null,

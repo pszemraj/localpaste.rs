@@ -586,13 +586,26 @@ def self_test_manifest_selection(spec: dict[str, Any]) -> list[str]:
 
 
 def self_test_unix_selection(spec_path: Path, platform_name: str) -> list[str]:
-    """Check clipboard opt-in and reject incomplete --only selections before launch."""
+    """Check clipboard opt-in, switch coverage and --only selections before launch."""
     navigation = list(select_scenarios(spec_path, platform_name, False, False, set()))
     paste = list(select_scenarios(spec_path, platform_name, False, True, set()))
     if not navigation or any(scenario["paste"] for scenario in navigation):
         return [f"default {platform_name} selection must contain only navigation cases"]
     if not paste or any(not scenario["paste"] for scenario in paste):
         return [f"{platform_name} --paste-only must contain only clipboard cases"]
+    missing = {(target, shifted) for target in ("editor", "unfocused") for shifted in (False, True)}
+    for scenario in paste:
+        config = scenario["paste"]
+        if not (config.get("switch_apps") or config.get("external_copy")):
+            continue
+        target = config.get("target")
+        if scenario["expect"].get("paste.before_editor_focused") is not (target == "editor"):
+            return [f"{scenario['id']}: pre-paste editor focus must match the switch target"]
+        key = scenario["keys"][0]
+        shifted = "shift" in (key["modifiers"] if platform_name == "macos" else key.split("+"))
+        missing.discard((target, shifted))
+    if missing:
+        return [f"{platform_name} missing app-switch paste cases (target, shifted): {sorted(missing)}"]
     only = {paste[0]["id"]}
     if list(select_scenarios(spec_path, platform_name, False, False, only)) != paste[:1]:
         return [f"{platform_name} --only must be able to select one clipboard case"]
@@ -658,16 +671,31 @@ def assert_scenarios(
             continue
         event_frame, state_frame = selected_frames(matching)
         driver_key = "linux_x11" if host_platform == "linux" else host_platform
-        if scenario.get("driver", {}).get(driver_key, {}).get("paste"):
+        driver = scenario.get("driver", {}).get(driver_key, {})
+        if driver.get("paste"):
             results = [frame for frame in matching if frame.get("event") == "nav_probe_paste_result"]
             if not results:
                 failures.append(f"{scenario_id}: missing completed native paste result and restart check")
                 continue
             state_frame = results[-1]
-            paste_frames = [frame for frame in matching
-                            if any(event.get("kind") == "paste" for event in frame.get("raw_events", []))]
-            if paste_frames:
-                event_frame = paste_frames[-1]
+            before = state_frame["paste"].get("before_frame_index")
+            if before is None:
+                failures.append(f"{scenario_id}: missing pre-paste frame index")
+                continue
+            # Staging may remove Paste from the UI slice or replay it later.
+            # Count only native input between setup and the persisted result.
+            input_frames = [frame for frame in matching
+                            if frame.get("event") == "nav_probe_frame"
+                            and before < frame["frame_index"] <= state_frame["frame_index"]]
+            arrivals = sum(frame.get("native_paste_count", 0) for frame in input_frames)
+            expected_arrivals = len(driver["keys"])
+            if arrivals != expected_arrivals:
+                failures.append(f"{scenario_id}: expected {expected_arrivals} native paste events, got {arrivals}")
+            # The V marker carrying the chord can reach the UI one slice
+            # after its native payload, especially with immediate key release.
+            event_frame = next((frame for frame in reversed(input_frames)
+                                if any(event.get("key") == "V" and event.get("pressed")
+                                       for event in frame["raw_events"])), state_frame)
         if include_summary:
             summary_id = (
                 scenario_id
@@ -721,13 +749,15 @@ def assert_scenarios(
 
 def self_test_paste_results() -> list[str]:
     """Require a completed persisted result, including after teardown frames."""
-    native = {"scenario": "paste_test", "raw_events": []}
-    result = {"scenario": "paste_test", "event": "nav_probe_paste_result",
-              "paste": {"count": 1, "restart_equal": True, "precondition_failure": None}}
+    native = {"scenario": "paste_test", "event": "nav_probe_frame", "frame_index": 2,
+              "raw_events": [], "native_paste_count": 2}
+    result = dict(native, event="nav_probe_paste_result",
+                  paste={"count": 1, "restart_equal": True, "before_frame_index": 1,
+                         "precondition_failure": None})
 
     def check_platform(platform_name: str, driver_key: str) -> list[str]:
         scenario = {"id": "paste_test", "platforms": [platform_name],
-                    "driver": {driver_key: {"paste": {"mode": "insert"}}},
+                    "driver": {driver_key: {"keys": ["v", "v"], "paste": {"mode": "insert"}}},
                     "expect": {"paste.count": 1, "paste.restart_equal": True}}
         spec = {"scenarios": [scenario]}
         failures = []
@@ -737,12 +767,17 @@ def self_test_paste_results() -> list[str]:
 
         if not check([native]):
             failures.append(f"{platform_name} paste self-test: native frames alone must not prove persistence")
-        if check([native, result, native]):
+        if check([native, result, dict(native, frame_index=3)]):
             failures.append(f"{platform_name} paste self-test: teardown must not replace the completed result")
-        if not check([dict(result, paste=dict(result["paste"], restart_equal=False))]):
+        if not check([dict(native, frame_index=1), result]):
+            failures.append(f"{platform_name} paste self-test: setup events must not prove a paste")
+        for count in (1, 3):
+            if not check([dict(native, native_paste_count=count), result]):
+                failures.append(f"{platform_name} paste self-test: expected two native payloads, got {count}")
+        if not check([native, dict(result, paste=dict(result["paste"], restart_equal=False))]):
             failures.append(f"{platform_name} paste self-test: a restart mismatch must fail")
         blocked = dict(result, paste=dict(result["paste"], precondition_failure="no native selection state"))
-        if not check([blocked]):
+        if not check([native, blocked]):
             failures.append(f"{platform_name} paste self-test: an unmet native precondition must fail")
         return failures
 

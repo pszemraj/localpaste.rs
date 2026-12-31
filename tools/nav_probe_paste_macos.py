@@ -23,6 +23,7 @@ from typing import Any
 
 from nav_probe_common import (
     read_frames, paste_rows_equal, read_api, read_api_endpoint, read_pastes, wait_for,
+    wait_for_paste_target, wait_for_window_focus,
 )
 
 
@@ -199,8 +200,11 @@ def main() -> None:
         target = config["target"]
         if target == "title":
             driver("click", "--label", original["name"], pid=process.pid)
-        elif target == "search":
+        elif target in ("search", "unfocused"):
             key(3, "command")
+            if target == "unfocused":
+                wait_for(lambda: latest()["focus"]["sidebar_search"], "sidebar search focus")
+                key(53)  # Escape releases search without returning to the editor.
         elif target in ("palette", "picker", "help"):
             if target == "help":
                 key(122)
@@ -227,18 +231,23 @@ def main() -> None:
 
             wait_for(source_ready, "clipboard fixture window")
             driver("activate", pid=process.pid)
+            leaving = wait_for_paste_target(latest, target)
             key(48, "command")  # Cmd+Tab out; verify actual native foreground.
             driver("frontmost", pid=source.pid)
+            wait_for_window_focus(args.log, args.scenario, leaving["frame_index"], False)
             switched_away = True
             key(8, "command", pid=source.pid)
             driver("clipboard-check", "--path", backup, "--text", clipboard)
+            before_return = latest()["frame_index"]
             key(48, "command", pid=source.pid)
             driver("frontmost", pid=process.pid)
+            wait_for_window_focus(args.log, args.scenario, before_return, True)
+            before = wait_for_paste_target(latest, target)
             switched_back = True
         else:
             driver("clipboard-set", "--path", backup, "--text", clipboard)
+            before = latest()
 
-        before = latest()
         precondition = None
         if mode == "no_open":
             # Startup normally opens the top row. The gated probe setup clears
@@ -275,7 +284,7 @@ def main() -> None:
             "query": focused_fields[0] if focused_fields else None,
             "before_selected": before["app"]["selected_id"],
             "before_editor_focused": before["focus"]["virtual_editor"],
-            "native_paste_seen": any(event.get("kind") == "paste" for frame in read_frames(args.log, args.scenario, event="nav_probe_frame") for event in frame["raw_events"]),
+            "before_frame_index": before["frame_index"],
             "switched_away_seen": switched_away, "switched_back_seen": switched_back,
             "precondition_failure": precondition, "db_path": env["DB_PATH"], "endpoint": endpoint,
             "key_delay_ms": args.key_delay_ms, "api_rows": rows, "native_ui": ui,

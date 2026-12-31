@@ -12,6 +12,7 @@ from pathlib import Path
 
 from nav_probe_common import (
     read_frames, paste_rows_equal, read_api, read_api_endpoint, read_pastes, wait_for,
+    wait_for_paste_target, wait_for_window_focus,
 )
 
 
@@ -55,12 +56,12 @@ def run(scenario, log, executable, scratch, cleanup):
     seed = scenario["seed_text"]
     clipboard = config["clipboard"]
     draft = seed + "unsaved"
-    if config["create"]:
-        edited = clipboard * len(scenario["keys"])
-    elif config["switch_apps"]:
-        edited = draft + "\n" + clipboard
-    else:
-        edited = draft + clipboard
+    # Wait for the exact bodies in the contract. A window switch alone says
+    # nothing about whether to insert, append or create.
+    expected = scenario["expect"]
+    created = expected.get("paste.other_contents", [])
+    edited = created[0] if created else expected["paste.original_content"]
+    undone = expected["paste.undo_editor_content"]
     db_path = scratch / "db"
     address_file = db_path / ".api-addr"
     gui_log = log.with_suffix(f".{scenario_id}.stdout.log")
@@ -98,8 +99,8 @@ def run(scenario, log, executable, scratch, cleanup):
             return records[-1]
         return None
 
-    def events_after(index):
-        return [event for frame in read_frames(log, scenario_id) if frame["frame_index"] > index for event in frame["raw_events"]]
+    def latest():
+        return read_frames(log, scenario_id)[-1]
 
     def focused_body(content):
         expected_hash = buffer_hash(content)
@@ -131,8 +132,7 @@ def run(scenario, log, executable, scratch, cleanup):
     window = wait_for(lambda: find_window("--pid", str(gui.pid)), "localpaste-gui's X11 window")
     focus(window)
     # The startup focus request can precede native window activation by a frame.
-    wait_for(lambda: any(event["kind"] == "WindowFocused(true)" for event in events_after(0)),
-             "initial native window focus")
+    wait_for_window_focus(log, scenario_id, 0, True)
     focused_body(seed)
     xdo("key", "ctrl+End")
     xdo("type", "unsaved")
@@ -140,16 +140,26 @@ def run(scenario, log, executable, scratch, cleanup):
     if read_api(endpoint, "/api/paste/" + original_id)["content"] != seed:
         raise RuntimeError("the original paste was already saved before the clipboard test")
 
+    if config["switch_apps"]:
+        if config["target"] == "unfocused":
+            xdo("key", "ctrl+f")
+            wait_for(lambda: latest()["focus"]["sidebar_search"], "sidebar search focus")
+            xdo("key", "Escape")
+        else:
+            # Leave a suffix after the caret so an append cannot pass as an insertion.
+            xdo("key", "Home")
+            wait_for(lambda: latest()["cursor"]["char_index"] == len(seed), "start of edited line")
+        wait_for_paste_target(latest, config["target"])
+
     busy = subprocess.Popen(["sh", "-c", "while :; do :; done"])
     cleanup.callback(stop, busy)
     if config["switch_apps"]:
+        before_blur = latest()["frame_index"]
         other = subprocess.Popen(["xmessage", "-title", "Paste probe clipboard source", "Clipboard source"],
                                  env=env)
         cleanup.callback(stop, other)
-        before_blur = read_frames(log, scenario_id)[-1]["frame_index"]
         focus(wait_for(lambda: find_window("--name", "^Paste probe clipboard source$"), "clipboard window"))
-        wait_for(lambda: any(event["kind"] == "WindowFocused(false)"
-                             for event in events_after(before_blur)), "GUI focus loss")
+        wait_for_window_focus(log, scenario_id, before_blur, False)
 
     owner = subprocess.Popen(["xclip", "-in", "-selection", "clipboard", "-quiet"],
                              stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -164,29 +174,25 @@ def run(scenario, log, executable, scratch, cleanup):
 
     wait_for(owns_clipboard, "X11 clipboard owner")
     if config["switch_apps"]:
-        before_return = read_frames(log, scenario_id)[-1]["frame_index"]
+        before_return = latest()["frame_index"]
         focus(window)
-        wait_for(lambda: any(event["kind"] == "WindowFocused(true)"
-                             for event in events_after(before_return)), "GUI focus return")
-        wait_for(lambda: frame_where(lambda frame: not frame["focus"]["virtual_editor"]),
-                 "unfocused editor after return")
+        wait_for_window_focus(log, scenario_id, before_return, True)
+        wait_for_paste_target(latest, config["target"])
 
     if config["dismiss_help"]:
         xdo("key", "F1")
         wait_for(lambda: frame_where(lambda frame: frame["app"]["shortcut_help_open"]), "F1 help")
 
     # Send dismissal and paste in one native batch, with no hold or pause between chords.
-    before = read_frames(log, scenario_id)[-1]["frame_index"]
+    before = latest()
     xdo("key", "--delay", "0", *(["Escape"] if config["dismiss_help"] else []), *scenario["keys"])
     observed = focused_body(edited)
     pasted_id = observed["app"]["selected_id"]
-    if not pasted_id or (pasted_id != original_id) != config["create"]:
+    if not pasted_id or (pasted_id != original_id) != bool(created):
         raise RuntimeError("paste reached the wrong editor")
     stop(busy)
-    native_events = events_after(before)
 
     save(edited, pasted_id)
-    undone = clipboard if config["create"] else draft
     xdo("key", "ctrl+z")
     focused_body(undone)
     undo_rows = save(undone, pasted_id)
@@ -206,7 +212,8 @@ def run(scenario, log, executable, scratch, cleanup):
         "original_language_is_manual": original["language_is_manual"],
         "count": len(persisted),
         "other_contents": sorted(row["content"] for row in persisted if row["id"] != original_id),
-        "native_paste_seen": any(event["kind"] == "paste" for event in native_events),
+        "before_editor_focused": before["focus"]["virtual_editor"],
+        "before_frame_index": before["frame_index"],
         "restart_equal": paste_rows_equal(persisted, restored, include_timestamps=True),
         "api_rows": persisted,
         "undo_editor_content": next(row["content"] for row in undo_rows if row["id"] == pasted_id),

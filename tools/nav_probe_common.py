@@ -93,6 +93,28 @@ def read_frames(
     return frames
 
 
+def wait_for_window_focus(log: Path, scenario: str, after: int, focused: bool) -> None:
+    """Require a native focus event from this switch, even if the editor already looks ready."""
+    kind = f"WindowFocused({str(focused).lower()})"
+    wait_for(lambda: any(event["kind"] == kind for frame in read_frames(log, scenario)
+                         if frame["frame_index"] > after for event in frame["raw_events"]),
+             kind)
+
+
+def wait_for_paste_target(latest: Callable[[], dict], target: str) -> dict:
+    """Check text ownership before leaving the app and again after native activation."""
+    def ready() -> dict | None:
+        frame = latest()
+        focus = frame["focus"]
+        if target == "editor":
+            return frame if focus["virtual_editor"] else None
+        if target == "unfocused":
+            return frame if not any(focus.values()) else None
+        raise ValueError(f"unknown app-switch paste target: {target!r}")
+
+    return wait_for(ready, f"{target} paste target")
+
+
 def select_scenarios(
     spec: Path, platform: str, ctrl_only: bool, paste_only: bool, only: set[str]
 ) -> Iterator[dict]:
@@ -127,6 +149,7 @@ def select_scenarios(
             "seed_len": len(text),
             "keys": driver.get("keys", []),
             "paste": paste,
+            "expect": scenario.get("expect", {}),
         }
 
 
