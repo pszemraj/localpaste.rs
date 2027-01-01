@@ -230,7 +230,7 @@ Toasts stack above the status bar, newest nearest it. They stay above Diff and H
 
 ### Closing the window
 
-On macOS, `Cmd+Q` and **Quit** request a normal window close. LocalPaste waits up to two seconds for paste creation, queued input, a restore and [pending saves](../architecture.md#gui-save-pipeline). A Cut must reach the clipboard before its deletion is saved.
+On macOS, `Cmd+Q`, **Quit** and system requests to quit share the window close checks. LocalPaste waits up to two seconds for paste creation, queued input, a restore and [pending saves](../architecture.md#gui-save-pipeline). A Cut must reach the clipboard before its deletion is saved. LocalPaste sends macOS the result of those checks so a clean window can quit during logout or restart.
 
 The window stays open if a save, load or restore fails, the wait times out, or a backup is in progress. If the window is minimized or covered, pending work cancels the close, including keyboard deletions in the title or tags. Check the [save status](#status-and-notifications) and close again.
 

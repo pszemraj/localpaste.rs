@@ -2515,6 +2515,7 @@ dependencies = [
  "bincode",
  "chrono",
  "crossbeam-channel",
+ "dispatch2",
  "eframe",
  "egui_extras",
  "localpaste_core",

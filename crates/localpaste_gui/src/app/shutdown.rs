@@ -35,11 +35,15 @@ impl LocalPasteApp {
     /// saving a cut. A stalled load cancels closing without discarding its input.
     pub(super) fn defer_native_close(&mut self, ctx: &egui::Context) {
         let closing = self.deferred_close_started_at.is_some();
-        if !closing
+        let ready = !closing
             && !self.backup_pending
             && !self.close_awaits_editor()
-            && self.draft_status() == SaveStatus::Saved
-        {
+            && self.draft_status() == SaveStatus::Saved;
+        #[cfg(target_os = "macos")]
+        let application_quit = crate::native_quit::intercept(ctx);
+        #[cfg(not(target_os = "macos"))]
+        let application_quit = false;
+        if ready && !application_quit {
             return;
         }
         // Consume this request once. A UI action can also start work later
@@ -59,6 +63,13 @@ impl LocalPasteApp {
         }) else {
             return;
         };
+        // Visible widgets can still receive edits in this frame. A hidden
+        // window only gets a logic pass, with no UI to wait for.
+        #[cfg(target_os = "macos")]
+        if ready && !visible {
+            crate::native_quit::finish(true);
+            return;
+        }
         if self.backup_pending {
             self.deferred_close_started_at = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -78,6 +89,10 @@ impl LocalPasteApp {
             self.deferred_close_started_at
                 .get_or_insert_with(Instant::now);
         }
+        #[cfg(target_os = "macos")]
+        if self.deferred_close_started_at.is_none() {
+            crate::native_quit::finish(false);
+        }
     }
 
     /// A user-requested copy is needed before closing the only recovery buffer.
@@ -88,6 +103,16 @@ impl LocalPasteApp {
     /// Complete a deferred close only after the last live editor pass.
     pub(super) fn finish_deferred_close(&mut self, ctx: &egui::Context) {
         self.defer_native_close(ctx);
+        self.advance_close(ctx);
+        #[cfg(target_os = "macos")]
+        if self.deferred_close_started_at.is_none() {
+            // A failed save or load may have canceled the close while polling.
+            crate::native_quit::finish(false);
+        }
+    }
+
+    /// Keep the live editor open until all pending work succeeds or fails.
+    fn advance_close(&mut self, ctx: &egui::Context) {
         let Some(started) = self.deferred_close_started_at else {
             return;
         };
@@ -96,6 +121,10 @@ impl LocalPasteApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         } else if !self.close_awaits_editor() && self.draft_status() == SaveStatus::Saved {
             self.deferred_close_started_at = None;
+            #[cfg(target_os = "macos")]
+            if crate::native_quit::finish(true) {
+                return;
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else {
             if started.elapsed() >= SHUTDOWN_SAVE_FLUSH_TIMEOUT {

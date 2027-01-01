@@ -148,6 +148,40 @@ fn native_close_input(events: Vec<egui::Event>) -> egui::RawInput {
     input
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn application_quit_replies_to_appkit_after_the_close_guard_decides() {
+    for pending in ["clean", "backup", "failed save"] {
+        let (mut harness, replies) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        app.backup_pending = pending == "backup";
+        if pending == "failed save" {
+            set_active_content(app, "keep this");
+            app.mark_dirty();
+        }
+        let decision = crate::native_quit::test_quit(|| {
+            let output = run_full_update_with_input(app, &ctx, native_close_input(vec![]));
+            let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+            assert!(!commands.contains(&egui::ViewportCommand::Close));
+            if pending == "failed save" {
+                assert!(app.deferred_close_started_at.is_some());
+                replies
+                    .send(CoreEvent::Error {
+                        source: crate::backend::CoreErrorSource::SaveContent,
+                        message: "write failed".into(),
+                    })
+                    .unwrap();
+                run_discovery_frame_once(app, &ctx, vec![]);
+                assert_eq!(app.active_snapshot(), "keep this");
+            }
+        });
+        assert_eq!(decision, Some(pending == "clean"), "{pending}");
+        assert!(app.deferred_close_started_at.is_none());
+    }
+}
+
 fn save_on_exit_and_reopen(mut harness: TestHarness, path: &str) -> Paste {
     eframe::App::on_exit(&mut harness.app);
     drop(harness);
