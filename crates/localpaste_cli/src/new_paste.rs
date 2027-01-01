@@ -59,7 +59,15 @@ pub(super) async fn create(
             recovery = None;
             return Err("Input is empty.".to_string());
         }
-        submit(connect()?, content, name, json, timing).await
+        // Install the signal listener before starting discovery. Dropping an
+        // in-flight POST cannot tell us whether the server already committed.
+        tokio::select! {
+            biased;
+            Ok(()) = tokio::signal::ctrl_c() => Err(
+                "Submission interrupted. Check lpaste list --all before retrying.".into()
+            ),
+            result = async { submit(connect()?, content, name, json, timing).await } => result,
+        }
     }
     .await;
 
@@ -73,7 +81,7 @@ pub(super) async fn create(
         }
     }
 
-    let output = match result {
+    let (id, output) = match result {
         Ok(output) => {
             // The server acknowledged creation. Remove the staging copy even if stdout is closed.
             drop(recovery);
@@ -81,13 +89,26 @@ pub(super) async fn create(
         }
         Err(message) => {
             let recovery_hint = recovery.map_or_else(String::new, |staged| {
-                let fallback = recovery_dir.map(Path::to_owned).or_else(std::env::home_dir);
-                retain_input(staged, &stdin, fallback.as_deref())
+                let home = std::env::home_dir();
+                let temp = recovery_dir.map(|_| std::env::temp_dir());
+                retain_input(
+                    staged,
+                    &stdin,
+                    [recovery_dir, temp.as_deref(), home.as_deref()]
+                        .into_iter()
+                        .flatten(),
+                )
             });
             return Err(format!("New failed: {message}{recovery_hint}").into());
         }
     };
-    writeln!(io::stdout(), "{output}")?;
+    // A caller retrying a failed pipeline must know the write already committed.
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{output}")
+        .and_then(|()| stdout.flush())
+        .map_err(|err| {
+            format!("Created paste {id}, but could not write the result to stdout: {err}")
+        })?;
     Ok(())
 }
 
@@ -125,32 +146,24 @@ fn open_recovery_file(directory: Option<&Path>) -> io::Result<NamedTempFile> {
 }
 
 /// Keep the original capture in a private file after an unconfirmed submission.
-fn retain_input(
+fn retain_input<'a>(
     staged: io::Result<NamedTempFile>,
     bytes: &[u8],
-    fallback: Option<&Path>,
+    fallbacks: impl IntoIterator<Item = &'a Path>,
 ) -> String {
-    match staged.and_then(keep_input) {
-        Ok(path) => format!("\nCaptured stdin kept at {}", path.display()),
-        Err(err) => {
-            let reason = if let Some(directory) = fallback {
-                match open_recovery_file(Some(directory)).and_then(|mut file| {
-                    file.write_all(bytes)?;
-                    keep_input(file)
-                }) {
-                    Ok(path) => return format!("\nCaptured stdin kept at {}", path.display()),
-                    Err(fallback_err) => {
-                        format!(
-                            "{err}. Recovery in '{}' failed: {fallback_err}",
-                            directory.display()
-                        )
-                    }
-                }
-            } else {
-                err.to_string()
-            };
-            format!("\nCould not keep stdin: {reason}. Use --recovery-dir on a writable volume or save the input to a file before retrying.")
+    let mut result = staged.and_then(keep_input);
+    for directory in fallbacks {
+        if result.is_ok() {
+            break;
         }
+        result = open_recovery_file(Some(directory)).and_then(|mut file| {
+            file.write_all(bytes)?;
+            keep_input(file)
+        });
+    }
+    match result {
+        Ok(path) => format!("\nCaptured stdin kept at {}", path.display()),
+        Err(reason) => format!("\nCould not keep stdin: {reason}. Use --recovery-dir on a writable volume or save the input to a file before retrying."),
     }
 }
 
@@ -169,7 +182,7 @@ async fn submit(
     name: Option<String>,
     json: bool,
     timing: bool,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     let Connection {
         client,
         server,
@@ -189,12 +202,13 @@ async fn submit(
     let paste = res.json().await.map_err(request_error)?;
     super::log_timing_parts(timing, "new", request_elapsed, Some(parse_start.elapsed()));
     let (id, name) = paste_id_and_name(&paste).ok_or("response missing 'id' or 'name' field")?;
-    if json {
+    let output = if json {
         serde_json::to_string_pretty(&paste)
-            .map_err(|err| format!("Could not format response: {err}"))
+            .map_err(|err| format!("Created paste {id}, but could not format the result: {err}"))?
     } else {
-        Ok(format!("Created: {name} ({id})"))
-    }
+        format!("Created: {name} ({id})")
+    };
+    Ok((id.to_owned(), output))
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ localpaste_core = { path = "../localpaste_core" }
 reqwest = { workspace = true, features = ["json"] }
 serde_json.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal"] }
 
 [dev-dependencies]
 localpaste_server = { path = "../localpaste_server", default-features = false }

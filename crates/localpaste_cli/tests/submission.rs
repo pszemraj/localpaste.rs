@@ -304,6 +304,64 @@ fn stdin_submission_does_not_depend_on_the_system_temp_directory() {
         .args(["new", "--recovery-dir"])
         .arg(root.path());
     assert_recovery(&piped(cmd, BODY), BODY, root.path());
+
+    let mut cmd = command(root.path(), Some(&url));
+    cmd.args(["new", "--recovery-dir"]).arg(&bad_temp);
+    assert_recovery(&piped(cmd, BODY), BODY, root.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupted_submission_reports_the_recovery_path() {
+    let root = tempfile::tempdir().unwrap();
+    let (api, url) = listener();
+    let mut child = command(root.path(), Some(&url))
+        .arg("new")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(BODY).unwrap();
+    let mut stream = accept(&api);
+    assert_eq!(request(&mut stream).0, "POST /api/paste HTTP/1.1");
+    assert!(Command::new("kill")
+        .arg("-INT")
+        .arg(child.id().to_string())
+        .status()
+        .unwrap()
+        .success());
+    let output = child.wait_with_output().unwrap();
+    assert_recovery(&output, BODY, root.path());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("interrupted"));
+}
+
+#[test]
+fn failed_creation_output_reports_the_confirmed_id() {
+    let root = tempfile::tempdir().unwrap();
+    let (api, url) = listener();
+    let server = thread::spawn(move || {
+        let mut stream = accept(&api);
+        assert_eq!(request(&mut stream).0, "POST /api/paste HTTP/1.1");
+        respond(&mut stream, "200 OK", "", CREATED);
+    });
+    let mut child = command(root.path(), Some(&url))
+        .args(["--json", "new"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    child.stdin.take().unwrap().write_all(BODY).unwrap();
+    let output = child.wait_with_output().unwrap();
+    server.join().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("Created paste 100"), "{stderr}");
+    assert!(stderr.contains("stdout"), "{stderr}");
+    assert!(!stderr.contains("capture"));
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 }
 
 #[cfg(unix)]

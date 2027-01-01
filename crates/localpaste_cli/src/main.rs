@@ -70,7 +70,7 @@ enum Commands {
         /// Read paste content from a file instead of stdin.
         #[arg(short, long)]
         file: Option<PathBuf>,
-        /// Existing directory for a private stdin recovery file.
+        /// Preferred recovery directory. On failure, also try the temporary and home directories.
         #[arg(long, conflicts_with = "file")]
         recovery_dir: Option<PathBuf>,
         /// Optional paste name. When omitted, the server generates one.

@@ -48,9 +48,11 @@ Pass a UTF-8 file to `new` or [pipe text on stdin](../README.md#server-and-cli).
 lpaste --json new --file notes.txt --name "meeting notes"
 ```
 
-`new` rejects empty input. For piped input, the CLI attempts to write a private recovery file as it reads each chunk. A full or unavailable temporary directory still allows submission. If submission fails and the temporary copy could not be kept, the CLI tries to save a private copy in your home directory. On Unix this includes a temporary file removed or replaced during submission. Use `lpaste new --recovery-dir "<writable-directory>"` to keep both the initial copy and any retry in an existing directory of your choice, including one on another volume. The CLI removes temporary copies after confirmed creation.
+`new` rejects empty input. For piped input, the CLI attempts to write a private recovery file as it reads each chunk. A full or unavailable temporary directory still allows submission. Use `lpaste new --recovery-dir "<writable-directory>"` to prefer an existing directory of your choice. If submission fails and the initial copy is unavailable, the CLI retries the preferred directory if supplied, then the system temporary directory and your home directory. Without a preferred directory it starts in the temporary directory and falls back to your home directory. On Unix this also handles a file removed or replaced during submission.
 
-On failure, look for `Captured stdin kept at` in the error output. If no file could be kept, the diagnostic tells you to save the input at its source or use another recovery directory. For an invalid UTF-8 stream, convert the file to UTF-8 first.
+On failure, including `Ctrl+C` while waiting for the server, look for `Captured stdin kept at` in the error output. If no file could be kept, the diagnostic tells you to save the input at its source or use another recovery directory. For an invalid UTF-8 stream, convert the file to UTF-8 first.
+
+The CLI removes the recovery copy after confirmed creation. If writing the result to stdout fails, it exits with an error and reports the created ID on stderr. Retrieve that paste with `lpaste get <id>` instead of resubmitting it.
 
 If the server might have saved the paste before the response failed, check `lpaste list --all` or [search for the paste](#search-and-retrieve-pastes) and verify its content with `lpaste get` before retrying. To resubmit, use `lpaste new --file "<recovery-path>"`. Verify the saved paste before removing the recovery file.
 
