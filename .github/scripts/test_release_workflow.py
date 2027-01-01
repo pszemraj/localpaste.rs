@@ -73,6 +73,38 @@ class ReleaseTriggerTests(unittest.TestCase):
                          "cargo test --locked --workspace --all-features")
 
 
+class NavProbeAssertionTests(unittest.TestCase):
+    def test_empty_or_inapplicable_log_can_never_pass_an_assertion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "frames.ndjson"
+            spec = log.with_name("spec.json")
+            spec.write_text(json.dumps({"scenarios": [{
+                "id": "example",
+                "platforms": ["linux"],
+                "driver": {"linux_x11": {"keys": ["ctrl+Home"]}},
+                "expect": {"cursor.primary": 0},
+            }]}), encoding="utf-8")
+            command = [sys.executable, str(REPO_ROOT / "tools/nav_probe_assert.py"), str(log), str(spec)]
+            log.write_text("", encoding="utf-8")
+            empty = subprocess.run([*command, "--platform", "macos"], capture_output=True, text=True)
+            self.assertEqual(empty.returncode, 1)
+            self.assertIn("contains no frames", empty.stderr)
+
+            log.write_text('{"event":"nav_probe_frame","scenario":"example","cursor":{"primary":0}}\n',
+                           encoding="utf-8")
+            mismatch = subprocess.run([*command, "--platform", "macos"], capture_output=True, text=True)
+            self.assertEqual(mismatch.returncode, 1)
+            self.assertIn("no spec scenarios apply to macos", mismatch.stderr)
+            matching = subprocess.run([*command, "--platform", "linux"], capture_output=True, text=True)
+            self.assertEqual(matching.returncode, 0, matching.stderr)
+            partial = subprocess.run(
+                [*command, "--platform", "linux", "--scenario", "example", "--scenario", "absent"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(partial.returncode, 1)
+            self.assertIn("no spec scenarios matched selection: absent", partial.stderr)
+
+
 class ReleaseShapeTests(unittest.TestCase):
     def test_draft_upload_requires_all_platform_artifacts(self):
         for failure in ("merged", "optional", "reordered"):

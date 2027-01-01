@@ -8,7 +8,7 @@
 
 [`rust-tests.yml`](../../.github/workflows/rust-tests.yml) runs a single Linux workspace test job on pull requests that touch Rust, its build inputs, or the configuration reference checked by the tests. It also runs on manual dispatch. It uses the pinned toolchain and runs `cargo test --locked --workspace --all-features`. New commits cancel superseded runs for the same pull request.
 
-[`workflow-lint.yml`](../../.github/workflows/workflow-lint.yml) runs when a pull request is opened, reopened, or updated with changes to YAML files in `.github/workflows/` or Python and shell scripts in `.github/scripts/`. It also runs on manual dispatch. The job checks workflow syntax and invariants and runs the release helper tests. Run the [same checks locally](devlog.md#validation-loop) before submission.
+[`workflow-lint.yml`](../../.github/workflows/workflow-lint.yml) runs on pull requests that touch workflows, release helpers, or the [navigation probe contract and checker](gui-notes.md#navigation-probe). It also runs on manual dispatch. The job checks workflow syntax and invariants, runs the release helper tests, and validates the navigation contract without launching the GUI. Run the [same checks locally](devlog.md#validation-loop) before submission.
 
 ## Source modes
 

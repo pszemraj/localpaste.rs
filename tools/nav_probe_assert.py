@@ -741,9 +741,12 @@ def assert_scenarios(
                 failures.append(
                     f"{scenario_id}: raw_events did not contain event subset {expected_event!r}; got {actual_events!r}"
                 )
-    if scenario_filter and not matched_scenarios:
-        requested = ", ".join(sorted(str(scenario_id) for scenario_id in scenario_filter))
+    unmatched = scenario_filter - matched_scenarios
+    if unmatched:
+        requested = ", ".join(sorted(str(scenario_id) for scenario_id in unmatched))
         failures.append(f"no spec scenarios matched selection: {requested}")
+    elif not matched_scenarios:
+        failures.append(f"no spec scenarios apply to {host_platform}")
     return failures, summaries
 
 
@@ -915,6 +918,9 @@ def main() -> int:
         return 1
     except ValueError as exc:
         print(exc, file=sys.stderr)
+        return 1
+    if not frames:
+        print(f"navigation probe log {log_path} contains no frames", file=sys.stderr)
         return 1
     spec = load_json_file(spec_path, "spec")
     if spec is None:
