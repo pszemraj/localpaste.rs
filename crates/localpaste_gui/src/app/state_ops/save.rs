@@ -1,7 +1,7 @@
 //! Dispatch editor writes and reconcile acknowledged draft fields.
 
 use super::*;
-use crate::app::{ui::InputCombo, DraftWrite};
+use crate::app::{ui::InputCombo, DraftWrite, PROPERTIES_NAME_INPUT_ID, TITLE_INPUT_ID};
 
 impl LocalPasteApp {
     /// Capture the working copy at the time of Save. A rope clone shares
@@ -119,10 +119,10 @@ impl LocalPasteApp {
         }
     }
 
-    /// Service both timers without committing a provisional language selection.
+    /// Service both timers without committing a provisional name or language selection.
     ///
     /// # Arguments
-    /// - `ctx`: Current popup state, including pending language type-ahead.
+    /// - `ctx`: Current field focus and popup state.
     pub(in crate::app) fn maybe_autosave_draft(&mut self, ctx: &egui::Context) {
         // An occluded window runs logic without a UI pass. Each such wake
         // consumes the previous timer, including wakes before the deadline.
@@ -138,15 +138,14 @@ impl LocalPasteApp {
                 ctx.request_repaint_after(remaining);
             }
         }
-        if InputCombo::active(ctx) == Some(InputCombo::Language) && self.language_and_body_changed()
-        {
+        if self.metadata_autosave_blocked(ctx) && self.language_and_body_changed() {
             return;
         }
         self.maybe_autosave_metadata(ctx);
         self.maybe_autosave();
     }
 
-    /// A pending typeahead selection can still be cancelled with Escape.
+    /// Save metadata after the delay once focused name and language edits settle.
     pub(in crate::app) fn maybe_autosave_metadata(&mut self, ctx: &egui::Context) {
         if self
             .metadata_edit_at
@@ -155,10 +154,28 @@ impl LocalPasteApp {
             && !self.version_ui.history_modal_open
             && !self.nav_probe_seed_active()
             && self.save_block_reason().is_none()
-            && InputCombo::active(ctx) != Some(InputCombo::Language)
+            && !self.metadata_autosave_blocked(ctx)
         {
             self.save_metadata_now();
         }
+    }
+
+    /// Escape can still cancel these edits, so an idle timer cannot commit them.
+    fn metadata_autosave_blocked(&self, ctx: &egui::Context) -> bool {
+        InputCombo::active(ctx) == Some(InputCombo::Language)
+            || (self.draft_title().is_some_and(|name| {
+                self.selected_paste
+                    .as_ref()
+                    .is_some_and(|paste| name != paste.name)
+                    || self
+                        .metadata_save_request
+                        .as_ref()
+                        .is_some_and(|sent| name != sent.name)
+            }) && ctx.memory(|memory| {
+                [TITLE_INPUT_ID, PROPERTIES_NAME_INPUT_ID]
+                    .into_iter()
+                    .any(|id| memory.has_focus(egui::Id::new(id)))
+            }))
     }
 
     /// Dispatches autosave once dirty content has been idle past the autosave delay.

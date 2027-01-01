@@ -156,7 +156,7 @@ Title, language, Apply, and up to three tag chips share the toolbar with Copy, F
 
 The Properties fields become editable when the selected paste loads. Separate tags with commas. Unquoted tags are trimmed and deduplicated ignoring ASCII case. Use JSON string quotes to preserve exact values. For example, `"New York, NY", CLI, "cli"` keeps all three tags.
 
-Title changes commit on `Enter` or blur. A blank title keeps the saved name and leaves body and tag saves available. Leaving the blank field restores the saved name. `Escape` in the title, Properties Name, or Tags cancels changes since focus or the most recent Save in that field, including a Save waiting for an earlier write. Edits elsewhere stay dirty. See [Auto and pinned languages](../language-detection.md#detection-flow).
+The toolbar title commits on `Enter`, blur or Save. While the title or Properties Name has focus, waiting past the autosave delay leaves a half-typed name available to cancel. Body-only autosave still runs. A blank title keeps the saved name and leaves body and tag saves available. Leaving the blank field restores the saved name. `Escape` in the title, Properties Name, or Tags cancels changes since focus or the most recent Save in that field, including a Save waiting for an earlier write. Edits elsewhere stay dirty. See [Auto and pinned languages](../language-detection.md#detection-flow).
 
 A click in a text field places its caret before subsequent keystrokes take effect, even when they arrive together.
 
@@ -346,7 +346,7 @@ Start the GUI with the [disposable fixture dataset](gui-perf-protocol.md#runbook
 
 - On macOS, launch with `MAX_PASTE_SIZE=80`, enter more than 80 bytes and press `Cmd+Q`. Check that the error and draft remain visible. Shorten the draft, quit again and reopen the same store to verify the corrected text.
 - Type in a new paste and immediately hide the app with `Cmd+H` or minimize the window. After the autosave delay, use [the CLI](../cli-gui-workflows.md#connect-to-the-running-gui) to verify the saved text before revealing the window.
-- Edit the title using `Enter` and blur. Clear the title and wait past autosave, then press `Escape` to restore it. Edit the name, tags, and language in Properties, save, and verify the list projection.
+- Edit the title using `Enter` and blur. Type a replacement or clear the title, wait past autosave, then press `Escape` to restore the last accepted name. Edit the name, tags, and language in Properties, save, and verify the list projection.
 - Double-click **Delete** in the sidebar or editor. The status bar should ask to delete one named paste, with no changes to the store yet. Confirm **Delete paste** and verify only that paste disappears.
 - Paste a 20-30 line block near the bottom of the visible editor. Check that the inserted tail and caret appear.
 - In Markdown, select `phrase` and paste `https://example.com/docs`. Check `[phrase](https://example.com/docs)`, Undo with selection restored, Redo, and persistence after restart. Repeat with non-URL text, a plain paste, an empty selection, and the URL destination selected. Compare with the [Markdown paste behavior](#editor).

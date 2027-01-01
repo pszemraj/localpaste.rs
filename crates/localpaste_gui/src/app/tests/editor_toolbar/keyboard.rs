@@ -338,6 +338,11 @@ fn in_flight_metadata_revert_is_saved_after_the_ack() {
         assert!(app.metadata_dirty);
         app.metadata_edit_at = Instant::now().checked_sub(app.autosave_delay);
         app.maybe_autosave_metadata(&ctx);
+        if field == TITLE_INPUT_ID {
+            assert!(saved_names(&harness.cmd_rx).is_empty());
+            // A revert typed while a write is in flight still needs acceptance.
+            let _ = press_key(app, &ctx, egui::Key::Enter);
+        }
         assert!(matches!(
             recv_cmd(&harness.cmd_rx),
             CoreCmd::UpdatePasteMeta { name, tags, .. }
@@ -455,6 +460,31 @@ fn escape_in_title_name_and_tags_restores_them() {
             app.edit_name == "AlphaZ" || app.edit_tags == "x",
             "{id} took the typing"
         );
+        if id != PROPERTIES_TAGS_INPUT_ID {
+            app.autosave_delay = Duration::ZERO;
+            let _ = render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH);
+            assert!(
+                !metadata_save_dispatched(&harness.cmd_rx),
+                "{id} stays provisional"
+            );
+
+            // A logic-only frame sees the focused name as provisional too,
+            // while the deadline for an unrelated body edit still works.
+            insert_active_text(app, "new ", 0);
+            app.mark_dirty();
+            let mut hidden = egui::RawInput::default();
+            hidden
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .minimized = Some(true);
+            let _ = ctx.run_logic(&hidden, |ctx| app.poll_background_work(ctx));
+            assert!(matches!(
+                recv_cmd(&harness.cmd_rx),
+                CoreCmd::UpdatePasteVirtual { .. }
+            ));
+            assert!(!metadata_save_dispatched(&harness.cmd_rx));
+        }
 
         let _ = press_key(app, &ctx, egui::Key::Escape);
         assert_eq!(app.edit_name, "Alpha", "{id}");
