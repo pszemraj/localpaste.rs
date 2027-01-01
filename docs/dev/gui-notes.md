@@ -244,7 +244,7 @@ Floating windows use [`ModalWindowExt::show_modal`](../../crates/localpaste_gui/
 
 Startup reopens the paste that was open when the app last closed, along with the smart and language filters. If that paste no longer exists, for example after `lpaste delete` while the app was closed, the selection clears without a deletion message. A paste deleted while open still reports it.
 
-The open paste, filters, window geometry, zoom and scroll offsets belong to the selected database. A custom store uses `DB_PATH/gui-state.ron`. A [path or symlink](../../crates/localpaste_core/src/config/default_store.rs) that resolves to the [platform default](../storage.md#choosing-a-database) uses eframe's per-user file.
+The open paste, filters, window geometry, zoom and scroll offsets belong to the selected database. On reopening, zoom scales the UI while the minimum native window size stays the same. The restored window is sized to fit the current display when its dimensions are available. A custom store uses `DB_PATH/gui-state.ron`. A [path or symlink](../../crates/localpaste_core/src/config/default_store.rs) that resolves to the [platform default](../storage.md#choosing-a-database) uses eframe's per-user file.
 
 | Platform | GUI state for the default store |
 | --- | --- |
@@ -347,6 +347,7 @@ Start the GUI with the [disposable fixture dataset](gui-perf-protocol.md#runbook
 - On macOS, launch with `MAX_PASTE_SIZE=80`, enter more than 80 bytes and press `Cmd+Q`. Check that the error and draft remain visible. Shorten the draft, quit again and reopen the same store to verify the corrected text.
 - Type in a new paste and immediately hide the app with `Cmd+H` or minimize the window. After the autosave delay, use [the CLI](../cli-gui-workflows.md#connect-to-the-running-gui) to verify the saved text before revealing the window.
 - Edit the title using `Enter` and blur. Type a replacement or clear the title, wait past autosave, then press `Escape` to restore the last accepted name. Edit the name, tags, and language in Properties, save, and verify the list projection.
+- Increase the UI zoom to 200%, close the window, and reopen the same store. Confirm the zoom persists and the window fits the display.
 - Double-click **Delete** in the sidebar or editor. The status bar should ask to delete one named paste, with no changes to the store yet. Confirm **Delete paste** and verify only that paste disappears.
 - Paste a 20-30 line block near the bottom of the visible editor. Check that the inserted tail and caret appear.
 - In Markdown, select `phrase` and paste `https://example.com/docs`. Check `[phrase](https://example.com/docs)`, Undo with selection restored, Redo, and persistence after restart. Repeat with non-URL text, a plain paste, an empty selection, and the URL destination selected. Compare with the [Markdown paste behavior](#editor).

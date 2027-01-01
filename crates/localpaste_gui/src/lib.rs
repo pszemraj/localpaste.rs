@@ -374,7 +374,6 @@ pub fn run() -> eframe::Result<()> {
 fn native_options(app: &LocalPasteApp) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(app::DEFAULT_WINDOW_SIZE)
-        .with_min_inner_size(app::MIN_WINDOW_SIZE)
         .with_max_inner_size(app::MAX_WINDOW_SIZE)
         .with_title("LocalPaste.rs")
         .with_visible(false);
