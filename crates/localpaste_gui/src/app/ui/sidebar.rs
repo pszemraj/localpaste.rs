@@ -597,5 +597,14 @@ mod tests {
         assert!(tooltip.contains("Kind: Code"));
         assert!(tooltip.contains("Handle: fn handle_request"));
         assert!(tooltip.contains("Terms: fsdp2, cublaslt"));
+
+        let body = "import wandb\nwandb.login(key=\"syntheticcredential\")\nwandb.setup()";
+        let credential_summary = crate::backend::PasteSummary {
+            derived: localpaste_core::semantic::derive(body, Some("python")),
+            ..summary
+        };
+        let tooltip = sidebar_hover_text(&credential_summary);
+        assert!(tooltip.contains("wandb"));
+        assert!(!tooltip.contains("syntheticcredential"));
     }
 }

@@ -541,6 +541,27 @@ fn credential_metadata_excludes_values_from_profiles_and_partial_configs() {
         assert_eq!(derived.terms, ["api_key", "settings"], "{source}");
     }
 
+    for source in [
+        "import wandb\nwandb.login(key=\"syntheticcredential\")",
+        "from hub import login\nlogin(token = 'syntheticcredential')",
+        "from hub import login\nlogin(account=read_account(), token = 'syntheticcredential')",
+        "import os\nos.environ[\"HF_TOKEN\"] = \"syntheticcredential\"",
+        "import os\nos.environ['custom_token'] = 'syntheticcredential'",
+        "curl -H 'authorization: bearer syntheticcredential' https://example.invalid",
+        "http.headers = {\"Authorization\": \"bEaReR syntheticcredential\"}",
+        "def run():\n    api_key = r\"\"\"split\nsyntheticcredential\"\"\"",
+    ] {
+        let derived = derive(source, None);
+        assert!(
+            derived
+                .handle
+                .iter()
+                .chain(&derived.terms)
+                .all(|part| !part.contains("syntheticcredential")),
+            "{source}: {derived:?}"
+        );
+    }
+
     assert_handles(
         Some("shell"),
         &[(

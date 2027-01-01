@@ -3,6 +3,8 @@
 //! Logs are recognized by line structure, never by vocabulary, so prose that
 //! mentions a panic, a stack trace, or an error budget stays prose.
 
+mod training;
+
 /// Level words accepted at the start of a log line.
 const LEVELS: &[&str] = &[
     "trace", "debug", "info", "warn", "warning", "error", "fatal", "success", "panic",
@@ -47,143 +49,12 @@ const MONTHS: &[&str] = &[
 pub(crate) fn looks_like_runtime_log(content: &str) -> bool {
     let sample = super::sample_prefix(content);
     looks_like_multiline_log(sample)
-        || looks_like_training_metrics(sample)
+        || training::looks_like_training_metrics(sample)
         || looks_like_timestamped_log(sample)
         || looks_like_rust_panic(sample)
         || looks_like_crash_output(sample)
         || looks_like_java_stack_trace(sample)
         || looks_like_rustc_diagnostic(sample)
-}
-
-/// Identify output rows composed of numeric metrics and a training counter.
-///
-/// Text like `step 100 | loss 2.345 | lr 3e-4` and Trainer dictionaries have
-/// at least two numeric fields including a counter and a reported metric.
-/// Requiring every nonempty line to use that shape protects notes and config
-/// files that merely mention the same fields.
-fn looks_like_training_metrics(sample: &str) -> bool {
-    if super::formats::json_container(sample).is_some() {
-        return false;
-    }
-    let mut any = false;
-    for line in sample
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        let line = strip_rank_prefix(line);
-        if !metric_record(line) && !epoch_meter_record(line) {
-            return false;
-        }
-        any = true;
-    }
-    any
-}
-
-/// Match named numeric fields in a Trainer dictionary or a delimited progress row.
-fn metric_record(line: &str) -> bool {
-    let fields = line
-        .strip_prefix('{')
-        .and_then(|line| line.strip_suffix('}'))
-        .unwrap_or(line);
-    let mut counter = false;
-    let mut reported_metric = false;
-    for field in fields.split(['|', ',']) {
-        let field = field.trim();
-        let Some((name, value)) = field
-            .split_once([':', '='])
-            .or_else(|| field.split_once(char::is_whitespace))
-        else {
-            return false;
-        };
-        let name = name.trim().trim_matches(['"', '\'']);
-        let value = value.trim();
-        if !metric_name(name) || !(metric_number(value) || progress_fraction(value)) {
-            return false;
-        }
-        counter |= ["step", "epoch", "global_step", "iteration", "iter"]
-            .iter()
-            .any(|counter| name.eq_ignore_ascii_case(counter));
-        reported_metric |= training_metric(name);
-    }
-    counter && reported_metric
-}
-
-/// Match PyTorch-style epoch and progress counters followed by running meters.
-fn epoch_meter_record(line: &str) -> bool {
-    let Some(rest) = line.strip_prefix("Epoch:") else {
-        return false;
-    };
-    let Some((epoch, rest)) = meter_brackets(rest.trim_start()) else {
-        return false;
-    };
-    let Some((progress, rest)) = meter_brackets(rest.trim_start()) else {
-        return false;
-    };
-    if epoch.trim().parse::<u64>().is_err() || !progress_fraction(progress.trim()) {
-        return false;
-    }
-    let mut fields = rest.split_whitespace().peekable();
-    let mut reported_metric = false;
-    while let Some(name) = fields.next() {
-        if !metric_name(name) || !fields.next().is_some_and(metric_number) {
-            return false;
-        }
-        if fields
-            .peek()
-            .is_some_and(|average| average.starts_with('('))
-        {
-            let valid_average = fields.next().is_some_and(|average| {
-                average
-                    .strip_prefix('(')
-                    .and_then(|average| average.strip_suffix(')'))
-                    .is_some_and(metric_number)
-            });
-            if !valid_average {
-                return false;
-            }
-        }
-        reported_metric |= training_metric(name);
-    }
-    reported_metric
-}
-
-/// Split the next bracketed part of a running meter from the rest of the line.
-fn meter_brackets(field: &str) -> Option<(&str, &str)> {
-    field.strip_prefix('[')?.split_once(']')
-}
-
-/// Match an identifier suitable for a named numeric field.
-fn metric_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'/' | b'-' | b'@'))
-}
-
-/// Match a numeric metric, including NaN and infinity reports on divergence.
-fn metric_number(value: &str) -> bool {
-    value.parse::<f64>().is_ok()
-}
-
-/// Match a numeric current/total progress counter.
-fn progress_fraction(value: &str) -> bool {
-    value
-        .split_once('/')
-        .is_some_and(|(a, b)| a.trim().parse::<u64>().is_ok() && b.trim().parse::<u64>().is_ok())
-}
-
-/// Distinguish training metrics from generic counters or timing fields.
-fn training_metric(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "loss" | "lr" | "learning_rate" | "acc" | "accuracy" | "grad_norm" | "perplexity"
-    ) || name.ends_with("_loss")
-        || name.ends_with("_accuracy")
-        || name
-            .strip_prefix("acc@")
-            .is_some_and(|k| k.parse::<u64>().is_ok())
 }
 
 /// Remove a distributed worker prefix such as PyTorch's `[rank0]:`.

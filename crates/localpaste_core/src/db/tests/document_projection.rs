@@ -1,7 +1,10 @@
 //! Document projection upgrade uses the ordinary startup backup/rebuild path.
 
 use super::*;
-use crate::semantic::PasteKind;
+use crate::{
+    models::paste::{SearchOptions, SearchScope},
+    semantic::PasteKind,
+};
 
 #[test]
 fn documents_rebuild_from_version_two_without_changing_canonical_content() {
@@ -102,6 +105,101 @@ fn credential_values_leave_derived_metadata_when_version_36_is_rebuilt() {
         assert_eq!(stored.content, paste.content);
         assert_eq!(stored.language, paste.language);
         assert!(stored.language_is_manual);
+        assert_eq!(startup_backup_files(&path).len(), 1);
+    }
+}
+
+/// Version 38 projected ordinary identifier fragments as credential names and
+/// allowed other credential values into derived handles and terms.
+#[test]
+fn credential_search_projection_is_rebuilt_from_version_38() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = temp.path().join("db");
+    let db = open_test_database(path.to_str().unwrap());
+    let rows = [
+        (
+            "model = mistral.load(checkpoint)\ntokenizer = mistral.tokenizer(checkpoint)\ngenerate = model.generate\nresponse = generate(inputs, pad_token_id=tokenizer.eos_token_id, past_key_values=cache)",
+            Some("python"),
+            "mistral generate",
+            Some("pad_token_id"),
+        ),
+        (
+            "Anna will test retrieval after we add a separator token:\nAnna will compare retrieval results and keep the separator visible.",
+            None,
+            "anna retrieval",
+            Some("token"),
+        ),
+        (
+            "LR=3e-4 worked best, with warmup of 500 steps. Keep warmup separate when comparing batch size across batch schedules.",
+            None,
+            "warmup batch",
+            Some("lr"),
+        ),
+        (
+            "wandb.login(key=\"syntheticcredential\")\ncheckpoint = os.environ[\"HF_TOKEN\"] = 'syntheticcredential'\nmistral.generate(checkpoint)",
+            Some("python"),
+            "wandb checkpoint",
+            None,
+        ),
+    ];
+    let pastes: Vec<_> = rows
+        .iter()
+        .map(|(body, lang, _, _)| {
+            let paste = Paste::new_with_language(
+                (*body).into(),
+                "example".into(),
+                lang.map(str::to_owned),
+                lang.is_some(),
+            );
+            db.pastes.create(&paste).unwrap();
+            paste
+        })
+        .collect();
+    let stale = pastes
+        .iter()
+        .zip(&rows)
+        .map(|(paste, (_, _, _, previous_term))| {
+            let mut stale = PasteMeta::from(paste);
+            stale.derived.terms = vec![previous_term.unwrap_or("syntheticcredential").into()];
+            stale.derived.handle = Some(stale.derived.terms[0].clone());
+            stale
+        });
+    install_stale_meta_projection(&db, stale, 38);
+    drop(db);
+
+    for _ in 0..2 {
+        let db = open_test_database(path.to_str().unwrap());
+        let search = |query| {
+            db.pastes
+                .search_scoped_with_options(
+                    query,
+                    10,
+                    None,
+                    None,
+                    SearchOptions::default(),
+                    SearchScope::Metadata,
+                )
+                .unwrap()
+        };
+        for (paste, (_, _, query, _)) in pastes.iter().zip(&rows) {
+            let hits = search(query);
+            assert!(
+                hits.iter().any(|row| row.id == paste.id),
+                "{query}: {hits:?} / {:?}",
+                PasteMeta::from(paste).derived
+            );
+            for term in query.split_whitespace() {
+                assert!(
+                    search(term).iter().any(|row| row.id == paste.id),
+                    "{term}: {:?}",
+                    PasteMeta::from(paste).derived
+                );
+            }
+            let stored = db.pastes.get(&paste.id).unwrap().unwrap();
+            assert_eq!(stored.content, paste.content);
+            assert_eq!(stored.language, paste.language);
+        }
+        assert!(search("syntheticcredential").is_empty());
         assert_eq!(startup_backup_files(&path).len(), 1);
     }
 }

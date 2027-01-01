@@ -2,6 +2,8 @@
 
 /// Language canonicalization and manual UI option tables.
 pub mod canonical;
+mod comments;
+pub(crate) use comments::commented_source_language;
 mod extensions;
 pub use extensions::preferred_extension;
 mod heuristic;
@@ -91,6 +93,9 @@ pub fn detect_language(content: &str) -> Option<String> {
     }
     if crate::semantic::looks_like_chat_template(content) {
         return None;
+    }
+    if let Some(language) = commented_source_language(content) {
+        return Some(language);
     }
     if crate::semantic::has_prose_body(content) {
         return crate::models::paste::is_markdown_content(crate::semantic::sample_prefix(content))
@@ -222,6 +227,9 @@ fn refine_magika_label(label: &str, content: &str) -> Option<String> {
         return None;
     }
     if label == "markdown" {
+        if let Some(language) = commented_source_language(content) {
+            return Some(language);
+        }
         if let Some(technical) =
             crate::semantic::markdown_technical_language(crate::semantic::sample_prefix(content))
         {

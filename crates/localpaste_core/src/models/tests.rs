@@ -305,6 +305,36 @@ mod model_tests {
                 PasteKind::Document,
             ),
             (
+                "LR=3e-4 worked best, with warmup of 500 steps and a batch size of 64",
+                None,
+                PasteKind::Document,
+            ),
+            (
+                "// We round the score before rendering so the display stays stable.\nconst score = Math.round(input);\nconsole.log(score);",
+                Some("javascript"),
+                PasteKind::Code,
+            ),
+            (
+                "# This prints a short confirmation message for the current deployment.\nprint('ready')",
+                Some("python"),
+                PasteKind::Code,
+            ),
+            (
+                "console.log(score);\n// The next step reads this score to compare the results.",
+                Some("javascript"),
+                PasteKind::Code,
+            ),
+            (
+                "-- This counts the rows available for the next scheduled run.\nSELECT COUNT(*) FROM samples;",
+                Some("sql"),
+                PasteKind::Code,
+            ),
+            (
+                "# Running the smoke test\nThis prints a confirmation message.\n\n```python\nprint('ready')\n```",
+                Some("markdown"),
+                PasteKind::Document,
+            ),
+            (
                 "<|im_start|>system\nRespond with a summary of the discussion.<|im_end|>\n<|im_start|>user\nWhat should we do next?<|im_end|>",
                 None,
                 PasteKind::Document,
@@ -333,6 +363,31 @@ mod model_tests {
                 "step=100, train_loss=2.345, lr=3.0e-4\nstep=101, train_loss=2.225, lr=3.0e-4",
                 Some("log"),
                 PasteKind::Log,
+            ),
+            (
+                "Step 100/1000: loss=2.345, lr=3.0e-4\nStep 200/1000: loss=1.843, lr=2.7e-4",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "[rank0]: [Step 100/1000] train/loss=2.345 lr=3.0e-4\n[rank0]: [Step 200/1000] train/loss=1.843 lr=2.7e-4",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Epoch 1/3\n32/32 ━━━━━━━━━━━━━━━━━━━━ 1s 24ms/step - loss: 0.52 - accuracy: 0.79\nEpoch 2/3\n32/32 [=======================] - 0s 12ms/step - loss: 0.41 - accuracy: 0.83",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Training: 42%|████████     | 42/100 [00:01<00:02, 50.32it/s]\rTraining: 99%|████████████| 99/100 [00:02<00:00, 48.90it/s]",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Epoch 1/3\nThe loss improved faster after we changed the batch size.",
+                None,
+                PasteKind::Document,
             ),
             (
                 "Epoch: [1][250/500]\tTime 0.321 (0.324)\tData 0.006 (0.005)\tLoss 1.2345 (1.5678)\tAcc@1 67.188 (61.924)\nEpoch: [1][251/500]\tTime 0.324 (0.324)\tData 0.005 (0.005)\tLoss 1.2000 (1.5670)\tAcc@1 69.188 (62.024)",

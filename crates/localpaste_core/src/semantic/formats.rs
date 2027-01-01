@@ -130,6 +130,7 @@ pub(super) fn assignment_metadata(
 fn dotenv_keys(sample: &str, labeled: bool) -> Option<Vec<&str>> {
     let mut keys = Vec::new();
     let mut environment_name = labeled;
+    let mut prose_value = false;
     for line in sample.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -137,10 +138,11 @@ fn dotenv_keys(sample: &str, labeled: bool) -> Option<Vec<&str>> {
         let Some((key, value)) = assignment(line) else {
             return labeled.then(Vec::new);
         };
+        let sensitive = super::credentials::sensitive_name(key);
         let adjacent_assignment = line
             .strip_prefix(key)
             .is_some_and(|tail| tail.starts_with('='));
-        if !labeled && !adjacent_assignment && !sensitive_key(key) {
+        if !labeled && !adjacent_assignment && !sensitive {
             return None;
         }
         if (!labeled && commands::assignment_prefixed_command(line).is_some())
@@ -150,14 +152,32 @@ fn dotenv_keys(sample: &str, labeled: bool) -> Option<Vec<&str>> {
         }
         // Ordinary assignment expressions can have the same shape. An
         // uppercase environment name or a credential name is stronger evidence.
-        environment_name |= !key.bytes().any(|ch| ch.is_ascii_lowercase()) || sensitive_key(key);
+        environment_name |= !key.bytes().any(|ch| ch.is_ascii_lowercase()) || sensitive;
+        if keys.is_empty() && !labeled && !sensitive {
+            prose_value = assignment_value_reads_as_prose(value);
+        }
         keys.push(key);
     }
-    environment_name.then_some(keys)
+    (environment_name && !(keys.len() == 1 && prose_value)).then_some(keys)
+}
+
+/// A lone, unlabeled assignment can be the opening of a sentence. Multiple
+/// assignment lines or an explicit dotenv label provide whole-file evidence.
+///
+/// # Returns
+/// Whether the unquoted value contains recognizable sentence grammar.
+pub(super) fn assignment_value_reads_as_prose(value: &str) -> bool {
+    let value = value.trim_start();
+    !value.starts_with(['"', '\''])
+        && value.split_whitespace().take(3).count() == 3
+        && commands::has_prose_grammar(value)
 }
 
 /// Split an identifier assignment without interpreting the right-hand side.
-fn assignment(line: &str) -> Option<(&str, &str)> {
+///
+/// # Returns
+/// The valid identifier and its raw value when the left side is an assignment key.
+pub(super) fn assignment(line: &str) -> Option<(&str, &str)> {
     let (key, value) = line.split_once('=')?;
     let key = key.trim_end();
     is_assignment_key(key).then_some((key, value))
@@ -172,18 +192,6 @@ pub(super) fn is_assignment_key(key: &str) -> bool {
         && key
             .bytes()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
-}
-
-/// Names whose assignment values are likely to be credentials.
-fn sensitive_key(key: &str) -> bool {
-    key != "key"
-        && key.split('_').any(|word| {
-            ["key", "password", "secret", "token"]
-                .iter()
-                .any(|candidate| word.eq_ignore_ascii_case(candidate))
-        })
-        || key.eq_ignore_ascii_case("credential")
-        || key.eq_ignore_ascii_case("credentials")
 }
 
 /// Names in an AWS shared credentials file, excluding profile headings and values.
@@ -222,18 +230,6 @@ fn aws_profile_keys(sample: &str) -> Option<Vec<&str>> {
     credentials.then_some(keys)
 }
 
-/// Guard credential-bearing text even when it fails whole-file format recognition.
-///
-/// # Returns
-/// Credential key names when the sample contains a sensitive assignment.
-pub(super) fn credential_assignment_keys(sample: &str) -> Option<Vec<&str>> {
-    let keys: Vec<_> = sample
-        .lines()
-        .filter_map(|line| credential_assignment(line).map(|(key, _)| key))
-        .collect();
-    (!keys.is_empty()).then_some(keys)
-}
-
 /// Collect keys when a shell snippet consists solely of exported and plain assignments.
 ///
 /// # Returns
@@ -268,64 +264,6 @@ pub(super) fn export_keys(sample: &str) -> Option<Vec<&str>> {
     exported.then_some(keys)
 }
 
-/// Find the first credential assignment without having to parse earlier shell
-/// expressions. Keep the whole right-hand side to detect open source strings.
-fn credential_assignment(line: &str) -> Option<(&str, &str)> {
-    let mut rest = line;
-    while let Some((prefix, value)) = rest.split_once(['=', ':']) {
-        if let Some(word) = prefix.split_whitespace().next_back() {
-            let key = word.trim_matches(['"', '\'']);
-            if is_assignment_key(key) && sensitive_key(key) {
-                return Some((key, value));
-            }
-        }
-        rest = value;
-    }
-    None
-}
-
-/// Preserve independent source lines when a definition contains credential assignments.
-///
-/// # Returns
-/// Source with sensitive values omitted. An open quoted value ends the metadata sample.
-pub(super) fn redact_source_credentials(sample: &str) -> String {
-    let mut redacted = String::with_capacity(sample.len());
-    for line in sample.lines() {
-        if let Some((key, value)) = credential_assignment(line) {
-            redacted.push_str(key);
-            redacted.push('\n');
-            // A closed source string can be followed by punctuation that
-            // would be invalid in dotenv. Don't discard unrelated lines.
-            let value = value.trim_start();
-            if value.starts_with(['"', '\'']) && !closed_source_assignment(line, value) {
-                break;
-            }
-        } else {
-            redacted.push_str(line);
-            redacted.push('\n');
-        }
-    }
-    redacted
-}
-
-/// A comma can finish a single named argument or separate multiple values
-/// assigned in parallel. In the latter case the credential can still follow.
-fn closed_source_assignment(line: &str, value: &str) -> bool {
-    let Some(tail) = quoted_tail(value, true).map(str::trim_start) else {
-        return false;
-    };
-    if tail.is_empty() || tail.starts_with('#') {
-        return true;
-    }
-    if tail.starts_with(',') && assignment(line.trim_start()).is_none() {
-        return false;
-    }
-    tail.strip_prefix([',', ';']).is_some_and(|rest| {
-        let rest = rest.trim_start();
-        rest.is_empty() || rest.starts_with('#') || rest.starts_with("//")
-    })
-}
-
 /// Allow unquoted spaces and a trailing comment.
 fn dotenv_value(value: &str, labeled: bool) -> bool {
     let trimmed = value.trim_start();
@@ -349,7 +287,14 @@ fn dotenv_value(value: &str, labeled: bool) -> bool {
 }
 
 /// Return the suffix of a quoted assignment, keeping open multiline values private.
-fn quoted_tail(value: &str, source: bool) -> Option<&str> {
+///
+/// # Arguments
+/// - `value`: String beginning with the opening quote.
+/// - `source`: Allow source-language escapes and triple quotes.
+///
+/// # Returns
+/// The text following the closing quote, or `None` when the string is open.
+pub(super) fn quoted_tail(value: &str, source: bool) -> Option<&str> {
     let mut chars = value.chars();
     let quote = chars.next()?;
     let triple = source && (value.starts_with("\"\"\"") || value.starts_with("'''"));
@@ -534,7 +479,8 @@ pub(crate) fn has_prose_body(content: &str) -> bool {
         grammatical += usize::from(
             line.split_whitespace().take(5).count() >= 5 && commands::has_prose_grammar(line),
         );
-        sentence |= line.ends_with(['.', '?', '!']);
+        sentence |= line.ends_with(['.', '?', '!'])
+            || assignment(line).is_some_and(|(_, value)| assignment_value_reads_as_prose(value));
     }
     sentence && grammatical > 0 && grammatical * 2 >= lines
 }

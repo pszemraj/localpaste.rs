@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Shared command recognition and semantic-handle extraction.
 pub(crate) mod commands;
+mod credentials;
 /// Definition handles for source in recognized languages.
 mod definitions;
 use definitions::{extract_definition_handle, extract_definition_handle_from_line};
@@ -105,48 +106,20 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
         };
     }
 
-    if let Some(keys) =
-        formats::credential_assignment_keys(sample).or_else(|| formats::export_keys(sample))
-    {
-        let redacted = formats::redact_source_credentials(sample);
-        if let Some(handle) = extract_definition_handle(&redacted, language) {
-            return DerivedMeta {
-                kind,
-                handle: Some(truncate_chars(&handle, MAX_HANDLE_CHARS)),
-                terms: extract_terms(&redacted, language),
-            };
-        }
-        let terms = extract_terms(&keys.join(" "), None);
-        return DerivedMeta {
-            kind,
-            handle: commands::extract_command_handle(sample)
-                .filter(|handle| {
-                    handle.split_once(' ').is_some_and(|(command, key)| {
-                        matches!(command, "set" | "export") && keys.contains(&key)
-                    })
-                })
-                // In a mapping such as "name: token=…" retain both names
-                // only when the extracted value is itself a credential key.
-                .or_else(|| {
-                    extract_config_handle(sample).filter(|handle| {
-                        handle
-                            .split_once(' ')
-                            .is_some_and(|(_, key)| keys.contains(&key))
-                    })
-                })
-                .map(|handle| truncate_chars(&handle, MAX_HANDLE_CHARS))
-                .or_else(|| synthesize_handle_from_terms(&terms)),
-            terms,
-        };
+    let redacted = credentials::redact(content, sample);
+    let source = redacted.text.as_ref();
+    let definition = extract_definition_handle(source, language);
+    if let Some(metadata) = redacted.assignment_metadata(sample, kind, definition.is_some()) {
+        return metadata;
     }
-    let terms = extract_terms(sample, language);
-    let handle = extract_definition_handle(sample, language)
-        .or_else(|| commands::extract_command_handle(sample))
-        .or_else(|| extract_config_handle(sample))
-        .or_else(|| extract_url_handle(sample))
+    let terms = extract_terms(source, language);
+    let handle = definition
+        .or_else(|| commands::extract_command_handle(source))
+        .or_else(|| extract_config_handle(source))
+        .or_else(|| extract_url_handle(source))
         .or_else(|| match kind {
             PasteKind::Log => {
-                logs::log_handle(sample, &canonicalize(language.unwrap_or_default().trim()))
+                logs::log_handle(source, &canonicalize(language.unwrap_or_default().trim()))
             }
             _ => None,
         })
@@ -297,6 +270,9 @@ fn classify_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKi
         if let Some(technical_language) = markdown_technical_language(sample) {
             return classify_kind(sample, sample.trim(), Some(technical_language));
         }
+        if crate::detection::commented_source_language(sample).is_some() {
+            return PasteKind::Code;
+        }
     }
 
     if lang != "markdown" && is_document_language(language) {
@@ -328,8 +304,15 @@ fn classify_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKi
     if log_header.is_some_and(|header| header.strong_single_line) {
         return PasteKind::Log;
     }
-    if looks_like_chat_template(sample) || has_prose_body(sample) {
+    if looks_like_chat_template(sample) {
         return PasteKind::Document;
+    }
+    if has_prose_body(sample) {
+        return if crate::detection::commented_source_language(sample).is_some() {
+            PasteKind::Code
+        } else {
+            PasteKind::Document
+        };
     }
 
     if matches!(

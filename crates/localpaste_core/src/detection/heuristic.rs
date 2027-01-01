@@ -21,6 +21,9 @@ pub(crate) fn detect(content: &str, overrides_checked: bool) -> Option<String> {
         return None;
     }
     if !overrides_checked {
+        if let Some(language) = super::commented_source_language(trimmed) {
+            return Some(language);
+        }
         if let Some(language) = crate::semantic::structured_format(trimmed) {
             return Some(language.to_string());
         }
@@ -588,7 +591,6 @@ pub(crate) fn looks_like_python_source(sample: &str, require_compound: bool) -> 
 ///
 /// # Returns
 /// Whether positive prose or Markdown evidence wraps the apparent Python body.
-#[cfg(any(feature = "magika", test))]
 pub(super) fn has_python_document_wrapper(sample: &str) -> bool {
     matches!(
         python_body_evidence(sample, false),
