@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -49,6 +50,27 @@ class ReleaseTriggerTests(unittest.TestCase):
                 on[trigger] = {"types": ["published"]} if trigger == "release" else {}
                 errors = validate_workflow.validate_release_trigger_rules(WORKFLOW_PATH, data)
                 self.assertTrue(any(f"must not define {trigger} trigger" in error for error in errors), errors)
+
+    def test_ordinary_rust_validation_runs_on_one_linux_job_without_packaging(self):
+        path = WORKFLOW_PATH.with_name("rust-tests.yml")
+        data, errors = validate_workflow.load_yaml(path)
+        self.assertEqual(errors, [])
+        events = validate_workflow.find_on_section(data)
+        self.assertEqual(set(events), {"pull_request", "workflow_dispatch"})
+        self.assertEqual(set(events["pull_request"]["types"]), {"opened", "reopened", "synchronize"})
+        self.assertIn("crates/**", events["pull_request"]["paths"])
+        self.assertIn("docs/config_reference.env", events["pull_request"]["paths"])
+        self.assertEqual(data["permissions"], {"contents": "read"})
+        self.assertTrue(data["concurrency"]["cancel-in-progress"])
+        self.assertEqual(set(data["jobs"]), {"test-workspace"})
+        job = data["jobs"]["test-workspace"]
+        self.assertTrue(job["runs-on"].startswith("ubuntu-"))
+        self.assertNotIn("strategy", job)
+        toolchain = tomllib.loads((REPO_ROOT / "rust-toolchain.toml").read_text())
+        self.assertEqual(validate_workflow.find_step(job, step_name="Install Rust toolchain")["with"]["toolchain"],
+                         toolchain["toolchain"]["channel"])
+        self.assertEqual(validate_workflow.find_step(job, step_name="Test workspace")["run"],
+                         "cargo test --locked --workspace --all-features")
 
 
 class ReleaseShapeTests(unittest.TestCase):

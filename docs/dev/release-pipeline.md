@@ -6,6 +6,8 @@
 
 [`release-gui.yml`](../../.github/workflows/release-gui.yml) runs on manual dispatch. It checks server and CLI operations and restart persistence on Linux, then packages and starts the GUI on three platforms in parallel. The [publish job](#source-modes) requires all three platform jobs to pass.
 
+[`rust-tests.yml`](../../.github/workflows/rust-tests.yml) runs a single Linux workspace test job on pull requests that touch Rust, its build inputs, or the configuration reference checked by the tests. It also runs on manual dispatch. It uses the pinned toolchain and runs `cargo test --locked --workspace --all-features`. New commits cancel superseded runs for the same pull request.
+
 [`workflow-lint.yml`](../../.github/workflows/workflow-lint.yml) runs when a pull request is opened, reopened, or updated with changes to YAML files in `.github/workflows/` or Python and shell scripts in `.github/scripts/`. It also runs on manual dispatch. The job checks workflow syntax and invariants and runs the release helper tests. Run the [same checks locally](devlog.md#validation-loop) before submission.
 
 ## Source modes
@@ -69,7 +71,7 @@ Without all six secrets, packaging and publication can proceed unsigned. After u
 
 ## Integrity controls
 
-The workflows default to a read-only token, and only the publish job has `contents: write`. Every action is pinned to a full commit SHA with a trailing comment naming its release or branch, and `validate_workflow.py` rejects unpinned ones. Keep the Rust version in `release-gui.yml` aligned with `rust-toolchain.toml`. The workflow also pins `cargo-packager`.
+The workflows default to a read-only token, and only the publish job has `contents: write`. Every action is pinned to a full commit SHA with a trailing comment naming its release or branch, and `validate_workflow.py` rejects unpinned ones. Keep the Rust versions in `release-gui.yml` and `rust-tests.yml` aligned with `rust-toolchain.toml`. The release workflow also pins `cargo-packager`.
 
 ## Where to change what
 
