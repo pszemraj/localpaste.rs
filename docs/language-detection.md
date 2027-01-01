@@ -57,6 +57,8 @@ A Python definition needs an identifier, then the parameter list for a function 
 
 A leading Rust `fn` or `impl` item with an opening brace avoids relying on a model to recognize a lone function. Blank lines, line comments, attributes, and imports can precede the item. The item needs evidence such as `&` parameters, a `self` receiver, a `->` return type, a `::` path, `let mut`, a macro call, or the `impl` keyword. Prose quoting a signature or following it as an unindented sentence fails this check. Rust-like languages such as Gleam can still match this rule. See [Rust item checks](../crates/localpaste_core/src/detection/rust.rs).
 
+When a line comment reads like a sentence, the detector also checks the remaining lines for source in a language that uses that comment marker. For example, a Python `print(...)` or JavaScript `console.log(...)` can stand alongside a long comment. Fences and unmarked prose still provide document evidence.
+
 ## Normalization contract
 
 LocalPaste normalizes aliases and user-entered variants to stable labels.
@@ -85,7 +87,7 @@ Structural evidence can override the label when assigning a kind. A runtime head
 
 ### Shell commands and transcripts
 
-A command-led paste starts with a recognized executable such as `git`, `cargo`, `npm`, `grep`, `rsync`, or `ffmpeg`, or a setup builtin such as `cd`, `export`, `source`, or `set`. Common words such as `find`, `cat`, and `open` are excluded.
+A command-led paste starts with a recognized executable such as `git`, `cargo`, `npm`, `grep`, `rsync`, or `ffmpeg`, or a setup builtin such as `cd`, `export`, `source`, or `set`. Training and serving commands such as `srun`, `accelerate launch`, and `vllm serve` also qualify, including when shell continuations span multiple lines. Common words such as `find`, `cat`, and `open` are excluded.
 
 Unquoted function words, contractions, and sentence-ending punctuation indicate prose even alongside flags, paths, or operators. Quoted arguments and Git ranges such as `main..` bypass that check. Git needs a recognized subcommand or explicit shell syntax. [Setup commands](../crates/localpaste_core/src/semantic/commands.rs) accept assignments, options and paths depending on the builtin. A following command can disambiguate plain operands, as in `cd repo` followed by `git pull`. The detector joins escaped newlines before checking loop headers. A comment after `done` leaves the loop intact, while a `done` inside a comment cannot close it.
 
@@ -100,6 +102,8 @@ Shell control lines count as commands in balanced blocks when their headers have
   A standalone matched fence keeps its Markdown label but takes its kind from the contents. A `python` or `sh` fence is Code, a `json` fence is Config, and a `text` fence can contain a Log or a Document. A backtick in a backtick fence's opening info string disqualifies the block. Surrounding prose or a fence around Markdown keeps the Document kind.
 - **Code.** Source in a recognized programming language, Jupyter notebooks, bodies that lead with a command, and shell command sequences, including loops and conditionals. `git rev-parse HEAD` and `cd repo && git status` are Code, with handles such as `git rev-parse`. A note that mentions `git` halfway through is not, and neither is `cargo build takes forever on my laptop` or a commit message whose subject reads like a command but whose body is prose.
 - **Config.** JSON, JSONL, YAML, TOML, XML, Dockerfile, Makefile and dotenv content, plus unlabeled bodies made up of multiple configuration-shaped mappings.
+
+  A single unlabeled assignment whose value reads like a sentence can still be a Document. For example, `LR=3e-4 worked best, with warmup of 500 steps` stays searchable as a note. An explicit dotenv label keeps assignment values out of metadata.
 - **Log.** Runtime output with one of the following structures. Mentioning a panic or stack trace in prose leaves a note classified as a Document.
   - Timestamps with seconds must start at least half the unindented lines. Accepted forms include `2026-10-10T06:00:01Z`, `2026-10-10 06:00:01.123`, `2026/10/10 06:00:01+02:00` and syslog's `Oct 10 06:00:01`. Brackets are optional. A single timestamped line also needs a spaced uppercase or bracketed level, such as ` INFO ` or `[INFO]`.
 
@@ -113,7 +117,7 @@ Shell control lines count as commands in balanced blocks when their headers have
     - Process termination includes fatal signals (`Segmentation fault (core dumped)`, `Segmentation fault: 11`, `zsh: segmentation fault  ./a.out`, `Killed`) and exit reports (`exit code 1`, `exit status 2`, `Process finished with exit code 1`).
   - Lines outside the crash must also be output. Python definitions and imports or Rust items keep a program with a quoted failure in Code. Frame source and commands typed after `>>> ` belong to the output. A `#` comment, a question, first- or second-person commentary or an English sentence ending in `.`, `!` or `:` can make a bug report a Document. A status like `Starting server on port 8080` passes, but `Saved the checkpoint to disk.` reads as a note. Prompts, progress ellipses and labeled output such as `UserWarning: ...` or `wandb: ...` are exempt.
 
-  Training output also qualifies when every record has a numeric training counter and metric. This includes pipe- or comma-delimited fields, Hugging Face Trainer dictionaries with Python syntax, and epoch meters such as `Epoch: [1][250/500] Loss 1.2345 (1.5678)`. Even with a stored `log` label, [recognized JSON Lines](#label-refinement) and complete JSON objects or arrays of up to 64 KiB count as Config. Other recognized runtime structures can override incidental Code, Config, or Markdown labels, including locked labels.
+  Training output also qualifies when every line is a structured metric, progress meter, or epoch counter accompanied by output. Recognized formats include delimited metrics, labeled step counters, Hugging Face Trainer dictionaries with Python syntax, PyTorch and Keras epoch and batch meters, and tqdm progress bars with a percentage, completed/total count, and elapsed time. A note mentioning epochs or loss keeps its Document kind. Even with a stored `log` label, [recognized JSON Lines](#label-refinement) and complete JSON objects or arrays of up to 64 KiB count as Config. Other recognized runtime structures can override incidental Code, Config, or Markdown labels, including locked labels.
 - **Link.** A sample with one nonblank line starting with `https://`, `http://` or `www.` qualifies unless the stored label is reStructuredText, LaTeX, BibTeX or Diff. `https://example.com/docs` is a Link with the handle `example.com`.
 - **Short.** Unlabeled text below the [detection minimum](#detection-flow), including an empty paste, `hello new paste`, a two-line `def main():` with an indented `pass`, or `debug: True` over `trace: False`. Once an edit reaches the minimum, the classifier applies the rules above.
 
@@ -124,7 +128,7 @@ To see why a paste matches a filter or metadata query, open Properties with `Ctr
 
 A Document labeled Markdown, reStructuredText, LaTeX, BibTeX or Diff stays in Documents even if its title is `deploy.log`. For other Documents, a matching language, a whole word in a tag, or a specific title pattern can move the paste to Code, Config, Logs or Links. Title patterns include file suffixes, commands, URLs, `Dockerfile` and `Makefile`. For example, `deploy.log` qualifies for Logs while `holographic otter` does not.
 
-The Code, Config, Logs and Links [collection filters](../crates/localpaste_gui/src/backend/collections.rs) also accept matching stored language labels and substrings in titles and tags for pastes outside Documents and Logs. For example, metrics JSON with a stored `log` label appears in Config by kind and Logs by label.
+The Code, Config, Logs and Links [collection filters](../crates/localpaste_gui/src/backend/collections.rs) also accept matching stored language labels and keywords in titles and tags for pastes outside Documents and Logs. Logs requires a whole keyword or a recognized file suffix, so `analog-fox` and `holographic-wolf` stay out of Logs. For example, metrics JSON with a stored `log` label appears in Config by kind and Logs by label.
 
 ### Handles
 
@@ -143,7 +147,7 @@ A command operand ends at whitespace. Config values can contain spaces, which co
 
 Derived metadata for dotenv assignments and AWS credentials profiles uses key names only, including inside a standalone Markdown fence. Quoted and unquoted values may contain spaces. For example, `SENSOR=Calibrated Value` contributes only `sensor`. An explicit `dotenv` label or standalone `dotenv` fence suppresses value metadata even when an assignment is incomplete. Shell snippets made up of assignments and exports also use variable names for terms.
 
-In mixed scripts, LocalPaste excludes values for recognized credential assignments, including assignments after a prompt or `export` and those preceding a command. A recognized function or other definition retains its handle and terms from independent source lines. A quoted credential that may continue onto another line ends the sample. These rules only affect handles and terms. Anyone with [API access](security.md#threat-model) can still search and read the full body.
+In mixed scripts, LocalPaste omits values from recognized credential assignments, authentication arguments such as `login(token=...)`, environment assignments such as `os.environ["HF_TOKEN"] = ...`, and HTTP authorization headers using Bearer. Definitions and unrelated source lines can still contribute search terms. Ordinary names such as `pad_token_id` and `past_key_values` remain searchable. A value that may continue onto another line ends the metadata sample. These rules affect handles and terms. Anyone with [API access](security.md#threat-model) can still search and read the full body.
 
 ### Search terms
 
@@ -162,15 +166,16 @@ Metadata search matches titles, tags, stored language, handles, terms, and the k
 
 The language filter always compares [normalized labels](#normalization-contract), so `cs` also lists pastes stored as `csharp`. Case-insensitive free-text search checks language aliases too. Case-sensitive free-text search compares substrings of the stored label.
 
-Title and Body scopes match substrings in the relevant field. Body also matches consecutive complete query words across whitespace such as line wraps. In case-insensitive mode, literal matching folds ASCII letters for ASCII queries and uses Unicode lowercasing for other queries. Body can then match an accented Latin letter by its base letter, as in `café` and `cafe`.
+Title and Body scopes match substrings in the relevant field. Body also matches consecutive complete query words across whitespace such as line wraps. Punctuation around the phrase is fine, so `weight decay` finds `weight` at the end of one line followed by `decay,` on the next. In case-insensitive mode, literal matching folds ASCII letters for ASCII queries and uses Unicode lowercasing for other queries. Body can then match an accented Latin letter by its base letter, as in `café` and `cafe`.
 
-In All fields, results appear in this order.
+In All fields, results appear in this order. Metadata uses the same priorities without the body matches.
 
-1. Literal title matches. For titles the [name generator](../crates/localpaste_core/src/naming/mod.rs) could produce, the whole title must match. For example, `silver-torch` qualifies here for `silver-torch` but a search for `torch` alone gets no title priority.
+1. Literal matches on whole words in the title. For titles the [name generator](../crates/localpaste_core/src/naming/mod.rs) could produce, the whole title must match. For example, `silver-torch` qualifies here for `silver-torch` but a search for `torch` alone gets no title priority.
 2. Exact tag matches.
-3. Literal body matches.
-4. Body matches across whitespace or accent differences.
-5. Other metadata matches.
+3. Substrings inside title words, such as `rag` in `storage notes`, except in generated names.
+4. Literal body matches.
+5. Body matches across whitespace or accent differences.
+6. Other metadata matches.
 
 Within each group, LocalPaste uses metadata scores. It omits derived handles, terms and kind labels when the body matches or case-sensitive mode is enabled. The paste picker builds body excerpts from the same read snapshot used for ranking. See [Find](dev/gui-notes.md#find) for in-editor matching.
 
@@ -180,7 +185,7 @@ Search applies filters before ranking. The search keeps the best rows up to the 
 
 [`preferred_extension`](../crates/localpaste_core/src/detection/extensions.rs) supplies the extension independently of grammar support. Zig, CSV, TSV, JSON Lines, Markdown, reStructuredText, and LaTeX export as `.zig`, `.csv`, `.tsv`, `.jsonl`, `.md`, `.rst`, and `.tex`.
 
-The GUI appends the extension unless the title already ends in it, ignoring case. For Python, `train.PY` stays `train.PY` and `train.v2` becomes `train.v2.py`. With a `.txt` fallback, export preserves any existing suffix, so an undetected `train.py` keeps its name. Export writes the current editor content unchanged.
+The GUI appends the extension unless the title already ends in it, ignoring case. For Python, `train.PY` stays `train.PY` and `train.v2` becomes `train.v2.py`. With a `.txt` fallback, export preserves a suffix consisting of ASCII letters and digits and beginning with a letter, so an undetected `train.py` keeps its name and `llama-3.1 eval notes` becomes `llama-3.1 eval notes.txt`. Export writes the current editor content unchanged.
 
 ## GUI highlight resolution
 

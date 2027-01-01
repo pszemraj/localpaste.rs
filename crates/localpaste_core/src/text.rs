@@ -66,6 +66,9 @@ pub fn find_ascii_case_insensitive_range(content: &str, query_lower: &str) -> Op
 }
 
 /// Treat punctuation beside a phrase as a boundary, keeping identifiers intact.
+///
+/// # Returns
+/// Whether the character separates words in a title or wrapped phrase.
 pub(crate) fn is_word_boundary(ch: char) -> bool {
     !ch.is_alphanumeric() && ch != '_' && !is_combining_mark(ch)
 }

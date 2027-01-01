@@ -122,6 +122,10 @@ pub(crate) fn encode_version_meta_list(items: &[VersionMeta]) -> Result<Vec<u8>,
 ///
 /// # Returns
 /// Whether the edit can share the default snapshot interval.
+///
+/// # Panics
+/// The suffix slices require a common UTF-8 boundary. The prefix counts
+/// only entire matching characters, so both slices start on that boundary.
 pub(super) fn is_insertion(old: &str, new: &str) -> bool {
     if new.len() <= old.len() {
         return false;
