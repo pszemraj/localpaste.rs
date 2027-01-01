@@ -48,7 +48,7 @@ The [HTTP handlers](../crates/localpaste_server/src/handlers/paste.rs), GUI back
 
 | Request | Behavior |
 | --- | --- |
-| `POST /api/paste` | Create a paste from JSON with a required `content` string. Optional fields include `name`, `tags` and [language settings](language-detection.md#detection-flow). |
+| `POST /api/paste` | Create a paste from JSON with a required `content` string. Optional fields include `name`, `tags` and [language settings](language-detection.md#detection-flow). Unknown fields return `422 Unprocessable Entity` without creating a paste. |
 | `GET /api/paste/:id` | Return the full paste, including its body. |
 | `PUT /api/paste/:id` | Apply the supplied fields to the current paste. Unknown fields return `422 Unprocessable Entity` and leave the paste unchanged. An edit and a [folder move](dev/locking-model.md#write-order) can share the same request. |
 | `DELETE /api/paste/:id` | [Permanently delete the paste and its history](storage.md#delete-undo-staging). |

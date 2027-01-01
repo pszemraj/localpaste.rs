@@ -22,6 +22,14 @@ fn assert_meta_only_shape_header(response: &TestResponse) {
 async fn test_paste_lifecycle() {
     let (server, _locks) = setup_test_server();
 
+    let rejected = server
+        .post("/api/paste")
+        .json(&json!({"content": "must not create a paste", "nmae": "misspelled"}))
+        .await;
+    assert_eq!(rejected.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+    let rows: serde_json::Value = server.get("/api/pastes").await.json();
+    assert_eq!(rows, json!([]));
+
     // Create a paste
     let create_response = server
         .post("/api/paste")

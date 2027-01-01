@@ -56,6 +56,7 @@ pub struct RestoreDraft {
 
 /// Request payload for creating a paste.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreatePasteRequest {
     pub content: String,
     pub language: Option<String>,
