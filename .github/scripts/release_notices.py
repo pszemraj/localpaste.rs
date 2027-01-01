@@ -12,6 +12,15 @@ from urllib.request import urlopen
 
 NOTICE_NAME = "THIRD-PARTY-NOTICES.txt"
 LICENSE_NAME = re.compile(r"(licen[cs]es?|copying|copyright|notice|third[-_ ]?party[-_ ]?notices?|ofl|unlicense)(?:$|[-_.])", re.I)
+NESTED_NOTICES = {
+    "epaint_default_fonts": (
+        "fonts/Hack-Regular.txt",
+        "fonts/OFL.txt",
+        "fonts/UFL.txt",
+        "fonts/emoji-icon-font-mit-license.txt",
+    ),
+    "onig_sys": ("oniguruma/COPYING",),
+}
 ORT_VERSION = "1.22.0"
 ORT_REF = "f217402897f40ebba457e2421bc0a4702771968e"
 ORT_SOURCE = f"https://raw.githubusercontent.com/microsoft/onnxruntime/{ORT_REF}"
@@ -44,7 +53,7 @@ def cargo_packages(metadata: dict) -> list[dict]:
 
 
 def license_files(package: dict) -> list[Path]:
-    """Find manifest-declared and conventionally named license files in a crate."""
+    """Find crate licenses and the notices for bundled fonts and native code."""
     root = Path(package["manifest_path"]).parent
     files = set()
     if package["license_file"]:
@@ -58,6 +67,11 @@ def license_files(package: dict) -> list[Path]:
                 files.add(path.resolve())
             elif path.is_dir():
                 files.update(file.resolve() for file in path.rglob("*") if file.is_file())
+    for relative in NESTED_NOTICES.get(package["name"], ()):
+        path = root / relative
+        if not path.is_file():
+            raise ValueError(f"missing bundled notice for {package['name']}: {path}")
+        files.add(path.resolve())
     return sorted(files)
 
 

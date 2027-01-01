@@ -73,6 +73,39 @@ class ReleaseNoticesTests(unittest.TestCase):
             self.assertIn("0xProto font license", notice)
             self.assertIn("emoji font license", notice)
 
+    def test_includes_required_nested_font_and_native_library_notices(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            extras = {
+                "epaint_default_fonts": (
+                    ("fonts/Hack-Regular.txt", "Hack font license"),
+                    ("fonts/OFL.txt", "Noto Emoji font license"),
+                    ("fonts/UFL.txt", "Ubuntu font license"),
+                    ("fonts/emoji-icon-font-mit-license.txt", "Emoji icon font license"),
+                ),
+                "onig_sys": (("oniguruma/COPYING", "Oniguruma license"),),
+            }
+            packages = []
+            for name, notices in extras.items():
+                path = root / name
+                packages.append({"name": name, "version": "0.1.0", "license": "MIT",
+                                 "license_file": None, "manifest_path": str(path / "Cargo.toml"),
+                                 "repository": None})
+                for relative, contents in notices:
+                    notice = path / relative
+                    notice.parent.mkdir(parents=True, exist_ok=True)
+                    notice.write_text(contents)
+            assets, target = root / "assets", "aarch64-apple-darwin"
+            report = release_notices.build_notices(packages, assets, target)
+            for name, notices in extras.items():
+                for relative, contents in notices:
+                    self.assertIn(contents, report)
+                    path = root / name / relative
+                    path.unlink()
+                    with self.assertRaisesRegex(ValueError, f"missing bundled notice for {name}"):
+                        release_notices.build_notices(packages, assets, target)
+                    path.write_text(contents)
+
     def test_pinned_onnx_notices_reject_runtime_version_mismatch(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -41,7 +41,7 @@ rehearsal=$(mktemp -d) &&
 
 Each job builds `localpaste-gui` in release mode. The prepare helper stages it as `localpaste` (`localpaste.exe` on Windows) beside the license and fills the release version into the platform's packager config. After `cargo-packager` builds the installer, the collect helper creates the archive and assigns the [release asset names](../release-gui.md).
 
-The [notice generator](../../.github/scripts/release_notices.py) collects license texts and source links for the target's locked GUI dependencies. It also includes the bundled fonts' licenses and ONNX Runtime's upstream license and notices. The installer and archive both carry `THIRD-PARTY-NOTICES.txt`.
+The [notice generator](../../.github/scripts/release_notices.py) collects license texts and source links for the target's locked GUI dependencies. It includes the bundled font licenses from LocalPaste and egui, the Oniguruma license from `onig_sys`, and ONNX Runtime's upstream license and notices. The installer and archive both carry `THIRD-PARTY-NOTICES.txt`.
 
 Before upload, the Windows job uses administrative extraction to check that the MSI places `localpaste.exe` beside the required runtime DLLs. The Linux job checks the AppImage runtime version, the extracted executable and the desktop entry. The macOS job verifies the DMG image and checks signing when enabled. Each runner launches the packaged payload with a disposable store, waits for a GUI frame and an embedded API response, and then verifies that the process stays alive and the API still responds after two seconds. Linux uses Xvfb.
 
