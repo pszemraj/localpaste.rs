@@ -84,6 +84,25 @@ fn expand_db_path(raw: String, setting: &str) -> Result<String, String> {
             "{setting} contains literal surrounding quotes. Use shell quotes to pass the path, and leave the quote characters out of the value."
         ));
     }
+    // A launcher may pass shell syntax verbatim. Silently treating an
+    // unexpanded home directory as a relative path creates a second store.
+    let root = trimmed.split(['/', '\\']).next().unwrap_or_default();
+    let variable = root
+        .strip_prefix('$')
+        .map(|name| {
+            name.strip_prefix('{')
+                .and_then(|s| s.strip_suffix('}'))
+                .unwrap_or(name)
+        })
+        .or_else(|| root.strip_prefix('%')?.strip_suffix('%'));
+    if variable.is_some_and(|name| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }) {
+        return Err(format!(
+            "{setting} starts with an unexpanded variable ({root}). Expand it in the shell or provide a directory such as ~/LocalPaste."
+        ));
+    }
     Ok(expand_tilde(raw))
 }
 
@@ -292,7 +311,7 @@ fn selected_paste_version_interval_env_key() -> Option<&'static str> {
 
 /// # Returns
 /// The explicit history policy, including zero. Only the unset policy
-/// groups incremental edits while preserving rapid replacements.
+/// groups insertions while preserving rapid removals and replacements.
 pub(crate) fn paste_version_interval_override() -> Option<u64> {
     let key = selected_paste_version_interval_env_key()?;
     match parse_env_number_checked(key, DEFAULT_PASTE_VERSION_INTERVAL_SECS, |_| Ok(())) {
@@ -308,7 +327,7 @@ pub(crate) fn paste_version_interval_override() -> Option<u64> {
 /// permissive env/default semantics.
 ///
 /// # Returns
-/// Minimum interval in seconds. An explicit zero also disables grouping of small edits. Sourced from
+/// Minimum interval in seconds. An explicit zero also disables grouping of insertions. Sourced from
 /// `LOCALPASTE_VERSION_INTERVAL_SECS` when set, with
 /// `LOCALPASTE_PASTE_VERSION_INTERVAL_SECS` as a legacy fallback.
 ///
@@ -322,7 +341,7 @@ pub fn paste_version_interval_secs_from_env_or_default() -> u64 {
 /// Resolve the minimum interval between persisted paste-version snapshots.
 ///
 /// # Returns
-/// Minimum interval in seconds. An explicit zero also disables grouping of small edits. Sourced from
+/// Minimum interval in seconds. An explicit zero also disables grouping of insertions. Sourced from
 /// `LOCALPASTE_VERSION_INTERVAL_SECS` when set, with
 /// `LOCALPASTE_PASTE_VERSION_INTERVAL_SECS` as a legacy fallback.
 ///
@@ -593,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn store_path_settings_reject_literal_shell_quotes() {
+    fn store_path_settings_reject_literal_shell_syntax() {
         let _lock = env_lock().lock().unwrap();
         for value in ["\"/path with spaces/db\"", " '~/LocalPaste' "] {
             let _path = EnvGuard::set("DB_PATH", value);
@@ -605,10 +624,26 @@ mod tests {
                 assert!(result.unwrap_err().contains("literal surrounding quotes"));
             }
         }
-        let name = "LocalPaste user's data";
-        let _path = EnvGuard::set("DB_PATH", name);
-        assert_eq!(db_path_from_env_or_default().unwrap(), name);
-        assert_eq!(db_path_from_env_strict().unwrap(), name);
+        for value in ["$HOME/x", "${HOME}/x", r"%USERPROFILE%\x", "$WORK_DIR"] {
+            let _path = EnvGuard::set("DB_PATH", value);
+            for result in [
+                db_path_from_env_or_default(),
+                db_path_from_env_strict(),
+                resolve_db_path_with_explicit_or_env(Some(value.into()), false),
+            ] {
+                assert!(result.unwrap_err().contains("unexpanded variable"));
+            }
+        }
+        for name in [
+            "LocalPaste user's data",
+            "data/$HOME",
+            "$5 folder",
+            "./$WORK_DIR",
+        ] {
+            let _path = EnvGuard::set("DB_PATH", name);
+            assert_eq!(db_path_from_env_or_default().unwrap(), name);
+            assert_eq!(db_path_from_env_strict().unwrap(), name);
+        }
     }
 
     #[test]
