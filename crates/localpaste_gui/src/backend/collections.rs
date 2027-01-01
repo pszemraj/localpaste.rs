@@ -187,8 +187,6 @@ const SUMMARY_PATTERNS: [(SidebarCollection, SummaryPattern); 4] = [
                 "stderr",
                 "stdout",
                 "error",
-                ".out",
-                ".err",
                 "traceback",
                 "panic",
                 "crash",
@@ -294,15 +292,14 @@ fn summary_matches(item: &PasteSummary, pattern: &SummaryPattern, explicit: bool
     if specific_title {
         return true;
     }
-    if explicit {
-        return item.tags.iter().any(|tag| {
-            tag.split(|ch: char| !ch.is_alphanumeric()).any(|word| {
-                pattern
-                    .tag_needles
-                    .iter()
-                    .any(|needle| word.eq_ignore_ascii_case(needle))
-            })
-        });
+    if explicit || pattern.kind == PasteKind::Log {
+        // A title fragment such as the "log" in "analog" carries no log
+        // evidence. Named log files already matched their suffix above.
+        return (!explicit && contains_keyword(title, pattern.name_needles))
+            || item
+                .tags
+                .iter()
+                .any(|tag| contains_keyword(tag, pattern.tag_needles));
     }
     pattern
         .name_needles
@@ -315,6 +312,15 @@ fn summary_matches(item: &PasteSummary, pattern: &SummaryPattern, explicit: bool
                 .iter()
                 .any(|needle| tag.contains(needle))
         })
+}
+
+/// Whether a title or tag contains one of the supplied whole keywords.
+fn contains_keyword(text: &str, keywords: &[&str]) -> bool {
+    text.split(|ch: char| !ch.is_alphanumeric()).any(|word| {
+        keywords
+            .iter()
+            .any(|keyword| word.eq_ignore_ascii_case(keyword))
+    })
 }
 
 /// Returns whether a summary matches one of the semantic sidebar collections.
@@ -464,6 +470,25 @@ mod tests {
             &item,
             SidebarCollection::Documents
         ));
+
+        item.tags = vec!["blog".into()];
+        for kind in [PasteKind::Short, PasteKind::Other, PasteKind::Code] {
+            item.derived.kind = kind;
+            for title in ["holographic-otter", "analog-badger", "Blog draft"] {
+                item.name = title.into();
+                assert!(
+                    !matches_semantic_collection(&item, SidebarCollection::Logs),
+                    "{kind:?}: {title}"
+                );
+            }
+            for title in ["server log", "deploy.log", "compile-stderr"] {
+                item.name = title.into();
+                assert!(
+                    matches_semantic_collection(&item, SidebarCollection::Logs),
+                    "{kind:?}: {title}"
+                );
+            }
+        }
     }
 
     #[test]
