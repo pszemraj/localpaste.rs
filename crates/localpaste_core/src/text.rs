@@ -65,6 +65,11 @@ pub fn find_ascii_case_insensitive_range(content: &str, query_lower: &str) -> Op
         .map(|start| start..start + needle.len())
 }
 
+/// Treat punctuation beside a phrase as a boundary, keeping identifiers intact.
+pub(crate) fn is_word_boundary(ch: char) -> bool {
+    !ch.is_alphanumeric() && ch != '_' && !is_combining_mark(ch)
+}
+
 /// Find consecutive complete query words separated by any whitespace.
 ///
 /// The fallback applies only to multiword queries after literal matching.
@@ -77,7 +82,7 @@ fn find_whitespace_folded_range(
 ) -> Option<Range<usize>> {
     let mut query_words = query.split_whitespace();
     let first = query_words.next()?;
-    query_words.clone().next()?;
+    let final_word = query_words.next_back()?;
     let words_match = |word: &str, expected: &str| {
         if case_sensitive {
             word == expected
@@ -89,17 +94,31 @@ fn find_whitespace_folded_range(
     };
     let mut words = content.split_whitespace();
     while let Some(word) = words.next() {
+        // Only the outer edges may have extra punctuation. Keep punctuation
+        // supplied in the query, and keep byte ranges in the original text.
+        let word = if first.starts_with(is_word_boundary) {
+            word
+        } else {
+            word.trim_start_matches(is_word_boundary)
+        };
         if !words_match(word, first) {
             continue;
         }
         let mut candidates = words.clone();
-        let mut last = word;
-        if query_words.clone().all(|expected| {
-            candidates.next().is_some_and(|candidate| {
-                last = candidate;
-                words_match(candidate, expected)
-            })
+        if !query_words.clone().all(|expected| {
+            candidates
+                .next()
+                .is_some_and(|candidate| words_match(candidate, expected))
         }) {
+            continue;
+        }
+        let last = candidates.next()?;
+        let last = if final_word.ends_with(is_word_boundary) {
+            last
+        } else {
+            last.trim_end_matches(is_word_boundary)
+        };
+        if words_match(last, final_word) {
             let base = content.as_ptr() as usize;
             return Some(word.as_ptr() as usize - base..last.as_ptr() as usize - base + last.len());
         }

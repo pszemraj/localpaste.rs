@@ -89,6 +89,24 @@ fn paste_search_combines_full_content_and_metadata_derived_matches() {
     assert_eq!(ranked("torch", 2, false), [tagged.id, body.id.clone()]);
     assert_eq!(ranked("torch", 1, true), [body.id]);
     assert_eq!(ranked("SILVER-TORCH", 1, false), [generated.id]);
+
+    let mut tagged = Paste::new("data".into(), "reference".into());
+    tagged.tags.push("rag".into());
+    let partial = Paste::new("notes".into(), "storage notes".into());
+    let word = Paste::new("notes".into(), "RAG guide".into());
+    for paste in [&tagged, &partial, &word] {
+        db.pastes.create(paste).unwrap();
+    }
+    for scope in [SearchScope::All, SearchScope::Metadata] {
+        let hits = db
+            .pastes
+            .search_scoped_with_options("rag", 3, None, None, SearchOptions::default(), scope)
+            .unwrap();
+        assert_eq!(
+            hits.iter().map(|row| &row.id).collect::<Vec<_>>(),
+            [&word.id, &tagged.id, &partial.id]
+        );
+    }
 }
 
 #[test]

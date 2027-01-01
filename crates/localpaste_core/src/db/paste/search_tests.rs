@@ -44,7 +44,7 @@ fn scopes_match_only_their_fields_and_preserve_case_policy() {
     assert_eq!(search("bodyneedle", SearchScope::Metadata, false).len(), 1);
 
     let accent = Paste::new(
-        "Validation results at the Café\n du Port".into(),
+        "Validation results at the Café\n du Port. Try (weight\r\n decay), too.".into(),
         "results".into(),
     );
     db.pastes.create(&accent).unwrap();
@@ -52,7 +52,10 @@ fn scopes_match_only_their_fields_and_preserve_case_policy() {
         let hits = search("cafe du port", scope, false);
         assert_eq!(hits[0].id, accent.id);
         assert!(search("cafe du port", scope, true).is_empty());
+        assert_eq!(search("weight decay", scope, true)[0].id, accent.id);
     }
+    assert!(search("eight decay", SearchScope::Body, false).is_empty());
+    assert!(search("weight dec", SearchScope::Body, false).is_empty());
 }
 
 #[test]

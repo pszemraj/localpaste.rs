@@ -11,8 +11,48 @@ enum MatchQuality {
     Partial,
     BodyPhrase,
     BodyLiteral,
+    TitleSubstring,
     ExactTag,
     TitleLiteral,
+}
+
+/// Prefer a whole title word over an exact tag, and an exact tag over a
+/// substring inside a longer title word. Generated names need a full match.
+fn metadata_quality(meta: &PasteMeta, query: &PreparedQuery<'_>) -> MatchQuality {
+    use crate::text::is_word_boundary;
+    let literal = query.literal.as_ref();
+    let mut quality = MatchQuality::Partial;
+    if contains_search(&meta.name, literal, query.case_sensitive) {
+        let folded;
+        let title = if query.case_sensitive {
+            &meta.name
+        } else {
+            folded = meta.name.to_lowercase();
+            &folded
+        };
+        if title == literal {
+            return MatchQuality::TitleLiteral;
+        }
+        if !crate::naming::is_generated_name(&meta.name) {
+            if title.match_indices(literal).any(|(start, _)| {
+                (start == 0 || title[..start].ends_with(is_word_boundary))
+                    && (start + literal.len() == title.len()
+                        || title[start + literal.len()..].starts_with(is_word_boundary))
+            }) {
+                return MatchQuality::TitleLiteral;
+            }
+            quality = MatchQuality::TitleSubstring;
+        }
+    }
+    if meta
+        .tags
+        .iter()
+        .any(|tag| tag == literal || (!query.case_sensitive && tag.to_lowercase() == literal))
+    {
+        MatchQuality::ExactTag
+    } else {
+        quality
+    }
 }
 
 impl PasteDb {
@@ -111,29 +151,19 @@ impl PasteDb {
                     MatchQuality::TitleLiteral,
                     i32::from(literal_matches(&meta.name)),
                 ),
-                SearchScope::Metadata => {
-                    (MatchQuality::Partial, score_meta_match(&meta, &query, true))
-                }
-                SearchScope::All => {
+                SearchScope::Metadata | SearchScope::All => {
                     let body_quality = body_quality();
                     // A body hit must not be counted again as derived metadata.
                     // With sensitive matching, normalized body terms cannot add hits.
-                    let include_derived = body_quality.is_none() && !query.case_sensitive;
+                    let include_derived = scope == SearchScope::Metadata
+                        || (body_quality.is_none() && !query.case_sensitive);
                     let score = score_meta_match(&meta, &query, include_derived)
                         + i32::from(body_quality.is_some());
-                    let quality = if literal_matches(&meta.name)
-                        && (meta.name == query.literal
-                            || !crate::naming::is_generated_name(&meta.name))
-                    {
-                        MatchQuality::TitleLiteral
-                    } else if meta.tags.iter().any(|tag| {
-                        tag == query.literal.as_ref()
-                            || (!query.case_sensitive && tag.to_lowercase() == query.literal)
-                    }) {
-                        MatchQuality::ExactTag
-                    } else {
-                        body_quality.unwrap_or(MatchQuality::Partial)
-                    };
+                    if score == 0 {
+                        continue;
+                    }
+                    let quality = metadata_quality(&meta, &query)
+                        .max(body_quality.unwrap_or(MatchQuality::Partial));
                     (quality, score)
                 }
             };
