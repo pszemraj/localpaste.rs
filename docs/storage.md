@@ -53,7 +53,7 @@ Create a paste containing `alpha`, replace it with `beta` and save. The current 
 
 A normal edit can archive the outgoing body in the same transaction as the change. It skips empty bodies and text identical to the latest snapshot. Clearing the editor and saving can therefore archive the text you cleared. Replacing the empty body later adds no empty snapshot.
 
-By default, small edits share a five-minute snapshot interval. LocalPaste compares the old and new bodies after removing their common prefix and suffix. Each remaining span must fit in 64 UTF-8 bytes and be shorter than the unchanged text. Removing or replacing two or more whitespace-separated words, making a larger edit or clearing the paste can archive immediately. Every save updates the current paste, even when the previous body gets no separate snapshot.
+By default, contiguous insertions share a five-minute snapshot interval, including appends of any length. A deletion or replacement can archive the previous body immediately. This preserves text when a series of saves removes a block one word or line at a time. Every save updates the current paste, even when the previous body gets no separate snapshot.
 
 Set `LOCALPASTE_VERSION_INTERVAL_SECS=0` to archive every distinct nonempty outgoing body. An explicit positive interval limits all regular edits, including replacements and clears. The interval runs from the latest nonempty snapshot. An empty recovery snapshot leaves that interval unchanged. If the clock moves back, the next edit can archive immediately.
 

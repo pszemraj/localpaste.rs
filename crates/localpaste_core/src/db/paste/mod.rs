@@ -89,7 +89,7 @@ impl PasteDb {
     }
 
     /// Minimum interval for a regular save. Explicit intervals cover every
-    /// edit. By default only short, localized edits share a checkpoint.
+    /// edit. The default allows immediate archival unless the save is an insertion.
     ///
     /// # Returns
     /// Minimum elapsed seconds required between persisted snapshots.
@@ -329,7 +329,7 @@ impl PasteDb {
         let mut dirty = false;
         if let Some((content, language, manual)) = apply_update_request(paste, update) {
             let interval = if self.version_interval_secs.is_none()
-                && super::versioning::is_incremental_edit(&content, &paste.content)
+                && super::versioning::is_insertion(&content, &paste.content)
             {
                 5 * 60
             } else {

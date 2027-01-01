@@ -110,44 +110,34 @@ pub(crate) fn encode_version_meta_list(items: &[VersionMeta]) -> Result<Vec<u8>,
     Ok(bincode::serialize(items)?)
 }
 
-/// Check whether one small contiguous change leaves most of a paste intact.
-/// A short paste replaced wholesale is still a replacement. Compare Unicode
-/// scalars so shared UTF-8 lead bytes cannot disguise a replacement.
+/// Check whether an edit consists of one contiguous insertion.
+///
+/// Group insertions because every previous character stays recoverable in the
+/// current body. A deletion or replacement must preserve the outgoing text
+/// even when it removes one character.
 ///
 /// # Arguments
 /// - `old`: Persisted body.
 /// - `new`: Incoming body.
 ///
 /// # Returns
-/// Whether the edit can share a short-term checkpoint.
-///
-/// # Panics
-/// The prefix offset must be a character boundary in both strings. Counting
-/// only complete, identical characters guarantees this.
-pub(super) fn is_incremental_edit(old: &str, new: &str) -> bool {
-    const MAX_CHANGE: usize = 64;
-    if old.is_empty() || new.is_empty() || old.len().abs_diff(new.len()) > MAX_CHANGE {
+/// Whether the edit can share the default snapshot interval.
+pub(super) fn is_insertion(old: &str, new: &str) -> bool {
+    if new.len() <= old.len() {
         return false;
     }
+    if new.starts_with(old) || new.ends_with(old) {
+        return true;
+    }
+    // Find an offset valid in both bodies. Shared leading UTF-8 bytes
+    // within different characters cannot serve as an insertion boundary.
     let prefix = old
         .chars()
         .zip(new.chars())
         .take_while(|(a, b)| a == b)
         .map(|(ch, _)| ch.len_utf8())
         .sum::<usize>();
-    let suffix = old[prefix..]
-        .chars()
-        .rev()
-        .zip(new[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(ch, _)| ch.len_utf8())
-        .sum::<usize>();
-    let unchanged = prefix + suffix;
-    let changed = old.len().max(new.len()) - unchanged;
-    // A short replacement can still remove an entire command or sentence
-    // inside a long note. Keep those versions even during a typing burst.
-    let removed = &old[prefix..old.len() - suffix];
-    changed <= MAX_CHANGE && changed < unchanged && removed.split_whitespace().nth(1).is_none()
+    new[prefix..].ends_with(&old[prefix..])
 }
 
 /// Returns whether a new version should be persisted.

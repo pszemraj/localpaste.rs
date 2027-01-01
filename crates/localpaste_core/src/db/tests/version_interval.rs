@@ -44,7 +44,7 @@ fn default_history_keeps_rapidly_replaced_bodies_across_reopen() {
 }
 
 #[test]
-fn incremental_edits_keep_older_snapshots_and_archive_the_final_overwrite() {
+fn insertions_keep_older_snapshots_and_archive_the_final_overwrite() {
     let _env = env_lock().lock().unwrap();
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().to_str().unwrap();
@@ -74,6 +74,8 @@ fn incremental_edits_keep_older_snapshots_and_archive_the_final_overwrite() {
     for _ in 0..25 {
         body.insert(6, '🙂');
         edit(&db, &body);
+        body.push_str("The training run will resume from the most recent checkpoint after the worker retries.\n");
+        edit(&db, &body);
     }
     let command = format!("cargo run --example demo\n{body}");
     edit(&db, &command);
@@ -97,6 +99,82 @@ fn incremental_edits_keep_older_snapshots_and_archive_the_final_overwrite() {
                 .content,
             expected
         );
+    }
+}
+
+#[test]
+fn rapid_destructive_edits_preserve_outgoing_text_across_reopen() {
+    let _env = env_lock().lock().unwrap();
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let _interval = EnvGuard::remove("LOCALPASTE_VERSION_INTERVAL_SECS");
+    let _legacy = EnvGuard::remove("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS");
+    let _limit = EnvGuard::remove("LOCALPASTE_VERSION_RETENTION_LIMIT");
+    let db = with_db_init_test_lock(|| Database::new(path).unwrap());
+
+    let words: Vec<_> = (0..=60)
+        .map(|changed| {
+            format!(
+                "Paragraph:\n{}{}",
+                "adjusted ".repeat(changed),
+                "original ".repeat(60 - changed)
+            )
+        })
+        .collect();
+    let csv: Vec<_> = (0..=30)
+        .rev()
+        .map(|rows| {
+            use std::fmt::Write;
+            let mut body = String::from("id,state\n");
+            for id in 0..rows {
+                writeln!(body, "{id},ok").unwrap();
+            }
+            body
+        })
+        .collect();
+    let urls: Vec<_> = ["alpha", "beta", "gamma"]
+        .map(|name| format!("See https://{name}.example for the deployment notes."))
+        .into();
+    // The old character's bytes are a prefix and suffix of different
+    // characters in the replacement. It is not a pure insertion.
+    let unicode = vec![
+        "unicode: \u{0080}".to_string(),
+        "unicode: \u{0081}\u{00c0}".to_string(),
+    ];
+
+    let edits = [words, csv, urls, unicode];
+    let ids: Vec<_> = edits
+        .iter()
+        .map(|bodies| {
+            let initial = Paste::new(bodies[0].clone(), "note".into());
+            db.pastes.create(&initial).unwrap();
+            for body in &bodies[1..] {
+                update_existing_paste(
+                    &db,
+                    &initial.id,
+                    update_request(Some(body), None, None, None),
+                    "apply a deletion or substitution",
+                );
+            }
+            initial.id
+        })
+        .collect();
+    drop(db);
+
+    let db = with_db_init_test_lock(|| Database::new(path).unwrap());
+    for (id, bodies) in ids.iter().zip(edits) {
+        let (last, history) = bodies.split_last().unwrap();
+        assert_eq!(&db.pastes.get(id).unwrap().unwrap().content, last);
+        let versions = db.pastes.list_versions(id, Some(1_000)).unwrap().unwrap();
+        assert_eq!(versions.len(), history.len());
+        for (meta, expected) in versions.iter().zip(history.iter().rev()) {
+            let snapshot = db
+                .pastes
+                .get_version(id, meta.version_id_ms)
+                .unwrap()
+                .unwrap();
+            assert_eq!(&snapshot.content, expected);
+        }
     }
 }
 
