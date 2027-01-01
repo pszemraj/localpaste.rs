@@ -106,14 +106,26 @@ fn discovery_follows_verified_move_and_recovery_copy_reopens() {
         assert!(!old.join("data.redb").exists());
         drop(db);
 
-        check_saved(&stale_config.open_database().unwrap(), id);
+        let external = tempfile::tempdir().unwrap();
+        let _destination =
+            EnvGuard::set("LOCALPASTE_BACKUP_DIR", external.path().to_str().unwrap());
+        let active = stale_config.open_database().unwrap();
+        check_saved(&active, id);
+        let snapshot = active
+            .backup_manager()
+            .unwrap()
+            .create_backup(&active.db)
+            .unwrap();
+        drop(active);
         assert_eq!(config.db_path, stale_config.db_path);
         let restored = old.join("recovered");
         fs::create_dir(&restored).unwrap();
         fs::copy(old.join(RECOVERY), restored.join(REDB_FILE_NAME)).unwrap();
         check_saved(&Database::new(restored.to_str().unwrap()).unwrap(), id);
         fs::rename(new, new.with_file_name("away")).unwrap();
-        assert!(Config::from_env().unwrap_err().contains(RECOVERY));
+        let error = Config::from_env().unwrap_err();
+        assert!(error.contains(RECOVERY), "{error}");
+        assert!(error.contains(&snapshot), "{error}");
     });
 }
 
@@ -149,6 +161,17 @@ fn post_migration_conflict_identifies_an_empty_recreated_cache() {
         let recreated = old.join("recreated");
         drop(Database::new(recreated.to_str().unwrap()).unwrap());
         fs::rename(recreated.join(REDB_FILE_NAME), old.join(REDB_FILE_NAME)).unwrap();
+        let error = Config::from_env().unwrap_err();
+        assert!(error.contains("former cache database is empty"), "{error}");
+        let moved = new.with_file_name("away");
+        fs::rename(new, &moved).unwrap();
+        let error = Config::from_env().unwrap_err();
+        assert!(
+            error.contains("former cache database is empty") && error.contains(RECOVERY),
+            "{error}"
+        );
+        fs::rename(&moved, new).unwrap();
+        fs::rename(old.join(RECOVERY), old.join("archived")).unwrap();
         let error = Config::from_env().unwrap_err();
         assert!(error.contains("former cache database is empty"), "{error}");
         let cached = Database::new(old.to_str().unwrap()).unwrap();

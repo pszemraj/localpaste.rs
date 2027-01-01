@@ -209,11 +209,7 @@ fn select_default_store() -> Result<String, String> {
                     .map_err(|e| format!("Cannot resolve '{}': {e}", dir.display()))
             };
             if has_store(&cached)? && canonical(&cached)? != canonical(&persistent)? {
-                let cache_information = if retired && cache_has_no_rows(&cached) {
-                    " The former cache database is empty. An older LocalPaste may have recreated it after migration."
-                } else {
-                    ""
-                };
+                let cache_information = cache_hint(&cached);
                 return Err(format!(
                     "Found LocalPaste databases in the former cache '{}' and current data directory '{}'.{cache_information} Set DB_PATH to the store you want to open. Neither store was changed.",
                     cached.display(), persistent.display()));
@@ -235,9 +231,23 @@ fn select_default_store() -> Result<String, String> {
             }
         } else if pin.is_some() || retired {
             let backup = if retired { recovery } else { source };
+            // The retired file predates all edits to the destination. Check for
+            // newer backup evidence even when the cache still holds that file.
+            let missing = check_empty_directory(&persistent)
+                .err()
+                .unwrap_or_else(|| format!("Database missing from '{}'.", persistent.display()));
+            let cache = if has_store(&cached)? {
+                format!(
+                    " A separate cache store exists at '{}'.{}",
+                    cached.display(),
+                    cache_hint(&cached)
+                )
+            } else {
+                String::new()
+            };
             return Err(format!(
-                "Database missing from '{}'. Check the previous machine, home directory, or XDG_DATA_HOME and set DB_PATH to your active store if it moved. The migration recovery file at '{}' may be out of date. To inspect it, copy it to a separate directory as data.redb and set DB_PATH to that directory.",
-                persistent.display(), backup.display()
+                "{missing}{cache} Check the previous machine, home directory, or XDG_DATA_HOME and set DB_PATH to your active store if it moved. Look for backups of the migrated store first. The migration recovery file at '{}' may be out of date. To inspect it, copy it to a separate directory as data.redb and set DB_PATH to that directory.",
+                backup.display()
             ));
         } else if has_store(&cached)? {
             return path_string(cached);
@@ -247,6 +257,15 @@ fn select_default_store() -> Result<String, String> {
         }
     }
     path_string(persistent)
+}
+
+#[cfg(unix)]
+fn cache_hint(cache: &Path) -> &'static str {
+    if cache_has_no_rows(cache) {
+        " The former cache database is empty. An older LocalPaste may have recreated it after migration."
+    } else {
+        ""
+    }
 }
 
 /// Describe a recreated cache only when redb can verify the contents read-only.

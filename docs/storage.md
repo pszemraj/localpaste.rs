@@ -4,7 +4,7 @@ LocalPaste keeps pastes, folders, and version history in one redb database under
 
 ## Choosing a database
 
-Set [`DB_PATH`](config_reference.env) to a nonblank directory path to disable automatic migration. Leave it unset to use the platform default. In a shell, write `DB_PATH="/path with spaces/db"` so the shell removes the quotes. For a launcher or settings panel that sets environment values directly, enter the path without surrounding quotes.
+Set [`DB_PATH`](config_reference.env) to a nonblank directory path to disable automatic migration. Leave it unset to use the platform default. In a shell, write `DB_PATH="$HOME/path with spaces/db"` so the shell expands the variable and removes the quotes. For a launcher or settings panel that sets environment values directly, enter an absolute path or use `~/` without surrounding quotes. LocalPaste rejects a literal variable such as `$HOME` in the first path component.
 
 | Platform | Database directory |
 | --- | --- |
@@ -19,8 +19,8 @@ On Linux and macOS, the GUI or standalone server migrates a lone redb store from
 - After an interruption, start the GUI or standalone server again. The temporary hard link `.data.redb.migration-source` identifies the original, so the retry includes later edits to that file. If the original was already retired, startup finishes publishing the prepared copy.
 - If startup reports that it cannot verify the cache database read-only, keep the completed `.data.redb.migrating` file. Follow the error message to open the original with `DB_PATH` set to the cache directory. After checking the data, close the writer and unset `DB_PATH` to retry the move.
 - If the cache disappears or is replaced during a move, startup and CLI discovery can stop with a recovery path. Follow the [backup restore steps](deployment.md#restore-a-backup) with the indicated file (`.data.redb.migrating` in the destination or the source link in the cache) as the snapshot. Keep both directories until you verify the copy. If discovery reports a broken database link, restore its target or set `DB_PATH` to the active store.
-- If the locations contain distinct stores, startup and CLI discovery stop and report both paths. The message identifies an empty recreated cache when the recovery file exists and LocalPaste can verify the cache contents. Set `DB_PATH` to the directory you want to open. For the migrated store, use the path in the table above. Give `lpaste` the same `DB_PATH` for GUI discovery or [set the server URL explicitly](cli-gui-workflows.md#connect-to-the-running-gui).
-- If the migrated store is missing and only the recovery file remains, default startup stops. Check the prior home directory or `XDG_DATA_HOME` first, since `data.redb.before-migration` contains only data from before the move. Apply the [backup restore steps](deployment.md#restore-a-backup) to inspect a copy in a separate directory.
+- If the locations contain distinct stores, startup and CLI discovery stop and report both paths. The message identifies an empty cache when LocalPaste can verify its contents. Set `DB_PATH` to the directory you want to open. For the migrated store, use the path in the table above. Give `lpaste` the same `DB_PATH` for GUI discovery or [set the server URL explicitly](cli-gui-workflows.md#connect-to-the-running-gui).
+- If the migrated store is missing and the recovery file remains, default startup stops and reports any separate cache store and evidence of backups at the destination. Check the prior home directory, `XDG_DATA_HOME` and backups of the migrated store first, since `data.redb.before-migration` contains only data from before the move. Apply the [backup restore steps](deployment.md#restore-a-backup) to inspect a copy in a separate directory.
 
 The GUI shows a dialog if startup cannot select, migrate or open the database.
 
