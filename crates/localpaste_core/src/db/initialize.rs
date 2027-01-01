@@ -35,7 +35,7 @@ pub(super) fn initialize_store(
         .tempdir_in(&guard.db_dir)
         .map_err(redb::StorageError::Io)?;
     let staged = TempPath::from_path(staging.path().join(REDB_FILE_NAME));
-    let database = Database::finish_open(&staged, guard.clone(), create_new_redb(&staged), false)?;
+    let database = Database::finish_open(&staged, guard.clone(), create_new_redb(&staged), None)?;
     // Windows may refuse to rename a file with an open redb handle.
     drop(database);
     sync_file(&staged)?;

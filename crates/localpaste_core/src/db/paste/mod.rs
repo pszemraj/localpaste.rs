@@ -117,7 +117,18 @@ impl PasteDb {
     /// # Errors
     /// Returns an error when storage access, encoding, or commit fails.
     pub fn rebuild_meta_index(&self) -> Result<(), AppError> {
-        let write_txn = self.db.begin_write()?;
+        Self::rebuild_meta_index_for(&self.db)
+    }
+
+    /// Rebuild only derived tables before opening accessors for existing tables.
+    ///
+    /// # Returns
+    /// Success when the indexes and schema marker have committed together.
+    ///
+    /// # Errors
+    /// Returns an error when the transaction or projection rebuild fails.
+    pub(super) fn rebuild_meta_index_for(db: &Connection) -> Result<(), AppError> {
+        let write_txn = db.begin_write()?;
         let rebuilt = {
             let pastes = write_txn.open_table(PASTES)?;
             let previous = write_txn.open_table(PASTES_META)?;
@@ -183,7 +194,7 @@ impl PasteDb {
     pub fn ensure_meta_index_current(&self) -> Result<(), AppError> {
         {
             let read_txn = self.db.begin_read()?;
-            if super::meta_index_schema_current(&read_txn)? {
+            if super::startup_schema::meta_index_schema_current(&read_txn)? {
                 return Ok(());
             }
         }

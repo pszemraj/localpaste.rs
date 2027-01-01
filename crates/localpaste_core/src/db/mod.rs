@@ -12,17 +12,14 @@ pub mod lock;
 /// Paste storage helpers.
 pub mod paste;
 mod publication;
+mod startup_schema;
 /// Typed redb table definitions.
 pub mod tables;
 mod time_util;
 mod transactions;
 mod versioning;
 
-use crate::db::tables::{
-    DELETED_PASTES, DELETED_PASTE_VERSIONS_CONTENT, DELETED_PASTE_VERSIONS_META, FOLDERS,
-    FOLDERS_DELETING, PASTES, PASTES_BY_UPDATED, PASTES_META, PASTES_META_STATE,
-    PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META, REDB_FILE_NAME,
-};
+use crate::db::tables::REDB_FILE_NAME;
 use crate::error::AppError;
 use crate::folder_ops::reconcile_folder_invariants;
 use connection::OpenDatabase;
@@ -290,67 +287,6 @@ pub fn looks_like_legacy_sled_layout(db_dir: &Path) -> Result<bool, AppError> {
     Ok(false)
 }
 
-fn table_exists<K, V>(
-    read_txn: &redb::ReadTransaction,
-    table: redb::TableDefinition<K, V>,
-) -> Result<bool, AppError>
-where
-    K: redb::Key + 'static,
-    V: redb::Value + 'static,
-{
-    match read_txn.open_table(table) {
-        Ok(_) => Ok(true),
-        Err(redb::TableError::TableDoesNotExist(_)) => Ok(false),
-        Err(err) => Err(err.into()),
-    }
-}
-
-fn meta_index_schema_current(read_txn: &redb::ReadTransaction) -> Result<bool, AppError> {
-    let meta_state = match read_txn.open_table(PASTES_META_STATE) {
-        Ok(table) => table,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(false),
-        Err(err) => return Err(err.into()),
-    };
-    let Some(value) = meta_state.get(paste::META_SCHEMA_VERSION_KEY)? else {
-        return Ok(false);
-    };
-    Ok(bincode::deserialize::<u64>(value.value()).ok()
-        == Some(paste::CURRENT_PASTES_META_SCHEMA_VERSION))
-}
-
-fn needs_startup_schema_snapshot(db: &Connection) -> Result<bool, AppError> {
-    let read_txn = db.begin_read()?;
-    if !table_exists(&read_txn, PASTES)? {
-        return Err(AppError::StorageMessage(
-            "Existing database is missing the pastes table. Restore a verified backup to a separate directory.".into(),
-        ));
-    }
-    let required_tables_current = table_exists(&read_txn, PASTES_META)?
-        && table_exists(&read_txn, PASTES_META_STATE)?
-        && table_exists(&read_txn, PASTES_BY_UPDATED)?
-        && table_exists(&read_txn, PASTE_VERSIONS_META)?
-        && table_exists(&read_txn, PASTE_VERSIONS_CONTENT)?
-        && table_exists(&read_txn, DELETED_PASTES)?
-        && table_exists(&read_txn, DELETED_PASTE_VERSIONS_META)?
-        && table_exists(&read_txn, DELETED_PASTE_VERSIONS_CONTENT)?
-        && table_exists(&read_txn, FOLDERS)?
-        && table_exists(&read_txn, FOLDERS_DELETING)?;
-
-    Ok(!required_tables_current || !meta_index_schema_current(&read_txn)?)
-}
-
-fn create_startup_schema_snapshot(db_file: &Path, db: &Connection) -> Result<(), AppError> {
-    let backup_manager = backup::BackupManager::for_startup_repair(db_file);
-    let backup_path = backup_manager.create_backup(db)?;
-    if !backup_path.is_empty() {
-        tracing::info!(
-            "Created startup schema backup before repairing database metadata at {}",
-            backup_path
-        );
-    }
-    Ok(())
-}
-
 /// Create a new database with private file permissions on Unix.
 ///
 /// Opening an existing or partially initialized file is handled separately.
@@ -369,10 +305,10 @@ pub(super) fn create_new_redb(path: &Path) -> Result<OpenDatabase, AppError> {
         options.mode(0o600);
     }
     let file = options.open(path).map_err(|error| {
-        AppError::StorageMessage(format!(
-            "Could not create database '{}': {error}",
-            path.display()
-        ))
+        AppError::storage_io(
+            format_args!("Could not create database '{}'", path.display()),
+            error,
+        )
     })?;
     OpenDatabase::from_file(file, true).inspect_err(|_| {
         if let Err(cleanup) = fs::remove_file(path) {
@@ -694,7 +630,12 @@ impl Database {
     /// Returns an error if the file disappeared, redb refuses it or startup repairs fail.
     pub(crate) fn open_locked(guard: Arc<lock::OwnerLockGuard>) -> Result<Self, AppError> {
         let db_file = guard.db_dir.join(REDB_FILE_NAME);
-        let database = Self::finish_open(&db_file, guard, open_existing_redb(&db_file), true)?;
+        let database = Self::finish_open(
+            &db_file,
+            guard,
+            open_existing_redb(&db_file),
+            Some(startup_schema::create_snapshot),
+        )?;
         database.mark_open_published();
         Ok(database)
     }
@@ -718,14 +659,14 @@ impl Database {
         db_file: &Path,
         guard: Arc<lock::OwnerLockGuard>,
     ) -> Result<Self, AppError> {
-        Self::finish_open(db_file, guard, open_existing_redb(db_file), false)
+        Self::finish_open(db_file, guard, open_existing_redb(db_file), None)
     }
 
     fn finish_open(
         db_file: &Path,
         guard: Arc<lock::OwnerLockGuard>,
         opened: Result<OpenDatabase, AppError>,
-        needs_backup: bool,
+        backup: Option<startup_schema::Backup>,
     ) -> Result<Self, AppError> {
         let db = match opened {
             Ok(db) => Arc::new(Connection::owned(db, db_file, guard.clone())?),
@@ -756,6 +697,12 @@ impl Database {
                 }
             }
             Err(err @ AppError::StorageMessage(_)) => return Err(err),
+            Err(AppError::Database(redb::Error::Io(err))) => {
+                return Err(AppError::storage_io(
+                    format_args!("Could not open database '{}'", db_file.display()),
+                    err,
+                ));
+            }
             Err(err) => {
                 return Err(AppError::StorageMessage(format!(
                     "Could not open database '{}': {err}",
@@ -764,13 +711,8 @@ impl Database {
             }
         };
 
-        if needs_backup && needs_startup_schema_snapshot(db.as_ref())? {
-            create_startup_schema_snapshot(db_file, db.as_ref()).map_err(|err| {
-                AppError::StorageMessage(format!(
-                    "Failed to create startup backup before database schema repair: {}",
-                    err
-                ))
-            })?;
+        if let Some(backup) = backup {
+            startup_schema::prepare_repair(db_file, &db, backup)?;
         }
 
         let folder_txn_lock = Self::shared_folder_txn_lock_for_db(&db)?;

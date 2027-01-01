@@ -212,6 +212,81 @@ fn database_new_creates_backup_before_existing_schema_repair() {
 }
 
 #[test]
+fn full_disk_backup_failure_permits_only_a_projection_upgrade() {
+    let capacity_error: startup_schema::Backup =
+        |_, _| Err(redb::StorageError::Io(ErrorKind::StorageFull.into()).into());
+    let permission_error: startup_schema::Backup =
+        |_, _| Err(redb::StorageError::Io(ErrorKind::PermissionDenied.into()).into());
+    for (table_missing, backup, expect_open) in [
+        (false, capacity_error, true),
+        (true, capacity_error, false),
+        (false, permission_error, false),
+    ] {
+        let (_dir, path) = setup_temp_db_path("store");
+        let db = open_test_database(&path);
+        let paste = Paste::new("original".into(), "kept".into());
+        db.pastes.create(&paste).unwrap();
+        let saved = update_existing_paste(
+            &db,
+            &paste.id,
+            update_request(Some("saved after the edit"), None, None, None),
+            "edit before upgrade",
+        );
+        let mut stale = PasteMeta::from(&saved);
+        stale.name = "stale projection".into();
+        install_stale_meta_projection(&db, [stale], 31);
+        if table_missing {
+            let write = db.db.begin_write().unwrap();
+            assert!(write
+                .delete_table(crate::db::tables::FOLDERS_DELETING)
+                .unwrap());
+            write.commit().unwrap();
+        }
+        drop(db);
+
+        let file = Path::new(&path).join(REDB_FILE_NAME);
+        let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(&path).unwrap());
+        let opened = with_db_init_test_lock(|| {
+            Database::finish_open(&file, guard, open_existing_redb(&file), Some(backup))
+        });
+        if expect_open {
+            let upgraded = opened.unwrap();
+            assert_eq!(upgraded.pastes.list_meta(10, None).unwrap()[0].name, "kept");
+            assert!(upgraded
+                .pastes
+                .get(&paste.id)
+                .unwrap()
+                .is_some_and(|paste| paste.content == saved.content));
+            let version = upgraded
+                .pastes
+                .list_versions(&paste.id, None)
+                .unwrap()
+                .unwrap()[0]
+                .version_id_ms;
+            assert_eq!(
+                upgraded
+                    .pastes
+                    .get_version(&paste.id, version)
+                    .unwrap()
+                    .unwrap()
+                    .content,
+                "original"
+            );
+        } else {
+            let error = opened.err().expect("backup failure must stop startup");
+            assert!(error
+                .to_string()
+                .contains("Failed to create startup backup"));
+            let redb = redb::ReadOnlyDatabase::open(&file).unwrap();
+            assert!(
+                !startup_schema::meta_index_schema_current(&redb.begin_read().unwrap()).unwrap()
+            );
+        }
+        assert!(startup_backup_files(Path::new(&path)).is_empty());
+    }
+}
+
+#[test]
 fn database_new_does_not_backup_current_schema_on_normal_reopen() {
     let (_temp_dir, db_path_str) = setup_temp_db_path("db");
     let db_path = Path::new(&db_path_str).to_path_buf();

@@ -423,7 +423,7 @@ fn backup_order(file_name: &str) -> Option<(u64, u64)> {
 }
 
 fn path_error(action: &str, path: &Path, err: io::Error) -> AppError {
-    AppError::StorageMessage(format!("Failed to {action} {}: {err}", path.display()))
+    AppError::storage_io(format_args!("Failed to {action} {}", path.display()), err)
 }
 
 #[cfg(test)]

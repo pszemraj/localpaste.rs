@@ -176,8 +176,14 @@ mod move_store {
             if default_db_path().map_err(storage)? != config.db_path {
                 return Err(storage(format!("{err}. Set DB_PATH to choose a store.")));
             }
+            let db = Database::open_locked(old_guard).map_err(|opening| {
+                AppError::StorageMessage(format!(
+                    "{err}. Could not continue with '{}': {opening}",
+                    original.display()
+                ))
+            })?;
             tracing::warn!("{err}. Continuing with '{}'", original.display());
-            Database::open_locked(old_guard)
+            Ok(db)
         };
         if original.is_symlink()
             || looks_like_legacy_sled_layout(old)?
@@ -280,7 +286,23 @@ mod move_store {
         }
         // Startup repair can be slow or fail. Keep the original active until
         // this copy has been fully opened and checked.
-        let db = open_staged_copy(&target_path, guard)?;
+        let db = match open_staged_copy(&target_path, Arc::clone(&guard)) {
+            Ok(db) => db,
+            Err(error)
+                if error.is_out_of_space()
+                    && reader.is_some()
+                    && same_migration_file(&source_meta, &original)
+                    && same_migration_file(&source_meta, &pin) =>
+            {
+                // The original still contains every committed change. Free the
+                // failed copy's space before trying to open the original.
+                fs::remove_file(target.join(MIGRATION_COPY)).map_err(storage)?;
+                sync_directory(&target)?;
+                drop((reader, source));
+                return fallback(error);
+            }
+            Err(error) => return Err(error),
+        };
         if !same_migration_file(&source_meta, &original) {
             return Err(storage("Cache database changed before retirement"));
         }
@@ -420,7 +442,9 @@ mod move_store {
         let db = Database::open_staged_migration(&staged, guard)?;
         fs::File::open(&staged)
             .and_then(|file| file.sync_all())
-            .map_err(storage)?;
+            .map_err(|error| {
+                AppError::storage_io(format_args!("Could not sync '{}'", staged.display()), error)
+            })?;
         Ok(db)
     }
 
