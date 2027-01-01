@@ -43,7 +43,7 @@ Each job builds `localpaste-gui` in release mode. The prepare helper stages it a
 
 The [notice generator](../../.github/scripts/release_notices.py) collects license texts and source links for the target's locked GUI dependencies. It also includes the bundled fonts' licenses and ONNX Runtime's upstream license and notices. The installer and archive both carry `THIRD-PARTY-NOTICES.txt`.
 
-Before upload, the Windows job uses administrative extraction to check that the MSI places `localpaste.exe` beside the required runtime DLLs. The Linux job checks the AppImage runtime version, the extracted executable and the desktop entry. The macOS job verifies the DMG image and checks signing when enabled. Each runner launches the packaged payload with a disposable store and waits for a GUI frame and an embedded API response. Linux uses Xvfb.
+Before upload, the Windows job uses administrative extraction to check that the MSI places `localpaste.exe` beside the required runtime DLLs. The Linux job checks the AppImage runtime version, the extracted executable and the desktop entry. The macOS job verifies the DMG image and checks signing when enabled. Each runner launches the packaged payload with a disposable store, waits for a GUI frame and an embedded API response, and then verifies that the process stays alive and the API still responds after two seconds. Linux uses Xvfb.
 
 Look in `dist/stage/<asset-suffix>` for the inputs, `dist/packager/<asset-suffix>` for packager output, and `dist/release/<asset-suffix>` for collected assets. The workflow summary lists the source commit, resolved version, and packager outputs to help match a failure to the relevant files.
 

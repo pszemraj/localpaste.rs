@@ -14,6 +14,9 @@ from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, build_opener
 
 
+STARTUP_STABILITY_SECONDS = 2
+
+
 def first_frame(log: Path) -> bool:
     """Check complete records because the GUI writes while the probe reads."""
     try:
@@ -45,7 +48,7 @@ def check_api(db: Path) -> bool:
 
 
 def wait_for_startup(process: subprocess.Popen, db: Path, frames: Path, timeout: float) -> None:
-    """Wait for both the native window's frame loop and the application backend."""
+    """Wait for GUI and API readiness, then check for immediate startup crashes."""
     deadline = time.monotonic() + timeout
     seen_frame = False
     while time.monotonic() < deadline:
@@ -53,9 +56,20 @@ def wait_for_startup(process: subprocess.Popen, db: Path, frames: Path, timeout:
             raise RuntimeError(f"GUI exited during startup ({process.returncode})")
         seen_frame = seen_frame or first_frame(frames)
         if seen_frame and check_api(db):
-            return
+            break
         time.sleep(0.1)
-    raise RuntimeError(f"GUI startup timed out waiting for {'the API' if seen_frame else 'a GUI frame'}")
+    else:
+        raise RuntimeError(f"GUI startup timed out waiting for {'the API' if seen_frame else 'a GUI frame'}")
+
+    # A process can render and answer once before its startup work finishes.
+    try:
+        process.wait(timeout=STARTUP_STABILITY_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+    else:
+        raise RuntimeError(f"GUI exited shortly after startup ({process.returncode})")
+    if not check_api(db) or process.poll() is not None:
+        raise RuntimeError("GUI or API stopped responding after startup")
 
 
 def smoke(exe: Path, timeout: float) -> None:
@@ -105,7 +119,7 @@ def main() -> None:
     parser.add_argument("executable", type=Path)
     args = parser.parse_args()
     smoke(args.executable, timeout=45)
-    print("Packaged LocalPaste rendered a GUI frame and served its loopback API.")
+    print("Packaged LocalPaste rendered a GUI frame and kept its loopback API running through startup.")
 
 
 if __name__ == "__main__":

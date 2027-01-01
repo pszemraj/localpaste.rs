@@ -81,7 +81,7 @@ def create_crt(root):
 
 
 class GuiStartupTests(unittest.TestCase):
-    def test_smoke_requires_both_complete_gui_frame_and_api_response(self):
+    def test_smoke_requires_a_complete_gui_frame_and_stable_api_response(self):
         with workspace_tempdir() as root:
             frames = root / "frames"
             frames.write_text('{"event": "nav_probe_frame"}')
@@ -93,9 +93,20 @@ class GuiStartupTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "waiting for the API"):
                     release_gui_smoke.wait_for_startup(process, root, frames, timeout=0.01)
             with mock.patch.object(release_gui_smoke, "check_api", return_value=True):
+                process.wait.side_effect = subprocess.TimeoutExpired("localpaste", 2)
                 release_gui_smoke.wait_for_startup(process, root, frames, timeout=1)
+                process.wait.assert_called_once_with(timeout=release_gui_smoke.STARTUP_STABILITY_SECONDS)
+                process.wait.side_effect = None
+                process.returncode = 1
+                with self.assertRaisesRegex(RuntimeError, "exited shortly after startup"):
+                    release_gui_smoke.wait_for_startup(process, root, frames, timeout=1)
                 process.poll.return_value = 1
                 with self.assertRaisesRegex(RuntimeError, "exited during startup"):
+                    release_gui_smoke.wait_for_startup(process, root, frames, timeout=1)
+            process.poll.return_value = None
+            process.wait.side_effect = subprocess.TimeoutExpired("localpaste", 2)
+            with mock.patch.object(release_gui_smoke, "check_api", side_effect=[True, False]):
+                with self.assertRaisesRegex(RuntimeError, "stopped responding after startup"):
                     release_gui_smoke.wait_for_startup(process, root, frames, timeout=1)
 
 
