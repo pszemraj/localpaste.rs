@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, MutexGuard, OnceLock,
     },
 };
 
@@ -21,6 +21,7 @@ use std::{
 pub struct Connection {
     inner: Mutex<Option<Arc<OpenDatabase>>>,
     recovery: Option<Arc<Recovery>>,
+    write_gate: Mutex<()>,
 }
 
 /// Drop redb before releasing its writer lock, even if a transaction outlives its accessor.
@@ -184,6 +185,7 @@ impl Connection {
                 recovery: None,
             }))),
             recovery: None,
+            write_gate: Mutex::new(()),
         }
     }
 
@@ -218,6 +220,7 @@ impl Connection {
         Ok(Self {
             inner: Mutex::new(Some(Arc::new(db))),
             recovery: Some(recovery),
+            write_gate: Mutex::new(()),
         })
     }
 
@@ -249,9 +252,19 @@ impl Connection {
     ///
     /// # Returns
     /// A write transaction that holds the connection until commit or drop.
-    pub fn begin_write(&self) -> Result<WriteTransaction, AppError> {
+    pub fn begin_write(&self) -> Result<WriteTransaction<'_>, AppError> {
+        // redb checks for previous I/O errors before waiting for another
+        // writer. Queue here so a writer checks recovery after that wait.
+        let guard = self
+            .write_gate
+            .lock()
+            .map_err(|_| AppError::StorageMessage("Database write lock poisoned".into()))?;
         let (inner, owner) = self.begin(Database::begin_write)?;
-        Ok(WriteTransaction { inner, owner })
+        Ok(WriteTransaction {
+            inner,
+            owner,
+            _guard: guard,
+        })
     }
 
     /// Close an idle failed handle before accepting the next request.
@@ -340,12 +353,15 @@ impl Deref for ReadTransaction {
 }
 
 /// A write transaction holding a lease until it commits or drops.
-pub struct WriteTransaction {
+pub struct WriteTransaction<'connection> {
     inner: redb::WriteTransaction,
     owner: Arc<OpenDatabase>,
+    // Drop the redb transaction and connection lease before letting queued
+    // writers check whether the database needs to be reopened.
+    _guard: MutexGuard<'connection, ()>,
 }
 
-impl WriteTransaction {
+impl WriteTransaction<'_> {
     /// Make the changes durable before releasing the database lease.
     ///
     /// # Errors
@@ -361,7 +377,7 @@ impl WriteTransaction {
     }
 }
 
-impl Deref for WriteTransaction {
+impl Deref for WriteTransaction<'_> {
     type Target = redb::WriteTransaction;
 
     fn deref(&self) -> &Self::Target {
@@ -517,7 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn next_write_recovers_after_disk_full_without_releasing_owner_lock() {
+    fn concurrent_writes_recover_after_disk_full_without_releasing_owner_lock() {
         let dir = tempfile::TempDir::new().unwrap();
         let db_path = dir.path().to_str().unwrap();
         let (connection, full, _) = faulting_connection(&dir);
@@ -529,11 +545,31 @@ mod tests {
         db.pastes.create(&saved).unwrap();
         let in_flight = db.db.begin_read().unwrap();
         full.store(true, Ordering::SeqCst);
-        assert!(matches!(
-            db.pastes.create(&failed),
-            Err(AppError::Database(redb::Error::Io(error)))
-                if error.kind() == io::ErrorKind::StorageFull
-        ));
+        const WRITERS: usize = 8;
+        let start = std::sync::Barrier::new(WRITERS);
+        std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..WRITERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        db.pastes.create(&failed).unwrap_err()
+                    })
+                })
+                .collect();
+            let mut first_failure = 0;
+            for writer in writers {
+                match writer.join().unwrap() {
+                    AppError::Database(redb::Error::Io(error))
+                        if error.kind() == io::ErrorKind::StorageFull =>
+                    {
+                        first_failure += 1;
+                    }
+                    AppError::Database(redb::Error::PreviousIo) => {}
+                    error => panic!("unexpected write failure: {error}"),
+                }
+            }
+            assert_eq!(first_failure, 1);
+        });
         full.store(false, Ordering::SeqCst);
         assert!(matches!(
             another.pastes.create(&retried),
