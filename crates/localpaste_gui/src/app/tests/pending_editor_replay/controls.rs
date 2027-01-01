@@ -4,6 +4,60 @@ use super::*;
 use crate::app::ui::editor_toolbar::MORE_MENU_LABEL;
 
 #[test]
+fn worker_disconnect_keeps_insertions_available_to_copy_without_replaying_them() {
+    let (mut h, events) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    h.app.create_new_paste();
+    assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::CreatePaste { .. }));
+    one_frame(
+        &mut h.app,
+        &ctx,
+        vec![
+            egui::Event::Text("typed".into()),
+            key_event(egui::Key::Enter, egui::Modifiers::NONE),
+            egui::Event::Paste("pasted".into()),
+            key_event(egui::Key::Backspace, egui::Modifiers::NONE),
+            egui::Event::Ime(egui::ImeEvent::Commit("日本".into())),
+        ],
+    );
+    drop(events);
+    let mut close = egui::RawInput {
+        screen_rect: Some(virtual_editor_focus_support::screen_rect()),
+        ..Default::default()
+    };
+    close
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let output = run_full_update_with_input(&mut h.app, &ctx, close.clone());
+    assert!(output.viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .contains(&egui::ViewportCommand::CancelClose));
+    assert_eq!(h.app.active_snapshot(), "content");
+    assert!(h.app.pending_editor_open.is_none());
+    assert_eq!(h.app.backend_recovery_text, "typed\npasted日本");
+    let output = run_full_update_with_input(&mut h.app, &ctx, close.clone());
+    assert!(output.viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .contains(&egui::ViewportCommand::CancelClose));
+
+    let pos = rendered_label_center(&output, "Copy queued text");
+    one_frame(&mut h.app, &ctx, primary_pointer_events(pos, true));
+    let output = one_frame(&mut h.app, &ctx, primary_pointer_events(pos, false));
+    assert!(output.platform_output.commands.iter().any(
+        |command| matches!(command, egui::OutputCommand::CopyText(text) if text == "typed\npasted日本")
+    ));
+    assert!(h.app.backend_recovery_copied);
+    assert_eq!(h.app.active_snapshot(), "content");
+    let output = run_full_update_with_input(&mut h.app, &ctx, close);
+    assert!(!output.viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .contains(&egui::ViewportCommand::CancelClose));
+}
+
+#[test]
 fn escape_after_palette_find_dismisses_only_find() {
     let (mut h, _events) = make_app_with_event_tx();
     let ctx = egui::Context::default();

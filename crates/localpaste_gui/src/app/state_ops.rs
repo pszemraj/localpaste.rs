@@ -241,7 +241,11 @@ impl LocalPasteApp {
             self.save_failed = true;
             self.notify("Save interrupted. Copy unsaved edits before closing.", None);
         }
-        if self.has_queued_editor_input() {
+        if self
+            .pending_editor_open
+            .as_ref()
+            .is_some_and(|opening| !opening.input_batches.is_empty())
+        {
             self.deferred_close_started_at = None;
             self.notify(
                 "Backend unavailable. Check unsaved input before closing.",
@@ -256,6 +260,7 @@ impl LocalPasteApp {
             .as_ref()
             .is_some_and(|opening| matches!(opening.phase, EditorOpenPhase::Ready(_)))
         {
+            self.recover_disconnected_editor_input();
             self.clear_pending_selection_request();
         }
         let selected_delete_pending = self.selected_delete_transition_active();

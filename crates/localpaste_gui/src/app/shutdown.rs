@@ -24,6 +24,7 @@ impl LocalPasteApp {
             || self.close_has_native_input
             || !self.deferred_discovery_events.is_empty()
             || self.has_queued_editor_input()
+            || self.uncopied_backend_recovery()
     }
 
     /// Handle a native close before draining replies, even on logic-only frames.
@@ -65,7 +66,7 @@ impl LocalPasteApp {
                 "Database backup in progress. Close again once it finishes.",
                 None,
             );
-        } else if !visible || self.repair_has_queued_input() {
+        } else if !visible || self.repair_has_queued_input() || self.uncopied_backend_recovery() {
             // Without a UI pass we cannot replay edits or publish a Cut.
             self.deferred_close_started_at = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -77,6 +78,11 @@ impl LocalPasteApp {
             self.deferred_close_started_at
                 .get_or_insert_with(Instant::now);
         }
+    }
+
+    /// A user-requested copy is needed before closing the only recovery buffer.
+    fn uncopied_backend_recovery(&self) -> bool {
+        !self.backend_recovery_text.is_empty() && !self.backend_recovery_copied
     }
 
     /// Complete a deferred close only after the last live editor pass.

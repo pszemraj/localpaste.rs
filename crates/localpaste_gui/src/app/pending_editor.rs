@@ -650,6 +650,37 @@ impl LocalPasteApp {
         }
     }
 
+    /// Preserve accepted insertions when the target will never load.
+    ///
+    /// The destination and caret are unavailable, so applying the edit
+    /// commands to a different buffer could discard user text.
+    pub(super) fn recover_disconnected_editor_input(&mut self) {
+        let Some(opening) = self.pending_editor_open.take() else {
+            return;
+        };
+        let before = self.backend_recovery_text.len();
+        for batch in opening.input_batches {
+            let events = match batch {
+                EditorInputBatch::Native(events) | EditorInputBatch::Append(events) => events,
+            };
+            for command in commands_from_events(&events, true) {
+                match command {
+                    VirtualInputCommand::InsertText(text)
+                    | VirtualInputCommand::Paste(text)
+                    | VirtualInputCommand::ImeCommit(text) => {
+                        self.backend_recovery_text.push_str(&text);
+                    }
+                    VirtualInputCommand::InsertNewline => self.backend_recovery_text.push('\n'),
+                    VirtualInputCommand::InsertTab => self.backend_recovery_text.push('\t'),
+                    _ => {}
+                }
+            }
+        }
+        if self.backend_recovery_text.len() != before {
+            self.backend_recovery_copied = false;
+        }
+    }
+
     /// Takes one input slice retained with an editor open once its paste has loaded.
     ///
     /// # Returns

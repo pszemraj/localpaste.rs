@@ -208,6 +208,10 @@ pub(crate) struct LocalPasteApp {
     save_request_revision: Option<u64>,
     /// Latest manual Save awaiting an earlier write to this editor.
     queued_save: Option<DraftWrite>,
+    /// Insertions accepted for an editor the disconnected worker never loaded.
+    backend_recovery_text: String,
+    /// Whether the user has requested a clipboard copy of the recovered text.
+    backend_recovery_copied: bool,
     autosave_delay: Duration,
     shortcut_help_open: bool,
     shortcut_help_query: String,

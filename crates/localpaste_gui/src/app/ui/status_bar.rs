@@ -106,6 +106,20 @@ impl LocalPasteApp {
                         self.render_draft_actions(ui);
                         has_primary_item = true;
                     }
+                    if !self.backend_recovery_text.is_empty() {
+                        if has_primary_item {
+                            ui.separator();
+                        }
+                        if ui.button("Copy queued text").on_hover_text(
+                            "Copy the text typed or pasted before the database worker stopped. Corrections and cursor movements are omitted.",
+                        ).clicked() {
+                            self.backend_recovery_copied = true;
+                            self.queue_clipboard_text(self.backend_recovery_text.clone());
+                            self.flush_clipboard_output(ui.ctx());
+                            self.set_status("Copied queued text. Paste it somewhere safe before restarting.");
+                        }
+                        has_primary_item = true;
+                    }
                     if let Some(status) = &self.status {
                         if has_primary_item {
                             ui.separator();
