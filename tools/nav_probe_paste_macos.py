@@ -18,12 +18,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from types import FrameType
 from typing import Any
 
 from nav_probe_common import (
-    read_frames, paste_rows_equal, read_api, read_api_endpoint, read_pastes, wait_for,
-    wait_for_paste_target, wait_for_window_focus,
+    launch_paste_gui, log_paste_result, paste_result, read_frames, read_pastes, seed_paste,
+    terminate, wait_for, wait_for_api, wait_for_paste_target, wait_for_window_focus,
 )
 
 
@@ -47,11 +46,6 @@ def snapshot_query_overlay(
 
 def main() -> None:
     """Run one native paste scenario against an isolated GUI and append its result to the log."""
-    def terminate(signum: int, _frame: FrameType | None) -> None:
-        """Exit with 128 plus the signal number so the cleanup in finally still runs."""
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        raise SystemExit(128 + signum)
     signal.signal(signal.SIGTERM, terminate)
     signal.signal(signal.SIGINT, terminate)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -69,7 +63,6 @@ def main() -> None:
     clipboard = config["clipboard"]
     scratch = Path(tempfile.mkdtemp(prefix="localpaste-paste-"))
     db_path = scratch / "db"
-    address_file = db_path / ".api-addr"
     endpoint = ""
     env = dict(os.environ, DB_PATH=str(db_path), BIND="127.0.0.1:0", ALLOW_PUBLIC_ACCESS="0",
                LOCALPASTE_NAV_PROBE_LOG=str(args.log), LOCALPASTE_NAV_PROBE_SCENARIO=args.scenario)
@@ -97,10 +90,17 @@ def main() -> None:
                "--key-delay-ms", delay_ms, pid=pid or process.pid)
         time.sleep(0.12)
 
-    def native_text(text: str, pid: int | None = None) -> None:
-        """Type text natively into the target process (default: the GUI) and pause briefly."""
-        driver("type", "--text", text, pid=pid or process.pid)
+    def native_text(text: str) -> None:
+        """Type text natively into the GUI and pause briefly."""
+        driver("type", "--text", text, pid=process.pid)
         time.sleep(0.2)
+
+    def native_ready(child: subprocess.Popen, command: str) -> bool:
+        """Poll a native window while its process is still running."""
+        if child.poll() is not None:
+            raise RuntimeError(f"{child.args[0]} exited before {command} with status {child.returncode}")
+        return subprocess.run([str(args.driver), command, "--pid", str(child.pid)],
+                              env=env, capture_output=True).returncode == 0
 
     def start(restart: bool = False, clear_selection: bool = False) -> None:
         """Launch the GUI on the isolated database and wait for its API and native window.
@@ -109,42 +109,23 @@ def main() -> None:
         GUI with no paste selected.
         """
         nonlocal process, endpoint
-        address_file.unlink(missing_ok=True)
         launch_env = dict(env)
         if restart:
             launch_env["LOCALPASTE_NAV_PROBE_SCENARIO"] += "__restart"
         if clear_selection:
             launch_env["LOCALPASTE_NAV_PROBE_CLEAR_SELECTION"] = "1"
-        with stdout_path.open("ab") as stdout:
-            process = subprocess.Popen([str(args.exe)], env=launch_env, stdout=stdout, stderr=stdout)
-        endpoint = wait_for(lambda: read_api_endpoint(process, address_file), "isolated GUI API")
-        def native_ready(command: str) -> bool:
-            """Poll window visibility before trying to activate the GUI."""
-            if process.poll() is not None:
-                raise RuntimeError(f"GUI exited before {command} with status {process.returncode}")
-            return subprocess.run([str(args.driver), command, "--pid", str(process.pid)],
-                                  env=env, capture_output=True).returncode == 0
-        wait_for(lambda: native_ready("visible"), "visible GUI window")
-        wait_for(lambda: native_ready("activate"), "native window activation")
+        process = launch_paste_gui(args.exe, stdout_path, launch_env)
+        endpoint = wait_for_api(process, db_path)
+        wait_for(lambda: native_ready(process, "visible"), "visible GUI window")
+        wait_for(lambda: native_ready(process, "activate"), "native window activation")
         time.sleep(0.5)
 
-    def stop() -> None:
-        """Terminate the GUI process if one is running and wait for it to exit."""
-        nonlocal process
-        if process is not None:
-            if process.poll() is None:
-                process.terminate()
-            process.wait(timeout=10)
-            process = None
-
-    def stop_source() -> None:
-        """Stop only the clipboard fixture process created for this scenario."""
-        nonlocal source
-        if source is not None:
-            if source.poll() is None:
-                source.terminate()
-            source.wait(timeout=10)
-            source = None
+    def stop_child(child: subprocess.Popen | None) -> None:
+        """Wait for a retained child to exit before releasing its resources."""
+        if child is not None:
+            if child.poll() is None:
+                child.terminate()
+            child.wait(timeout=10)
 
     def restore_clipboard() -> None:
         """Restore the saved representations when the fixture still owns the clipboard."""
@@ -180,8 +161,7 @@ def main() -> None:
 
     try:
         start()
-        original = read_api(endpoint, "/api/paste", {"content": scenario["seed"]["text"], "name": "Paste probe original",
-                                      "language": "markdown", "language_is_manual": True, "tags": ["probe"]})
+        original = seed_paste(endpoint, scenario["seed"]["text"])
         # Refresh through the picker and open the actual stored body.
         key(40, "command", "shift")
         native_text(original["name"])
@@ -225,14 +205,7 @@ def main() -> None:
                 [str(args.driver), "clipboard-source", "--path", str(backup), "--text", clipboard],
                 env=env,
             )
-
-            def source_ready() -> bool:
-                if source.poll() is not None:
-                    raise RuntimeError("clipboard fixture process exited")
-                return subprocess.run([str(args.driver), "activate", "--pid", str(source.pid)],
-                                      env=env, capture_output=True).returncode == 0
-
-            wait_for(source_ready, "clipboard fixture window")
+            wait_for(lambda: native_ready(source, "activate"), "clipboard fixture window")
             driver("activate", pid=process.pid)
             leaving = wait_for_paste_target(latest, target)
             key(48, "command")  # Cmd+Tab out; verify actual native foreground.
@@ -255,7 +228,8 @@ def main() -> None:
         if mode == "no_open":
             # Startup normally opens the top row. The gated probe setup clears
             # that selection once, without changing native paste handling.
-            stop()
+            stop_child(process)
+            process = None
             start(clear_selection=True)
             wait_for(lambda: latest()["app"]["selected_id"] is None
                      and any(row.get("value") == "Select a paste from the sidebar."
@@ -277,32 +251,25 @@ def main() -> None:
             ui = snapshot()
         observed = latest()
         rows = read_pastes(endpoint)
-        current_original = next(row for row in rows if row["id"] == original["id"])
         focused_fields = [row.get("value", "") for row in ui if row.get("role") == "AXTextField" and row.get("focused")]
-        result = {
-            "original_content": current_original["content"], "original_name": current_original["name"],
-            "original_tags": current_original["tags"], "count": len(rows),
-            "other_contents": sorted(row["content"] for row in rows if row["id"] != original["id"]),
+        result = paste_result(rows, original["id"], before)
+        result.update({
             "editor_focused": observed["focus"]["virtual_editor"],
             "query": focused_fields[0] if focused_fields else None,
             "before_selected": before["app"]["selected_id"],
-            "before_editor_focused": before["focus"]["virtual_editor"],
-            "before_frame_index": before["frame_index"],
             "switched_away_seen": switched_away, "switched_back_seen": switched_back,
             "precondition_failure": precondition, "db_path": env["DB_PATH"], "endpoint": endpoint,
-            "key_delay_ms": args.key_delay_ms, "api_rows": rows, "native_ui": ui,
-        }
+            "key_delay_ms": args.key_delay_ms, "native_ui": ui,
+        })
         capture_result(result)
         restore_clipboard()
-        stop_source()
+        stop_child(source)
+        source = None
         result["clipboard_restored"] = True
-        stop()
+        stop_child(process)
+        process = None
         start(restart=True)
-        restored = read_pastes(endpoint)
-        result["restart_equal"] = paste_rows_equal(rows, restored, include_timestamps=False)
-        observed.update(event="nav_probe_paste_result", paste=result)
-        with args.log.open("a") as log:
-            log.write(json.dumps(observed) + "\n")
+        log_paste_result(args.log, observed, result, endpoint, include_timestamps=False)
         print(f"paste probe: {args.scenario}; count={len(rows)}; restart_equal={result['restart_equal']}"
               + (f"; precondition_failure={precondition}" if precondition else ""), flush=True)
     finally:
@@ -312,9 +279,9 @@ def main() -> None:
             if saved_clipboard:
                 print(f"Private clipboard backup retained at {backup}", file=sys.stderr)
             try:
-                stop_source()
+                stop_child(source)
             finally:
-                stop()
+                stop_child(process)
                 if not saved_clipboard:
                     shutil.rmtree(scratch)
 

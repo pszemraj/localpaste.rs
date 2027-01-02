@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
 import sys
 import time
@@ -10,9 +11,17 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 DIRECT_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def terminate(signum: int, _frame: FrameType | None) -> None:
+    """Let cleanup finish even if the runner sends another signal."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    raise SystemExit(128 + signum)
 
 
 def wait_for(predicate: Callable[[], Any], description: str, timeout: float = 15) -> Any:
@@ -34,17 +43,29 @@ def read_api(endpoint: str, path: str = "/api/pastes", payload: dict | None = No
         return json.load(response)
 
 
-def read_api_endpoint(process: subprocess.Popen, address_file: Path) -> str | None:
-    """Return the published endpoint once it answers, or raise if the GUI exited."""
-    if process.poll() is not None:
-        raise RuntimeError(f"GUI exited before API readiness with status {process.returncode}")
-    try:
-        endpoint = address_file.read_text().strip()
-        if endpoint and isinstance(read_api(endpoint), list):
-            return endpoint
-    except (FileNotFoundError, urllib.error.URLError):
-        pass
-    return None
+def launch_paste_gui(executable: str | Path, stdout_path: Path, env: dict) -> subprocess.Popen:
+    """Launch with no stale endpoint and return the process for cleanup before polling."""
+    (Path(env["DB_PATH"]) / ".api-addr").unlink(missing_ok=True)
+    with stdout_path.open("ab") as stdout:
+        return subprocess.Popen([str(executable)], env=env, stdout=stdout, stderr=stdout)
+
+
+def wait_for_api(process: subprocess.Popen, db_path: Path) -> str:
+    """Wait for the published endpoint or fail if the GUI exits."""
+    address_file = db_path / ".api-addr"
+
+    def ready() -> str | None:
+        if process.poll() is not None:
+            raise RuntimeError(f"GUI exited before API readiness with status {process.returncode}")
+        try:
+            endpoint = address_file.read_text().strip()
+            if endpoint and isinstance(read_api(endpoint), list):
+                return endpoint
+        except (FileNotFoundError, urllib.error.URLError):
+            pass
+        return None
+
+    return wait_for(ready, "isolated GUI API")
 
 
 def read_pastes(endpoint: str) -> list[dict]:
@@ -52,14 +73,41 @@ def read_pastes(endpoint: str) -> list[dict]:
     return [read_api(endpoint, "/api/paste/" + row["id"]) for row in read_api(endpoint)]
 
 
-def paste_rows_equal(before: list[dict], after: list[dict], *, include_timestamps: bool) -> bool:
-    """Compare records by id with the timestamp policy needed by the scenario."""
+def seed_paste(endpoint: str, text: str) -> dict:
+    """Create the original persisted Markdown paste."""
+    return read_api(endpoint, "/api/paste", {
+        "content": text, "name": "Paste probe original", "tags": ["probe"],
+        "language": "markdown", "language_is_manual": True,
+    })
+
+
+def paste_result(rows: list[dict], original_id: str, before: dict) -> dict:
+    """Describe persisted bodies and focus immediately before native paste."""
+    original = next(row for row in rows if row["id"] == original_id)
+    return {
+        "original_content": original["content"],
+        "original_name": original["name"],
+        "original_tags": original["tags"],
+        "original_language": original["language"],
+        "original_language_is_manual": original["language_is_manual"],
+        "count": len(rows),
+        "other_contents": sorted(row["content"] for row in rows if row["id"] != original_id),
+        "before_editor_focused": before["focus"]["virtual_editor"],
+        "before_frame_index": before["frame_index"],
+        "api_rows": rows,
+    }
+
+
+def log_paste_result(log: Path, observed: dict, result: dict, endpoint: str, *, include_timestamps: bool) -> None:
+    """Compare records after restart and append the completed scenario to the log."""
     def ordered(rows: list[dict]) -> list[dict]:
         if not include_timestamps:
             rows = [{k: v for k, v in row.items() if k not in ("created_at", "updated_at")}
                     for row in rows]
         return sorted(rows, key=lambda row: row["id"])
-    return ordered(before) == ordered(after)
+    result["restart_equal"] = ordered(result["api_rows"]) == ordered(read_pastes(endpoint))
+    with log.open("a") as stream:
+        stream.write(json.dumps(dict(observed, event="nav_probe_paste_result", paste=result)) + "\n")
 
 
 def read_frames(

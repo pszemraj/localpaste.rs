@@ -11,8 +11,8 @@ from pathlib import Path
 
 
 from nav_probe_common import (
-    read_frames, paste_rows_equal, read_api, read_api_endpoint, read_pastes, wait_for,
-    wait_for_paste_target, wait_for_window_focus,
+    launch_paste_gui, log_paste_result, paste_result, read_api, read_frames, read_pastes,
+    seed_paste, terminate, wait_for, wait_for_api, wait_for_paste_target, wait_for_window_focus,
 )
 
 
@@ -50,7 +50,8 @@ def buffer_hash(content):
     return f"{value:016x}"
 
 
-def run(scenario, log, executable, scratch, cleanup):
+def exercise_editor(scenario, log, window, endpoint, original_id, env, cleanup):
+    """Check the unsaved draft, target selection, paste, undo and redo on X11."""
     scenario_id = scenario["id"]
     config = scenario["paste"]
     seed = scenario["seed_text"]
@@ -62,49 +63,16 @@ def run(scenario, log, executable, scratch, cleanup):
     created = expected.get("paste.other_contents", [])
     edited = created[0] if created else expected["paste.original_content"]
     undone = expected["paste.undo_editor_content"]
-    db_path = scratch / "db"
-    address_file = db_path / ".api-addr"
-    gui_log = log.with_suffix(f".{scenario_id}.stdout.log")
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith("LOCALPASTE_NAV_PROBE_")
-           and key not in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "EGUI_INSPECTION")}
-    env.update(DB_PATH=str(db_path), BIND="127.0.0.1:0", ALLOW_PUBLIC_ACCESS="0",
-               AUTO_SAVE_INTERVAL="90000", LOCALPASTE_LINUX_DESKTOP_ENTRY="off",
-               LOCALPASTE_LOG_FILE="", XDG_SESSION_TYPE="x11",
-               LIBGL_ALWAYS_SOFTWARE=os.environ.get("LIBGL_ALWAYS_SOFTWARE", "1"),
-               WGPU_BACKEND=os.environ.get("WGPU_BACKEND", "gl"))
-    for name in ("CONFIG", "CACHE", "DATA", "STATE"):
-        env[f"XDG_{name}_HOME"] = str(scratch / name.lower())
 
-    endpoint = None
-
-    def start(record=False):
-        nonlocal endpoint
-        address_file.unlink(missing_ok=True)
-        launch_env = dict(env)
-        if record:
-            launch_env.update(LOCALPASTE_NAV_PROBE_LOG=str(log),
-                              LOCALPASTE_NAV_PROBE_SCENARIO=scenario_id,
-                              LOCALPASTE_NAV_PROBE_FOCUS_EDITOR="1")
-        with gui_log.open("ab") as stdout:
-            gui = subprocess.Popen([executable], env=launch_env, stdout=stdout, stderr=stdout)
-        cleanup.callback(stop, gui)
-
-        endpoint = wait_for(lambda: read_api_endpoint(gui, address_file), "isolated GUI API")
-        return gui
-
-    def frame_where(predicate):
+    def latest(predicate=None):
         records = read_frames(log, scenario_id)
-        if records and predicate(records[-1]):
+        if records and (predicate is None or predicate(records[-1])):
             return records[-1]
         return None
 
-    def latest():
-        return read_frames(log, scenario_id)[-1]
-
     def focused_body(content):
         expected_hash = buffer_hash(content)
-        return wait_for(lambda: frame_where(lambda frame: frame["focus"]["virtual_editor"]
+        return wait_for(lambda: latest(lambda frame: frame["focus"]["virtual_editor"]
                         and frame["editor"]["buffer_hash"] == expected_hash),
                         f"focused editor containing {content!r}")
 
@@ -120,16 +88,6 @@ def run(scenario, log, executable, scratch, cleanup):
 
         return wait_for(saved, f"persisted {content!r}")
 
-    seed_gui = start()
-    original = read_api(endpoint, "/api/paste", {"content": seed, "name": "Paste probe original", "tags": ["probe"],
-                                  "language": "markdown", "language_is_manual": True})
-    original_id = original["id"]
-    stop(seed_gui)
-
-    # Pin the input-driving GUI and a competing process to one available CPU.
-    os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
-    gui = start(record=True)
-    window = wait_for(lambda: find_window("--pid", str(gui.pid)), "localpaste-gui's X11 window")
     focus(window)
     # The startup focus request can precede native window activation by a frame.
     wait_for_window_focus(log, scenario_id, 0, True)
@@ -181,7 +139,7 @@ def run(scenario, log, executable, scratch, cleanup):
 
     if config["dismiss_help"]:
         xdo("key", "F1")
-        wait_for(lambda: frame_where(lambda frame: frame["app"]["shortcut_help_open"]), "F1 help")
+        wait_for(lambda: latest(lambda frame: frame["app"]["shortcut_help_open"]), "F1 help")
 
     # Send dismissal and paste in one native batch, with no hold or pause between chords.
     before = latest()
@@ -200,31 +158,9 @@ def run(scenario, log, executable, scratch, cleanup):
     observed = focused_body(edited)
     persisted = save(edited, pasted_id)
 
-    stop(gui)
-    start()
-    restored = read_pastes(endpoint)
-    original = next(row for row in persisted if row["id"] == original_id)
-    observed.update(event="nav_probe_paste_result", paste={
-        "original_content": original["content"],
-        "original_name": original["name"],
-        "original_tags": original["tags"],
-        "original_language": original["language"],
-        "original_language_is_manual": original["language_is_manual"],
-        "count": len(persisted),
-        "other_contents": sorted(row["content"] for row in persisted if row["id"] != original_id),
-        "before_editor_focused": before["focus"]["virtual_editor"],
-        "before_frame_index": before["frame_index"],
-        "restart_equal": paste_rows_equal(persisted, restored, include_timestamps=True),
-        "api_rows": persisted,
-        "undo_editor_content": next(row["content"] for row in undo_rows if row["id"] == pasted_id),
-    })
-    with log.open("a") as stream:
-        stream.write(json.dumps(observed) + "\n")
-
-
-def terminate(signum, _frame):
-    # Run the child-process and temporary-directory cleanup on SIGTERM too.
-    raise SystemExit(128 + signum)
+    result = paste_result(persisted, original_id, before)
+    result["undo_editor_content"] = next(row["content"] for row in undo_rows if row["id"] == pasted_id)
+    return observed, result
 
 
 if __name__ == "__main__":
@@ -234,6 +170,36 @@ if __name__ == "__main__":
     log = Path(log_arg)
     try:
         with tempfile.TemporaryDirectory(prefix="nav-paste-") as scratch, ExitStack() as cleanup:
-            run(scenario, log, executable, Path(scratch), cleanup)
+            scratch = Path(scratch)
+            gui_log = log.with_suffix(f".{scenario['id']}.stdout.log")
+            env = {key: value for key, value in os.environ.items()
+                   if not key.startswith("LOCALPASTE_NAV_PROBE_")
+                   and key not in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "EGUI_INSPECTION")}
+            env.update(DB_PATH=str(scratch / "db"), BIND="127.0.0.1:0", ALLOW_PUBLIC_ACCESS="0",
+                       AUTO_SAVE_INTERVAL="90000", LOCALPASTE_LINUX_DESKTOP_ENTRY="off",
+                       LOCALPASTE_LOG_FILE="", XDG_SESSION_TYPE="x11",
+                       LIBGL_ALWAYS_SOFTWARE=os.environ.get("LIBGL_ALWAYS_SOFTWARE", "1"),
+                       WGPU_BACKEND=os.environ.get("WGPU_BACKEND", "gl"))
+            for name in ("CONFIG", "CACHE", "DATA", "STATE"):
+                env[f"XDG_{name}_HOME"] = str(scratch / name.lower())
+
+            def start(**overrides):
+                gui = launch_paste_gui(executable, gui_log, dict(env, **overrides))
+                cleanup.callback(stop, gui)
+                return gui, wait_for_api(gui, scratch / "db")
+
+            seed_gui, endpoint = start()
+            original_id = seed_paste(endpoint, scenario["seed_text"])["id"]
+            stop(seed_gui)
+            # Pin the input-driving GUI and a competing process to one available CPU.
+            os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
+            gui, endpoint = start(LOCALPASTE_NAV_PROBE_LOG=str(log),
+                                  LOCALPASTE_NAV_PROBE_SCENARIO=scenario["id"],
+                                  LOCALPASTE_NAV_PROBE_FOCUS_EDITOR="1")
+            window = wait_for(lambda: find_window("--pid", str(gui.pid)), "localpaste-gui's X11 window")
+            observed, result = exercise_editor(scenario, log, window, endpoint, original_id, env, cleanup)
+            stop(gui)
+            _, endpoint = start()
+            log_paste_result(log, observed, result, endpoint, include_timestamps=True)
     except RuntimeError as error:
         sys.exit(f"{scenario['id']}: {error}. See {log} and the scenario's stdout log.")
