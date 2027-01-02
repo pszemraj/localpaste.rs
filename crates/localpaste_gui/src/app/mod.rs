@@ -401,6 +401,8 @@ struct DraftWrite {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MetadataDraftSnapshot {
+    /// A failed partial write may disarm this timer, but never a later edit's.
+    edit_at: Option<Instant>,
     /// One content reply also acknowledges this metadata patch.
     includes_body: bool,
     name: String,

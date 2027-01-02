@@ -156,7 +156,7 @@ Title, language, Apply, and up to three tag chips share the toolbar with Copy, F
 
 The Properties fields become editable when the selected paste loads. Separate tags with commas. Unquoted tags are trimmed and deduplicated ignoring ASCII case. Use JSON string quotes to preserve exact values. For example, `"New York, NY", CLI, "cli"` keeps all three tags.
 
-The toolbar title commits on `Enter`, blur or Save. While the title or Properties Name has focus, waiting past the autosave delay leaves a half-typed name available to cancel. Body-only autosave still runs. A blank title keeps the saved name and leaves body and tag saves available. Leaving the blank field restores the saved name. `Escape` in the title, Properties Name, or Tags cancels changes since focus or the most recent Save in that field, including a Save waiting for an earlier write. Edits elsewhere stay dirty. See [Auto and pinned languages](../language-detection.md#detection-flow).
+The toolbar title commits on `Enter`, blur or Save. While the title or Properties Name has focus, waiting past the autosave delay leaves a half-typed name available to cancel. Body autosave still runs and includes any accepted language change. The provisional name and staged tags stay editable. A blank title keeps the saved name and leaves body and tag saves available. Leaving the blank field restores the saved name. `Escape` in the title, Properties Name, or Tags cancels changes since focus or the most recent Save in that field, including a Save waiting for an earlier write. Edits elsewhere stay dirty. See [Auto and pinned languages](../language-detection.md#detection-flow).
 
 A click in a text field places its caret before subsequent keystrokes take effect, even when they arrive together.
 

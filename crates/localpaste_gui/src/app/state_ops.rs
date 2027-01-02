@@ -671,7 +671,15 @@ impl LocalPasteApp {
                         }
                         if self.saving_metadata_with_content() {
                             self.metadata_save_in_flight = false;
-                            self.metadata_save_request = None;
+                            // A partial autosave left the provisional name's
+                            // timer running. Blur alone must not retry this body.
+                            if self
+                                .metadata_save_request
+                                .take()
+                                .is_some_and(|sent| self.metadata_edit_at == sent.edit_at)
+                            {
+                                self.metadata_edit_at = None;
+                            }
                             self.refresh_metadata_dirty();
                         }
                         self.save_in_flight = false;

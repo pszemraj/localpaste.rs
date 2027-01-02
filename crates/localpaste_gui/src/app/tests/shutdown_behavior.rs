@@ -46,6 +46,7 @@ fn on_exit_flushes_dirty_content_and_metadata() {
                 }
                 app.save_request_revision = None;
                 app.metadata_save_request = Some(MetadataDraftSnapshot {
+                    edit_at: None,
                     includes_body: false,
                     name: "old-name".into(),
                     language: None,

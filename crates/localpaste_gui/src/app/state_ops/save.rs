@@ -23,41 +23,56 @@ impl LocalPasteApp {
         body: bool,
         metadata: bool,
     ) -> DraftWrite {
-        let revision = body.then(|| self.active_revision());
-        let request = metadata.then(|| {
+        if metadata {
             // Escape tracks the latest Save, even before the worker can accept
             // it. Dispatch must not invalidate a subsequent focus baseline.
             self.metadata_save_generation = self.metadata_save_generation.wrapping_add(1);
-            self.metadata_draft_snapshot(body)
-        });
-        let command = if metadata {
-            // Sending Auto on an unchanged language would clear a new detection
-            // from an earlier content write. Only send a staged choice.
-            let language_changed = self.language_change_pending();
-            CoreCmd::UpdatePasteMeta {
+            return self.metadata_write(
                 id,
-                content: body.then(|| self.draft_for_storage()),
-                name: self.draft_title().map(str::to_owned),
-                language: self
-                    .edit_language
-                    .clone()
-                    .filter(|_| language_changed && self.edit_language_is_manual),
-                language_is_manual: language_changed.then_some(self.edit_language_is_manual),
-                folder_id: None,
-                tags: self.edited_tags(),
-            }
-        } else {
-            debug_assert!(body);
-            CoreCmd::UpdatePasteVirtual {
-                id,
-                content: self.draft_for_storage(),
-            }
-        };
+                self.metadata_draft_snapshot(body),
+                self.draft_title().map(str::to_owned),
+                self.edited_tags(),
+            );
+        }
+        debug_assert!(body);
         DraftWrite {
             epoch: self.active_buffer_epoch,
-            command,
-            revision,
-            metadata: request,
+            command: CoreCmd::UpdatePasteVirtual {
+                id,
+                content: self.draft_for_storage(),
+            },
+            revision: Some(self.active_revision()),
+            metadata: None,
+        }
+    }
+
+    /// Build a metadata patch with the values its reply can acknowledge.
+    fn metadata_write(
+        &self,
+        id: String,
+        request: MetadataDraftSnapshot,
+        name: Option<String>,
+        tags: Option<Vec<String>>,
+    ) -> DraftWrite {
+        // Sending Auto on an unchanged language would clear a new detection
+        // from an earlier content write. Only send a staged choice.
+        let language_changed = self.language_change_pending();
+        DraftWrite {
+            epoch: self.active_buffer_epoch,
+            command: CoreCmd::UpdatePasteMeta {
+                id,
+                content: request.includes_body.then(|| self.draft_for_storage()),
+                name,
+                language: request
+                    .language
+                    .clone()
+                    .filter(|_| language_changed && request.language_is_manual),
+                language_is_manual: language_changed.then_some(request.language_is_manual),
+                folder_id: None,
+                tags,
+            },
+            revision: request.includes_body.then(|| self.active_revision()),
+            metadata: Some(request),
         }
     }
 
@@ -73,7 +88,10 @@ impl LocalPasteApp {
                 self.save_request_revision = None;
                 self.last_edit_at = None;
             }
-            if write.metadata.is_some() {
+            if let Some(sent) = write.metadata {
+                if self.metadata_edit_at == sent.edit_at {
+                    self.metadata_edit_at = None;
+                }
                 self.metadata_dirty = true;
                 self.metadata_save_request = None;
             }
@@ -178,8 +196,14 @@ impl LocalPasteApp {
         {
             ctx.request_repaint_after(wait);
         }
-        if self.metadata_autosave_blocked(ctx) && self.language_and_body_changed() {
-            return;
+        if self.language_and_body_changed() {
+            if InputCombo::active(ctx) == Some(InputCombo::Language) {
+                return;
+            }
+            if self.name_is_provisional(ctx) {
+                self.maybe_autosave_body_and_language();
+                return;
+            }
         }
         self.maybe_autosave_metadata(ctx);
         self.maybe_autosave();
@@ -194,52 +218,68 @@ impl LocalPasteApp {
             && !self.version_ui.history_modal_open
             && !self.nav_probe_seed_active()
             && self.save_block_reason().is_none()
-            && !self.metadata_autosave_blocked(ctx)
+            && InputCombo::active(ctx) != Some(InputCombo::Language)
+            && !self.name_is_provisional(ctx)
         {
             self.save_metadata_now();
         }
     }
 
-    /// Escape can still cancel these edits, so an idle timer cannot commit them.
-    fn metadata_autosave_blocked(&self, ctx: &egui::Context) -> bool {
-        InputCombo::active(ctx) == Some(InputCombo::Language)
-            || (self.draft_title().is_some_and(|name| {
-                self.selected_paste
+    /// Escape can still cancel a focused name edit.
+    fn name_is_provisional(&self, ctx: &egui::Context) -> bool {
+        self.draft_title().is_some_and(|name| {
+            self.selected_paste
+                .as_ref()
+                .is_some_and(|paste| name != paste.name)
+                || self
+                    .metadata_save_request
                     .as_ref()
-                    .is_some_and(|paste| name != paste.name)
-                    || self
-                        .metadata_save_request
-                        .as_ref()
-                        .is_some_and(|sent| name != sent.name)
-            }) && ctx.memory(|memory| {
-                [TITLE_INPUT_ID, PROPERTIES_NAME_INPUT_ID]
-                    .into_iter()
-                    .any(|id| memory.has_focus(egui::Id::new(id)))
-            }))
+                    .is_some_and(|sent| name != sent.name)
+        }) && ctx.memory(|memory| {
+            [TITLE_INPUT_ID, PROPERTIES_NAME_INPUT_ID]
+                .into_iter()
+                .any(|id| memory.has_focus(egui::Id::new(id)))
+        })
     }
 
     /// Dispatches autosave once dirty content has been idle past the autosave delay.
     pub(in crate::app) fn maybe_autosave(&mut self) {
+        if let Some(id) = self.due_content_autosave() {
+            self.dispatch_content_save(id, "Autosave");
+        }
+    }
+
+    /// Persist a body and its accepted language while text fields remain staged.
+    fn maybe_autosave_body_and_language(&mut self) {
+        if self.metadata_save_in_flight || self.queued_save.is_some() {
+            return;
+        }
+        let (Some(id), Some(saved)) = (self.due_content_autosave(), self.selected_paste.as_ref())
+        else {
+            return;
+        };
+        // The reply confirms the persisted name and tags. Keep the text fields'
+        // focus baseline and debounce timer because this write omits their drafts.
+        let mut request = self.metadata_draft_snapshot(true);
+        request.name.clone_from(&saved.name);
+        request.tags_csv = format_tags_csv(&saved.tags);
+        let write = self.metadata_write(id, request, None, None);
+        self.dispatch_draft_write(write, "Autosave");
+    }
+
+    /// Identify the current paste when the body timer can dispatch a write.
+    fn due_content_autosave(&self) -> Option<String> {
         // Keep both the last saved body and the working copy available to Restore.
-        if self.version_ui.history_modal_open || self.nav_probe_seed_active() {
-            return;
+        if self.version_ui.history_modal_open
+            || self.nav_probe_seed_active()
+            || self.save_block_reason().is_some()
+            || self.save_in_flight
+            || self.save_status != SaveStatus::Dirty
+            || self.last_edit_at?.elapsed() < self.autosave_delay
+        {
+            return None;
         }
-        if self.save_block_reason().is_some() {
-            return;
-        }
-        if self.save_in_flight || self.save_status != SaveStatus::Dirty {
-            return;
-        }
-        let Some(last_edit) = self.last_edit_at else {
-            return;
-        };
-        if last_edit.elapsed() < self.autosave_delay {
-            return;
-        }
-        let Some(id) = self.selected_id.clone() else {
-            return;
-        };
-        self.dispatch_content_save(id, "Autosave");
+        self.selected_id.clone()
     }
 
     /// Forces immediate content save dispatch when the current paste is dirty.
@@ -275,9 +315,12 @@ impl LocalPasteApp {
     /// # Returns
     /// True for a newer draft, even if the user changed a field back to its original value.
     pub(in crate::app) fn metadata_request_changed(&self) -> bool {
-        self.metadata_save_request
-            .as_ref()
-            .is_some_and(|sent| *sent != self.metadata_draft_snapshot(sent.includes_body))
+        self.metadata_save_request.as_ref().is_some_and(|sent| {
+            self.edit_name != sent.name
+                || self.edit_language != sent.language
+                || self.edit_language_is_manual != sent.language_is_manual
+                || self.edit_tags != sent.tags_csv
+        })
     }
 
     /// Body history captures the old language, so a language change must travel with the new body.
@@ -343,6 +386,7 @@ impl LocalPasteApp {
 
     fn metadata_draft_snapshot(&self, includes_body: bool) -> MetadataDraftSnapshot {
         MetadataDraftSnapshot {
+            edit_at: self.metadata_edit_at,
             includes_body,
             name: self.edit_name.clone(),
             language: self.edit_language.clone(),
