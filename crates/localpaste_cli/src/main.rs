@@ -15,14 +15,14 @@ mod listing;
 mod new_paste;
 mod output;
 
-use discovery::{api_url_or_exit, request_error, send_or_exit, Connection};
+use discovery::{api_url_or_exit, request_error, Connection};
 #[cfg(test)]
 use discovery::{
     normalize_server, resolve_server, resolve_server_with_source, ServerResolutionSource,
 };
 use output::{
-    ensure_success_or_exit, format_delete_output, format_diff_output, format_equal_output,
-    format_get_output, format_summary_output, format_versions_output, paste_id_and_name,
+    format_delete_output, format_diff_output, format_equal_output, format_get_output,
+    format_summary_output, format_versions_output, paste_id_and_name,
 };
 
 #[derive(Parser)]
@@ -351,21 +351,8 @@ fn classify_command(command: Commands) -> Result<ApiCommand, Shell> {
     }
 }
 
-fn log_timing(timing: bool, label: &str, duration: Duration) {
+fn log_timing_parts(timing: bool, label: &str, request: Duration, parse: Duration) {
     if timing {
-        eprintln!(
-            "[timing] {}: {:.1} ms",
-            label,
-            duration.as_secs_f64() * 1000.0
-        );
-    }
-}
-
-fn log_timing_parts(timing: bool, label: &str, request: Duration, parse: Option<Duration>) {
-    if !timing {
-        return;
-    }
-    if let Some(parse) = parse {
         let total = request + parse;
         eprintln!(
             "[timing] {}: request {:.1} ms, parse {:.1} ms, total {:.1} ms",
@@ -374,8 +361,6 @@ fn log_timing_parts(timing: bool, label: &str, request: Duration, parse: Option<
             parse.as_secs_f64() * 1000.0,
             total.as_secs_f64() * 1000.0
         );
-    } else {
-        log_timing(timing, label, request);
     }
 }
 
@@ -452,27 +437,28 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("Delete would permanently remove paste {id} and its history. Rerun with --yes to apply.");
         std::process::exit(2);
     }
-    let Connection {
-        client,
-        server,
-        source,
-    } = connect()?;
+    let connection = connect()?;
+    let client = &connection.client;
+    let server = &connection.server;
+    let send = async |request, action: &str| {
+        connection
+            .send(request)
+            .await
+            .map_err(|message| format!("{action} failed: {message}"))
+    };
 
     let mut out = io::stdout();
     match command {
         ApiCommand::New { .. } => unreachable!("new handles stdin recovery before dispatch"),
         ApiCommand::Get { id } => {
-            let endpoint = api_url_or_exit(&server, "Get", &["api", "paste", id.as_str()]);
-            let request_start = Instant::now();
-            let res = send_or_exit(client.get(endpoint), "Get", source, server.as_str()).await;
-            let request_elapsed = request_start.elapsed();
-            let res = ensure_success_or_exit(res, "Get").await;
+            let endpoint = api_url_or_exit(server, "Get", &["api", "paste", id.as_str()]);
+            let (res, request_elapsed) = send(client.get(endpoint), "Get").await?;
 
             let parse_start = Instant::now();
             let paste: Value = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
 
-            log_timing_parts(timing, "get", request_elapsed, Some(parse_elapsed));
+            log_timing_parts(timing, "get", request_elapsed, parse_elapsed);
             let output = match format_get_output(&paste, json) {
                 Ok(output) => output,
                 Err(message) => {
@@ -483,11 +469,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             writeln!(out, "{}", output)?;
         }
         ApiCommand::List { limit, all } => {
-            let connection = Connection {
-                client,
-                server,
-                source,
-            };
             let output = listing::list(connection, limit, all, json, timing)
                 .await
                 .map_err(|message| format!("List failed: {message}"))?;
@@ -499,21 +480,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             query,
             case_sensitive,
         } => {
-            let endpoint = api_url_or_exit(&server, "Search", &["api", "search"]);
+            let endpoint = api_url_or_exit(server, "Search", &["api", "search"]);
             let mut request = client.get(endpoint).query(&[("q", query.as_str())]);
             if let Some(case_sensitive) = case_sensitive {
                 request = request.query(&[("case_sensitive", case_sensitive)]);
             }
-            let request_start = Instant::now();
-            let res = send_or_exit(request, "Search", source, server.as_str()).await;
-            let request_elapsed = request_start.elapsed();
-            let res = ensure_success_or_exit(res, "Search").await;
+            let (res, request_elapsed) = send(request, "Search").await?;
 
             let parse_start = Instant::now();
             let pastes: Vec<Value> = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
 
-            log_timing_parts(timing, "search", request_elapsed, Some(parse_elapsed));
+            log_timing_parts(timing, "search", request_elapsed, parse_elapsed);
             let output = match format_summary_output(&pastes, json) {
                 Ok(output) => output,
                 Err(message) => {
@@ -529,21 +507,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             query,
             case_sensitive,
         } => {
-            let endpoint = api_url_or_exit(&server, "Search metadata", &["api", "search", "meta"]);
+            let endpoint = api_url_or_exit(server, "Search metadata", &["api", "search", "meta"]);
             let mut request = client.get(endpoint).query(&[("q", query.as_str())]);
             if let Some(case_sensitive) = case_sensitive {
                 request = request.query(&[("case_sensitive", case_sensitive)]);
             }
-            let request_start = Instant::now();
-            let res = send_or_exit(request, "Search metadata", source, server.as_str()).await;
-            let request_elapsed = request_start.elapsed();
-            let res = ensure_success_or_exit(res, "Search metadata").await;
+            let (res, request_elapsed) = send(request, "Search metadata").await?;
 
             let parse_start = Instant::now();
             let pastes: Vec<Value> = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
 
-            log_timing_parts(timing, "search-meta", request_elapsed, Some(parse_elapsed));
+            log_timing_parts(timing, "search-meta", request_elapsed, parse_elapsed);
             let output = match format_summary_output(&pastes, json) {
                 Ok(output) => output,
                 Err(message) => {
@@ -556,16 +531,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         ApiCommand::Delete { id, .. } => {
-            let endpoint = api_url_or_exit(&server, "Delete", &["api", "paste", id.as_str()]);
-            let request_start = Instant::now();
-            let res =
-                send_or_exit(client.delete(endpoint), "Delete", source, server.as_str()).await;
-            let request_elapsed = request_start.elapsed();
-            let res = ensure_success_or_exit(res, "Delete").await;
+            let endpoint = api_url_or_exit(server, "Delete", &["api", "paste", id.as_str()]);
+            let (res, request_elapsed) = send(client.delete(endpoint), "Delete").await?;
             let parse_start = Instant::now();
             let response: Value = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
-            log_timing_parts(timing, "delete", request_elapsed, Some(parse_elapsed));
+            log_timing_parts(timing, "delete", request_elapsed, parse_elapsed);
 
             let output = match format_delete_output(&id, &response, json) {
                 Ok(output) => output,
@@ -578,25 +549,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         ApiCommand::Versions { id, limit } => {
             let endpoint = api_url_or_exit(
-                &server,
+                server,
                 "Versions",
                 &["api", "paste", id.as_str(), "versions"],
             );
-            let request_start = Instant::now();
-            let res = send_or_exit(
-                client.get(endpoint).query(&[("limit", limit)]),
-                "Versions",
-                source,
-                server.as_str(),
-            )
-            .await;
-            let request_elapsed = request_start.elapsed();
-            let res = ensure_success_or_exit(res, "Versions").await;
+            let (res, request_elapsed) =
+                send(client.get(endpoint).query(&[("limit", limit)]), "Versions").await?;
 
             let parse_start = Instant::now();
             let versions: Vec<Value> = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
-            log_timing_parts(timing, "versions", request_elapsed, Some(parse_elapsed));
+            log_timing_parts(timing, "versions", request_elapsed, parse_elapsed);
 
             let output = match format_versions_output(&versions, json) {
                 Ok(output) => output,
@@ -612,7 +575,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         ApiCommand::GetVersion { id, version_id_ms } => {
             let version_segment = version_id_ms.to_string();
             let endpoint = api_url_or_exit(
-                &server,
+                server,
                 "Get version",
                 &[
                     "api",
@@ -622,16 +585,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     version_segment.as_str(),
                 ],
             );
-            let request_start = Instant::now();
-            let res =
-                send_or_exit(client.get(endpoint), "Get version", source, server.as_str()).await;
-            let request_elapsed = request_start.elapsed();
-            let res = ensure_success_or_exit(res, "Get version").await;
+            let (res, request_elapsed) = send(client.get(endpoint), "Get version").await?;
 
             let parse_start = Instant::now();
             let snapshot: Value = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
-            log_timing_parts(timing, "get-version", request_elapsed, Some(parse_elapsed));
+            log_timing_parts(timing, "get-version", request_elapsed, parse_elapsed);
 
             let output = match format_get_output(&snapshot, json) {
                 Ok(output) => output,
@@ -648,7 +607,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             left_version,
             right_version,
         } => {
-            let endpoint = api_url_or_exit(&server, "Diff", &["api", "diff"]);
+            let endpoint = api_url_or_exit(server, "Diff", &["api", "diff"]);
             let body = DiffRequest {
                 left: DiffRef {
                     paste_id: left_id,
@@ -659,21 +618,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     version_id_ms: right_version,
                 },
             };
-            let request_start = Instant::now();
-            let res = send_or_exit(
-                client.post(endpoint).json(&body),
-                "Diff",
-                source,
-                server.as_str(),
-            )
-            .await;
-            let request_elapsed = request_start.elapsed();
-            let res = ensure_success_or_exit(res, "Diff").await;
+            let (res, request_elapsed) = send(client.post(endpoint).json(&body), "Diff").await?;
 
             let parse_start = Instant::now();
             let diff: DiffResponse = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
-            log_timing_parts(timing, "diff", request_elapsed, Some(parse_elapsed));
+            log_timing_parts(timing, "diff", request_elapsed, parse_elapsed);
 
             let output = match format_diff_output(diff, json) {
                 Ok(output) => output,
@@ -692,7 +642,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             left_version,
             right_version,
         } => {
-            let endpoint = api_url_or_exit(&server, "Equal", &["api", "equal"]);
+            let endpoint = api_url_or_exit(server, "Equal", &["api", "equal"]);
             let body = DiffRequest {
                 left: DiffRef {
                     paste_id: left_id,
@@ -703,21 +653,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     version_id_ms: right_version,
                 },
             };
-            let request_start = Instant::now();
-            let res = send_or_exit(
-                client.post(endpoint).json(&body),
-                "Equal",
-                source,
-                server.as_str(),
-            )
-            .await;
-            let request_elapsed = request_start.elapsed();
-            let res = ensure_success_or_exit(res, "Equal").await;
+            let (res, request_elapsed) = send(client.post(endpoint).json(&body), "Equal").await?;
 
             let parse_start = Instant::now();
             let equal: EqualResponse = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
-            log_timing_parts(timing, "equal", request_elapsed, Some(parse_elapsed));
+            log_timing_parts(timing, "equal", request_elapsed, parse_elapsed);
             let output = match format_equal_output(&equal, json) {
                 Ok(output) => output,
                 Err(message) => {
@@ -745,7 +686,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             let version_segment = version_id_ms.to_string();
             let endpoint = api_url_or_exit(
-                &server,
+                server,
                 label,
                 &[
                     "api",
@@ -756,22 +697,19 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     route,
                 ],
             );
-            let request_start = Instant::now();
             let preview = matches!(action, VersionAction::PreviewHardReset);
             let request = if preview {
                 client.get(endpoint)
             } else {
                 client.post(endpoint)
             };
-            let res = send_or_exit(request, label, source, server.as_str()).await;
-            let request_elapsed = request_start.elapsed();
-            let res = ensure_success_or_exit(res, label).await;
+            let (res, request_elapsed) = send(request, label).await?;
 
             let parse_start = Instant::now();
             let response: Value = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
             let timing_label = if preview { "reset-hard preview" } else { route };
-            log_timing_parts(timing, timing_label, request_elapsed, Some(parse_elapsed));
+            log_timing_parts(timing, timing_label, request_elapsed, parse_elapsed);
 
             if preview {
                 let count = response["snapshots_to_remove"]
@@ -817,7 +755,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let version_segment = version_id_ms.to_string();
             let endpoint = api_url_or_exit(
-                &server,
+                server,
                 "Duplicate version",
                 &[
                     "api",
@@ -829,26 +767,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ],
             );
             let body = serde_json::json!({ "name": name });
-            let request_start = Instant::now();
-            let res = send_or_exit(
-                client.post(endpoint).json(&body),
-                "Duplicate version",
-                source,
-                server.as_str(),
-            )
-            .await;
-            let request_elapsed = request_start.elapsed();
-            let res = ensure_success_or_exit(res, "Duplicate version").await;
+            let (res, request_elapsed) =
+                send(client.post(endpoint).json(&body), "Duplicate version").await?;
 
             let parse_start = Instant::now();
             let paste: Value = res.json().await.map_err(request_error)?;
             let parse_elapsed = parse_start.elapsed();
-            log_timing_parts(
-                timing,
-                "duplicate-version",
-                request_elapsed,
-                Some(parse_elapsed),
-            );
+            log_timing_parts(timing, "duplicate-version", request_elapsed, parse_elapsed);
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&paste)?)?;
             } else {

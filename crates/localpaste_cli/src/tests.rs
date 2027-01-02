@@ -4,7 +4,7 @@ use super::discovery::{
     api_url, default_resolution_connect_hint, discovered_server_from_file_with_reachability,
     matches_api_identity,
 };
-use super::output::test_exports::error_message_for_response;
+use super::output::error_message_for_response;
 use super::{
     format_delete_output, format_diff_output, format_equal_output, format_get_output,
     format_summary_output, normalize_server, paste_id_and_name, quiet_on_closed_stdout,

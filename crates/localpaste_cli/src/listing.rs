@@ -1,7 +1,7 @@
 //! List recent paste metadata or follow all API pages for exports.
 
-use super::discovery::{api_url, request_error, send, Connection};
-use super::output::{ensure_success, format_summary_output};
+use super::discovery::{api_url, request_error, Connection};
+use super::output::format_summary_output;
 use localpaste_core::constants::{
     MAX_PASTE_LIST_PAGE_SIZE, PASTE_LIST_NEXT_CURSOR_HEADER, PASTE_LIST_PAGINATION_HEADER,
     PASTE_LIST_PAGINATION_VERSION,
@@ -31,29 +31,24 @@ pub(super) async fn list(
     json: bool,
     timing: bool,
 ) -> Result<String, String> {
-    let Connection {
-        client,
-        server,
-        source,
-    } = connection;
     let limit = if all {
         MAX_PASTE_LIST_PAGE_SIZE
     } else {
         usize::from(limit)
     };
-    let endpoint = api_url(&server, &["api", "pastes", "meta"])?;
+    let endpoint = api_url(&connection.server, &["api", "pastes", "meta"])?;
     let mut pastes = Vec::new();
     let mut cursor = None;
     let mut seen_cursors = HashSet::new();
     loop {
-        let mut request = client.get(endpoint.clone()).query(&[("limit", limit)]);
+        let mut request = connection
+            .client
+            .get(endpoint.clone())
+            .query(&[("limit", limit)]);
         if let Some(cursor) = cursor.as_deref() {
             request = request.query(&[("cursor", cursor)]);
         }
-        let request_start = Instant::now();
-        let response = send(request, source, &server).await?;
-        let request_elapsed = request_start.elapsed();
-        let response = ensure_success(response).await?;
+        let (response, request_elapsed) = connection.send(request).await?;
 
         let parse_start = Instant::now();
         if all {
@@ -78,7 +73,7 @@ pub(super) async fn list(
             }
         }
         pastes.extend(page);
-        super::log_timing_parts(timing, "list", request_elapsed, Some(parse_start.elapsed()));
+        super::log_timing_parts(timing, "list", request_elapsed, parse_start.elapsed());
         if cursor.is_none() {
             return format_summary_output(&pastes, json);
         }

@@ -2,7 +2,7 @@
 
 use localpaste_core::{DEFAULT_CLI_SERVER_URL, LOCALPASTE_SERVER_HEADER, LOCALPASTE_SERVER_VALUE};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// An HTTP client and the only server selected for this invocation.
 pub(super) struct Connection {
@@ -52,6 +52,46 @@ impl Connection {
             server,
             source,
         })
+    }
+
+    /// Send a request and validate its status before handing off the body.
+    ///
+    /// # Returns
+    /// The successful response and elapsed time through receipt of its headers.
+    ///
+    /// # Errors
+    /// Reports connection details for transport failures and the server message for HTTP errors.
+    pub(super) async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<(reqwest::Response, Duration), String> {
+        let start = Instant::now();
+        let response = request.send().await.map_err(|err| {
+            let connect = err.is_connect();
+            let mut message = request_error(err);
+            if connect {
+                message.push_str(&format!(
+                    "\nCould not connect to '{}' (resolved via {}).",
+                    self.server,
+                    self.source.as_str()
+                ));
+                if let Some(hint) = default_resolution_connect_hint(self.source) {
+                    message.push('\n');
+                    message.push_str(hint);
+                }
+            }
+            message
+        })?;
+        let elapsed = start.elapsed();
+        let status = response.status();
+        if status.is_success() {
+            return Ok((response, elapsed));
+        }
+        let body = response.text().await.unwrap_or_else(|err| {
+            format!("failed to read error response body: {}", request_error(err))
+        });
+        let message = super::output::error_message_for_response(status, &body);
+        Err(format!("({status}): {message}"))
     }
 }
 
@@ -315,65 +355,6 @@ pub(super) fn request_error(err: reqwest::Error) -> String {
         format!("request timed out: {err}")
     } else {
         err.to_string()
-    }
-}
-
-/// Sends a request and adds endpoint resolution details to connection errors.
-///
-/// # Arguments
-/// - `request`: Prepared request to send.
-/// - `source`: How the endpoint was chosen.
-/// - `server`: Resolved endpoint for diagnostics.
-///
-/// # Returns
-/// The HTTP response, regardless of status.
-///
-/// # Errors
-/// Returns the request error text, with a connection hint where applicable.
-pub(super) async fn send(
-    request: reqwest::RequestBuilder,
-    source: ServerResolutionSource,
-    server: &str,
-) -> Result<reqwest::Response, String> {
-    request.send().await.map_err(|err| {
-        let connect = err.is_connect();
-        let mut message = request_error(err);
-        if connect {
-            message.push_str(&format!(
-                "\nCould not connect to '{server}' (resolved via {}).",
-                source.as_str()
-            ));
-            if let Some(hint) = default_resolution_connect_hint(source) {
-                message.push('\n');
-                message.push_str(hint);
-            }
-        }
-        message
-    })
-}
-
-/// Sends a request or exits after reporting the error.
-///
-/// # Arguments
-/// - `request`: Request builder ready to send.
-/// - `action`: User-facing action label for diagnostics.
-/// - `source`: Source used to resolve the server endpoint.
-/// - `server`: Resolved server endpoint string.
-///
-/// # Returns
-/// The HTTP response when the request sends successfully.
-pub(super) async fn send_or_exit(
-    request: reqwest::RequestBuilder,
-    action: &str,
-    source: ServerResolutionSource,
-    server: &str,
-) -> reqwest::Response {
-    match send(request, source, server).await {
-        Ok(response) => response,
-        Err(message) => {
-            eprintln!("{action} failed: {message}");
-            std::process::exit(1);
-        }
     }
 }
 

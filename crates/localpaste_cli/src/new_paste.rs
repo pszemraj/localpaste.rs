@@ -1,7 +1,7 @@
 //! Create a paste without losing consumed stdin when submission fails.
 
-use super::discovery::{api_url, request_error, send, Connection};
-use super::output::{ensure_success, paste_id_and_name};
+use super::discovery::{api_url, request_error, Connection};
+use super::output::paste_id_and_name;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -183,24 +183,18 @@ async fn submit(
     json: bool,
     timing: bool,
 ) -> Result<(String, String), String> {
-    let Connection {
-        client,
-        server,
-        source,
-    } = connection;
-    let endpoint = api_url(&server, &["api", "paste"])?;
+    let endpoint = api_url(&connection.server, &["api", "paste"])?;
     let mut body = serde_json::json!({ "content": content });
     if let Some(name) = name {
         body["name"] = name.into();
     }
-    let request_start = Instant::now();
-    let res = send(client.post(endpoint).json(&body), source, &server).await?;
-    let request_elapsed = request_start.elapsed();
-    let res = ensure_success(res).await?;
+    let (res, request_elapsed) = connection
+        .send(connection.client.post(endpoint).json(&body))
+        .await?;
 
     let parse_start = Instant::now();
     let paste = res.json().await.map_err(request_error)?;
-    super::log_timing_parts(timing, "new", request_elapsed, Some(parse_start.elapsed()));
+    super::log_timing_parts(timing, "new", request_elapsed, parse_start.elapsed());
     let (id, name) = paste_id_and_name(&paste).ok_or("response missing 'id' or 'name' field")?;
     let output = if json {
         serde_json::to_string_pretty(&paste)
