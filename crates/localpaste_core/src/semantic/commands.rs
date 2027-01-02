@@ -633,6 +633,7 @@ pub(crate) enum ShellCheck {
     /// A script or a command with a leading comment or prompt.
     Sequence,
     /// One explicit tool invocation, excluding ambiguous Batch builtins.
+    #[cfg(any(feature = "magika", test))]
     Standalone,
     /// Language detection accepts either form.
     Either,
@@ -641,7 +642,7 @@ pub(crate) enum ShellCheck {
 impl ShellCheck {
     /// Check the bounded script sample or the entire standalone invocation.
     pub(crate) fn matches(self, content: &str) -> bool {
-        if !matches!(self, Self::Standalone) {
+        if matches!(self, Self::Sequence | Self::Either) {
             let sample = complete_line_prefix_by_bytes(content.trim_start(), TEXT_SAMPLE_MAX_BYTES);
             let contextual = sample.starts_with(['#', '$', '%', '>']);
             let sequence = control::shell_lines(sample)
