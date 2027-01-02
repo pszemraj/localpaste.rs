@@ -41,13 +41,13 @@ Use the Git, Rust, and native tools from the [Quick Start](../README.md#quick-st
 
 Releases without Apple signing credentials are unsigned and unnotarized. If macOS blocks the installed app, try opening it once, then choose [**Open Anyway**](https://support.apple.com/en-us/102445) in **System Settings > Privacy & Security**.
 
-For a trusted download, you can also remove the quarantine attribute and reopen the app.
+Use the following commands only for a trusted download. [Verify the package](#verify-a-download) first and adjust the paths to match your installation. To reopen a blocked app, remove its quarantine attribute.
 
 ```sh
 xattr -dr com.apple.quarantine "/Applications/LocalPaste.app"
 ```
 
-If macOS blocks the DMG itself, remove its quarantine attribute and reopen it. Adjust the paths to match your download or installation.
+If macOS blocks the DMG itself, remove the attribute from the downloaded file and reopen it.
 
 ```sh
 xattr -d com.apple.quarantine "$HOME/Downloads/localpaste-<tag>-macos-aarch64.dmg"

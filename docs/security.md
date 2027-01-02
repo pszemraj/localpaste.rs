@@ -2,9 +2,9 @@
 
 ## Default security settings
 
-By default the [API](architecture.md#paste-routes) listens on `127.0.0.1` and accepts cross-origin browser requests from loopback origins on its own port. API handler responses carry Content-Security-Policy, `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`.
+By default the [API](architecture.md#paste-routes) listens on `127.0.0.1`. The default CORS policy allows HTTP or HTTPS origins whose host is loopback and whose port matches the listener. API handler responses carry Content-Security-Policy, `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`.
 
-CORS governs which web pages may read API responses. Anyone who can connect directly can read, change and delete every paste without credentials.
+Browsers enforce CORS for cross-origin requests. Anyone who can connect directly can read, change and delete every paste without credentials.
 
 ## Request size
 

@@ -79,11 +79,11 @@ python -m unittest discover -s .github/scripts -p 'test_*.py'
 python .github/scripts/validate_workflow.py .github/workflows
 ```
 
-Use Python 3.11, PyYAML and `yamllint` to match the workflow's lint job. Bash is required to validate workflows with Bash run blocks. Pass a workflow file or a directory containing workflows.
+Use Python 3.11, PyYAML and `yamllint` to match the workflow's lint job. Bash is required to validate workflows with Bash run blocks. Pass a workflow file or a directory containing workflows. For changes to the navigation runners or contract, run the [probe self-test](gui-notes.md#navigation-probe).
 
 ## Server and CLI smoke test
 
-Build the two debug binaries from the repository root. In a fresh shell, run the Bash or PowerShell example to check that a body search returns the created paste, verify the saved content after restart and confirm deletion. Both use a separate database and an OS-assigned port.
+Build the two debug binaries from the repository root. In a fresh shell, run the Bash or PowerShell example to check that a body search returns the created paste, verify the saved content after restart and confirm that the deletion survives another restart. Both use a separate database and an OS-assigned port.
 
 ```bash
 cargo build -p localpaste_server --bin localpaste
@@ -121,20 +121,37 @@ stop_server() {
   wait "$pid"
   unset pid
 }
-trap 'if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; fi' EXIT
+expect_output() {
+  local expected="$1" actual
+  shift
+  actual=$("$cli" "$@") || exit 1
+  if [[ "$actual" != "$expected" ]]; then
+    printf 'Unexpected output from lpaste %s: %s\n' "$*" "$actual" >&2
+    exit 1
+  fi
+}
+trap 'if [[ -n ${pid:-} ]]; then stop_server; fi' EXIT
+printf 'Smoke test directory: %s\n' "$DB_PATH"
 
 start_server
 printf 'smoke hello' | "$cli" new --name smoke-test
 id=$("$cli" list --limit 1 | awk '{print $1}')
-[[ -n "$id" ]]
-[[ $("$cli" search hello | awk '{print $1}') == "$id" ]]
-[[ $("$cli" get "$id") == "smoke hello" ]]
+hits=$("$cli" search hello | awk '{print $1}')
+if [[ -z "$id" || "$hits" != "$id" ]]; then
+  echo 'Search did not return the created paste' >&2
+  exit 1
+fi
+expect_output "smoke hello" get "$id"
 stop_server
 
 start_server
-[[ $("$cli" get "$id") == "smoke hello" ]]
+expect_output "smoke hello" get "$id"
 "$cli" delete "$id" --yes
-[[ $("$cli" --json list) == '[]' ]]
+expect_output '[]' --json list
+stop_server
+
+start_server
+expect_output '[]' --json list
 stop_server
 )
 ```
@@ -153,7 +170,7 @@ function Invoke-Paste {
     if ($LASTEXITCODE -ne 0) { throw "lpaste failed" }
 }
 
-foreach ($pass in 1, 2) {
+foreach ($pass in 1, 2, 3) {
     $log = Join-Path $env:DB_PATH "server-$pass.log"
     $proc = Start-Process .\target\debug\localpaste.exe -PassThru -NoNewWindow -RedirectStandardOutput $log
     try {
@@ -175,11 +192,9 @@ foreach ($pass in 1, 2) {
             $hits = Invoke-Paste --json search hello | Out-String | ConvertFrom-Json
             if (!$id -or @($hits).Count -ne 1 -or @($hits)[0].id -ne $id) { throw "Search did not return the created paste" }
         }
-        if ((Invoke-Paste get $id | Out-String).Trim() -ne "smoke hello") { throw "Content mismatch" }
-        if ($pass -eq 2) {
-            Invoke-Paste delete $id --yes
-            if ((Invoke-Paste --json list | Out-String).Trim() -ne "[]") { throw "Expected empty list" }
-        }
+        if ($pass -lt 3 -and (Invoke-Paste get $id | Out-String).Trim() -ne "smoke hello") { throw "Content mismatch" }
+        if ($pass -eq 2) { Invoke-Paste delete $id --yes }
+        if ($pass -ge 2 -and (Invoke-Paste --json list | Out-String).Trim() -ne "[]") { throw "Expected empty list" }
     } finally {
         if (!$proc.HasExited) { $proc.Kill() }
         $proc.WaitForExit()
@@ -207,7 +222,7 @@ The default scan covers production bodies. Use `--include-tests` to compare test
 
 The scanner resolves module declarations before standalone roots, so `cfg(test)` propagates through out-of-line modules, `mod.rs` and `#[path]` in any file order. Binaries in `src/bin/*.rs` resolve child modules beside the entrypoint. A file reachable from production stays in scope. The scanner treats `tests/` as relative to `--root` and checks unresolved files conservatively without Cargo target metadata.
 
-Callback paths in recognized attributes such as Clap's `value_parser` and Serde callbacks count as uses. The scanner does not expand procedural macros.
+The scanner counts callback paths in recognized attributes such as Clap's `value_parser` and Serde's `deserialize_with`, including attributes inside `cfg_attr`. The scanner does not expand procedural macros.
 
 - Set both thresholds in `[0.0, 1.0]`, with `--near-miss-threshold` at most `--threshold`. Use positive values for `--k` and `--min-nodes`.
 - Parse errors fail the run even in excluded test files. `--allow-parse-errors` permits partial results if the scan still finds function bodies.

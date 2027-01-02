@@ -4,17 +4,23 @@ Use the standalone server for scripts that need access while the desktop app is 
 
 ## Quick start
 
-Follow the [server installation steps](../README.md#server-and-cli). The examples use the default Cargo binary location on Unix-like systems, `$HOME/.cargo/bin/localpaste`.
-
-Review the [access policy](security.md) before exposing the listener. The server validates the listener settings and binds its socket before opening the database.
+[Install the server and CLI](../README.md#server-and-cli) and review the [access policy](security.md). This Unix example uses the default Cargo binary directory and `lsof`.
 
 ```bash
 mkdir -p ~/.cache/localpaste
-nohup "$HOME/.cargo/bin/localpaste" >> ~/.cache/localpaste/server.log 2>&1 &
-echo $! > ~/.cache/localpaste/localpaste.pid
+BIND=127.0.0.1:38411 nohup "$HOME/.cargo/bin/localpaste" >> ~/.cache/localpaste/server.log 2>&1 &
+localpaste_pid=$!
 ```
 
-Run `lpaste --server http://127.0.0.1:38411 list` to check the default server endpoint even if `LP_SERVER` is set. See [CLI connection options](cli-gui-workflows.md#connect-to-the-running-gui) if another instance is running or you changed the address.
+The server binds the socket before opening the database. In the same shell, confirm that the new process owns the socket and answers requests before saving its PID.
+
+```bash
+lsof -nP -a -p "$localpaste_pid" -iTCP@127.0.0.1:38411 -sTCP:LISTEN &&
+    lpaste --server http://127.0.0.1:38411 list &&
+    echo "$localpaste_pid" > ~/.cache/localpaste/localpaste.pid
+```
+
+If the check fails, inspect `~/.cache/localpaste/server.log`. If startup is still in progress, retry the check. For a port conflict, choose a free port for both commands. For other client settings, see [CLI connection options](cli-gui-workflows.md#connect-to-the-running-gui).
 
 ## Process management
 
@@ -152,7 +158,7 @@ Backups capture saved pastes, folders and version history. The [GUI session file
 
 By default, snapshots accumulate beside `data.redb`. Keep a copy on a separate drive to protect against loss of the original drive. Configuring a [backup directory or retention limit](config_reference.env) starts a managed series under `localpaste-<hash>`. The hash identifies the canonical store path, so moving the store starts a separate series. If `DB_PATH` is a symlink, both GUI backup commands use the directory it pointed to when the database opened.
 
-For example, to take an offline backup and keep up to ten snapshots for this store, stop its writer and substitute your store and backup paths. Use the same settings on the service or GUI to put startup and manual backups in this series.
+To take an offline backup and keep up to ten snapshots for this store, stop its writer and substitute your store and backup paths.
 
 ```bash
 DB_PATH="/path/to/store" \
@@ -162,6 +168,8 @@ localpaste --backup
 ```
 
 Check the printed path for the new snapshot. With retention enabled, the managed subdirectory must be a real directory. Pruning leaves previous adjacent backups, startup repair copies and other stores' snapshots alone. This limit controls whole-database backups. [Version retention](storage.md#version-history-storage) controls the history inside each paste.
+
+Use the same settings on the service or GUI to put startup and manual backups in this series. For a systemd unit, add an `Environment=` entry for each setting in `[Service]`. For a launch agent, use its `EnvironmentVariables` dictionary. For Task Scheduler, use a PowerShell script that sets the variables and launches `localpaste.exe`. Use absolute paths writable by the service account and restart with the updated launch settings.
 
 LocalPaste stages the snapshot in the destination. After committing and closing the snapshot, it [checks the source database](storage.md#durability-and-atomicity) before publishing `data.redb.backup.<unix-timestamp>.redb`. Filename collisions add a numeric field before `.redb`. Filesystems without exclusive rename, such as some exFAT mounts, use an empty reservation followed by a rename of the complete file. Retention ignores empty reservations. A prune failure leaves the newly published file in place and logs a warning. Remove abandoned `.localpaste-backup-*` staging directories or empty reservations only when no backup is running.
 
@@ -213,6 +221,8 @@ The `nohup` example keeps the redirected log file open. Use `copytruncate` to ro
 
 ### Health check
 
+Use the [PID check](#quick-start) to identify the listener. For a periodic check, substitute the listening address below. A connection failure, a timeout or an HTTP error gives a nonzero exit status.
+
 ```bash
-curl -fsS "http://127.0.0.1:38411/api/pastes/meta?limit=1" >/dev/null || echo "Service down"
+curl --noproxy '*' --max-time 5 -fsS "http://127.0.0.1:38411/api/pastes/meta?limit=1" >/dev/null
 ```

@@ -65,10 +65,10 @@ The production-only visibility scan omits sibling tests. The following helpers n
 
 - CLI [discovery tests](../../crates/localpaste_cli/src/tests.rs) use `normalize_server`, `resolve_server_with_source`, `matches_api_identity`, `discovered_server_from_file_with_reachability` and `default_resolution_connect_hint`.
 - [Migration tests](../../crates/localpaste_core/src/config/migration/tests.rs) use `stage_copy`, `open_staged_copy` and `retire_original` to interrupt a move at each durable boundary.
-- GUI [restore tests](../../crates/localpaste_gui/src/app/tests/history_restore.rs) use `rollback_deferred_save_dispatches`, and [worker tests](../../crates/localpaste_gui/src/backend/worker/tests.rs) use `start_backup` to block publication while processing other commands.
+- GUI [worker tests](../../crates/localpaste_gui/src/backend/worker/tests.rs) use `start_backup` to block publication while processing other commands.
 
 Restore and hard reset have distinct HTTP behavior. The [handlers](../../crates/localpaste_server/src/handlers/paste.rs) share locking and error handling in `with_version_mutation`. The AST audit also matches the separate Axum wrappers.
 
 The non-LF regression in [`virtual_editor_behaviors.rs`](../../crates/localpaste_gui/src/app/tests/virtual_editor_behaviors.rs) keeps edit byte offsets, rendered caret geometry, Undo/Redo, typing, and CRLF navigation/selection in one scenario so correct buffer contents cannot hide an invisible caret. Preserve these assertions when reorganizing the test module.
 
-Command lexical helpers live in [`semantic/commands.rs`](../../crates/localpaste_core/src/semantic/commands.rs), and detection calls into them so both paths classify commands the same way. [`detection/tests.rs`](../../crates/localpaste_core/src/detection/tests.rs) keeps the source/prose matrices together so fallback and Magika configurations exercise the same boundaries. The AST visibility suggestion for [`looks_like_python_source`](../../crates/localpaste_core/src/detection/heuristic.rs) is a false positive because [`detection/mod.rs`](../../crates/localpaste_core/src/detection/mod.rs) re-exports it for [`semantic.rs`](../../crates/localpaste_core/src/semantic.rs), so crate visibility is required.
+[`detection/tests.rs`](../../crates/localpaste_core/src/detection/tests.rs) keeps the source and prose cases together so fallback and Magika builds exercise the same [classification rules](../language-detection.md#detection-flow).
