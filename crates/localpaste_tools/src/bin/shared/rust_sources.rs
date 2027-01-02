@@ -6,6 +6,29 @@ use std::{
 };
 use walkdir::WalkDir;
 
+/// # Returns
+/// The working directory for reports and the absolute root to scan.
+///
+/// # Errors
+/// Returns an error when the current directory is unavailable or the requested root is not a directory.
+pub(super) fn resolve_scan_root(root: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let cwd = std::env::current_dir().map_err(|err| err.to_string())?;
+    let directory = cwd.join(root);
+    if !directory.exists() {
+        return Err(format!(
+            "scan root does not exist: {}",
+            normalize_path(root)
+        ));
+    }
+    if !directory.is_dir() {
+        return Err(format!(
+            "scan root must be a directory: {}",
+            normalize_path(root)
+        ));
+    }
+    Ok((cwd, directory))
+}
+
 /// Collect regular Rust source files without descending into the named directories.
 ///
 /// # Arguments
@@ -63,6 +86,13 @@ mod tests {
         std::fs::create_dir(&fixtures).expect("excluded directory");
         std::fs::write(fixtures.join("fixture.rs"), "fn fixture() {}").expect("Rust fixture");
         std::fs::write(root.join("README.md"), "# Outline").expect("non-Rust file");
+        assert!(resolve_scan_root(&root.join("missing"))
+            .unwrap_err()
+            .contains("does not exist"));
+        assert!(resolve_scan_root(&root.join("README.md"))
+            .unwrap_err()
+            .contains("must be a directory"));
+        assert_eq!(resolve_scan_root(root).unwrap().1, root);
         let error = collect_rust_files(root, &["excluded"]).expect_err("empty selection must fail");
         assert!(error.contains("no Rust source files found"));
         assert_eq!(collect_rust_files(root, &[]).unwrap().len(), 1);

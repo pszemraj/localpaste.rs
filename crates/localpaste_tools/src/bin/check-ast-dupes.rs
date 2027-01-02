@@ -33,7 +33,7 @@ mod cli_parsers;
 use cli_parsers::parse_positive_usize;
 #[path = "shared/rust_sources.rs"]
 mod rust_sources;
-use rust_sources::{collect_rust_files, normalize_path};
+use rust_sources::{collect_rust_files, normalize_path, resolve_scan_root};
 
 const EXCLUDED_DIRS: &[&str] = &["target", ".git"];
 
@@ -151,20 +151,7 @@ fn run(args: Args) -> Result<(), String> {
         return Err("--min-nodes must be greater than zero".to_string());
     }
 
-    let cwd = std::env::current_dir().map_err(|err| err.to_string())?;
-    let scan_root = cwd.join(&args.root);
-    if !scan_root.exists() {
-        return Err(format!(
-            "scan root does not exist: {}",
-            normalize_path(args.root.as_path())
-        ));
-    }
-    if !scan_root.is_dir() {
-        return Err(format!(
-            "scan root must be a directory: {}",
-            normalize_path(args.root.as_path())
-        ));
-    }
+    let (cwd, scan_root) = resolve_scan_root(&args.root)?;
 
     // Read module declarations before filtering tests so out-of-line helpers
     // inherit the same test-only context as their declaring module.

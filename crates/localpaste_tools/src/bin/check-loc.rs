@@ -10,7 +10,7 @@ mod cli_parsers;
 use cli_parsers::parse_positive_usize;
 #[path = "shared/rust_sources.rs"]
 mod rust_sources;
-use rust_sources::{collect_rust_files, normalize_path};
+use rust_sources::{collect_rust_files, normalize_path, resolve_scan_root};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -74,20 +74,7 @@ fn run(args: Args) -> Result<(), String> {
         return Err("--warn-lines must be less than or equal to --max-lines".to_string());
     }
 
-    let current_dir = std::env::current_dir().map_err(|err| err.to_string())?;
-    let root = current_dir.join(&args.root);
-    if !root.exists() {
-        return Err(format!(
-            "scan root does not exist: {}",
-            normalize_path(&args.root)
-        ));
-    }
-    if !root.is_dir() {
-        return Err(format!(
-            "scan root must be a directory: {}",
-            normalize_path(&args.root)
-        ));
-    }
+    let (current_dir, root) = resolve_scan_root(&args.root)?;
 
     let exception_map = load_exception_map(&current_dir, &args.exceptions_file)?;
     let files = collect_rust_files(&root, &[])?;
