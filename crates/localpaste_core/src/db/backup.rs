@@ -6,7 +6,7 @@ use super::tables::{
     FOLDERS_DELETING, PASTES, PASTES_BY_UPDATED, PASTES_META, PASTES_META_STATE,
     PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META, REDB_FILE_NAME,
 };
-use super::time_util::unix_timestamp_seconds;
+use super::time_util::duration_since_epoch;
 use super::{lock::OwnerLockGuard, Connection, Database, ReadTransaction};
 use crate::error::AppError;
 use redb::ReadableTable;
@@ -249,7 +249,7 @@ impl BackupManager {
         drop(source_read);
 
         let backup_path =
-            self.publish_backup(staged, unix_timestamp_seconds(SystemTime::now())?)?;
+            self.publish_backup(staged, duration_since_epoch(SystemTime::now())?.as_secs())?;
         if let Some(limit) = self.retention_limit {
             if let Err(err) = self.prune_backups(limit.get(), &backup_path) {
                 tracing::warn!(path = %self.backup_dir.display(), "Could not apply backup retention: {err}");
@@ -428,7 +428,7 @@ fn path_error(action: &str, path: &Path, err: io::Error) -> AppError {
 
 #[cfg(test)]
 mod tests {
-    use super::{unix_timestamp_seconds, BackupManager, Connection, REDB_FILE_NAME};
+    use super::{duration_since_epoch, BackupManager, Connection, REDB_FILE_NAME};
     use crate::db::lock::acquire_owner_lock_for_lifetime;
     use crate::db::paste::{CURRENT_PASTES_META_SCHEMA_VERSION, META_SCHEMA_VERSION_KEY};
     use crate::db::tables::{
@@ -449,12 +449,16 @@ mod tests {
 
     #[test]
     fn backup_timestamp_reports_error_for_pre_epoch_clock() {
+        let elapsed = Duration::from_millis(1_234);
+        let duration = duration_since_epoch(UNIX_EPOCH + elapsed).expect("post-epoch clock");
+        assert_eq!(duration.as_secs(), 1);
+        assert_eq!(duration.as_millis(), 1_234);
         let pre_epoch = UNIX_EPOCH - Duration::from_secs(1);
-        let err = unix_timestamp_seconds(pre_epoch).expect_err("pre-epoch time should fail");
+        let err = duration_since_epoch(pre_epoch).expect_err("pre-epoch time should fail");
         match err {
             AppError::StorageMessage(message) => {
                 assert!(
-                    message.contains("Failed to compute backup timestamp"),
+                    message.contains("Failed to compute database timestamp"),
                     "unexpected error: {}",
                     message
                 );

@@ -8,7 +8,7 @@ use super::tables::{
 use super::transactions::{apply_folder_count_transition, FolderTxnGuard, TransactionOps};
 use super::Database;
 use crate::db::paste::{deserialize_paste, reverse_timestamp_key, write_paste_rows};
-use crate::db::time_util::unix_timestamp_millis;
+use crate::db::time_util::duration_since_epoch;
 use crate::db::versioning::{decode_version_meta_list, encode_version_meta_list};
 use crate::error::AppError;
 use crate::models::paste::{DeletedPasteRecord, Paste};
@@ -261,7 +261,9 @@ impl TransactionOps {
         undo_token: &str,
     ) -> Result<Option<Paste>, AppError> {
         let _folder_guard = Self::acquire_folder_txn_guard(db)?;
-        let now_ms = unix_timestamp_millis(SystemTime::now())?;
+        let now_ms = duration_since_epoch(SystemTime::now())?
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
         let write_txn = db.db.begin_write()?;
         let restored = {
             let mut pastes = write_txn.open_table(PASTES)?;
