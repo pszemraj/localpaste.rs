@@ -1,9 +1,6 @@
 //! Value omission for recognized credential syntax in derived metadata.
 
-use super::{
-    commands, extract_config_handle, extract_terms, formats, sample_prefix,
-    synthesize_handle_from_terms, truncate_chars, DerivedMeta, PasteKind, MAX_HANDLE_CHARS,
-};
+use super::{commands, extract_config_handle, formats, sample_prefix, DerivedMeta, PasteKind};
 use std::borrow::Cow;
 
 /// A bounded sample with credential values removed and their names retained.
@@ -56,21 +53,14 @@ impl CredentialSample<'_> {
             &self.keys
         };
 
-        let terms = extract_terms(&keys.join(" "), None);
         let handle = commands::extract_command_handle(sample)
             .filter(|handle| {
                 handle.split_once(' ').is_some_and(|(command, key)| {
                     matches!(command, "set" | "export") && keys.contains(&key)
                 })
             })
-            .or(config_handle)
-            .map(|handle| truncate_chars(&handle, MAX_HANDLE_CHARS))
-            .or_else(|| synthesize_handle_from_terms(&terms));
-        Some(DerivedMeta {
-            kind,
-            handle,
-            terms,
-        })
+            .or(config_handle);
+        Some(DerivedMeta::from_assignment_keys(kind, keys, handle))
     }
 }
 

@@ -77,7 +77,7 @@ pub(crate) fn looks_like_chat_template(content: &str) -> bool {
     })
 }
 
-/// Derive key-only metadata from environment assignments and AWS profiles.
+/// Collect keys from environment assignments and AWS profiles.
 ///
 /// # Arguments
 /// - `content`: Full paste used to identify a standalone Markdown fence.
@@ -85,12 +85,12 @@ pub(crate) fn looks_like_chat_template(content: &str) -> bool {
 /// - `language`: Stored language, if present.
 ///
 /// # Returns
-/// Retrieval hints for an assignment block, including one in a standalone fence.
-pub(super) fn assignment_metadata(
-    content: &str,
-    sample: &str,
+/// Assignment keys and whether the notation implies a configuration file.
+pub(super) fn assignment_keys<'a>(
+    content: &'a str,
+    sample: &'a str,
     language: Option<&str>,
-) -> Option<super::DerivedMeta> {
+) -> Option<(Vec<&'a str>, bool)> {
     let fence = crate::detection::standalone_fenced_block(content);
     let (info, body) = fence.map_or(("", sample), |(label, body)| (label, sample_prefix(body)));
     let dotenv = language.is_some_and(|label| label.trim().eq_ignore_ascii_case("dotenv"))
@@ -103,19 +103,7 @@ pub(super) fn assignment_metadata(
             || info.eq_ignore_ascii_case("env"));
     // An unfenced export keeps the shell command handle in derive.
     let keys = config_keys.or_else(|| fence.and_then(|_| export_keys(body)))?;
-    let kind = if config_kind {
-        super::PasteKind::Config
-    } else {
-        // A code or text fence can still contain environment assignments.
-        super::retrieval_kind(content, sample, language)
-    };
-    let terms = super::extract_terms(&keys.join(" "), None);
-    let handle = super::synthesize_handle_from_terms(&terms);
-    Some(super::DerivedMeta {
-        kind,
-        handle,
-        terms,
-    })
+    Some((keys, config_kind))
 }
 
 /// Get dotenv keys without retaining values in derived metadata.

@@ -78,6 +78,20 @@ pub struct DerivedMeta {
     pub terms: Vec<String>,
 }
 
+impl DerivedMeta {
+    fn from_assignment_keys(kind: PasteKind, keys: &[&str], preferred: Option<String>) -> Self {
+        let terms = extract_terms(&keys.join(" "), None);
+        let handle = preferred
+            .map(|handle| truncate_chars(&handle, MAX_HANDLE_CHARS))
+            .or_else(|| synthesize_handle_from_terms(&terms));
+        Self {
+            kind,
+            handle,
+            terms,
+        }
+    }
+}
+
 /// Derive cheap structural retrieval hints from paste content.
 ///
 /// Content without a language that is too short to classify (see
@@ -95,8 +109,14 @@ pub struct DerivedMeta {
 /// Persistable semantic retrieval metadata for metadata-only search and UI.
 pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
     let sample = sample_prefix(content);
-    if let Some(metadata) = formats::assignment_metadata(content, sample, language) {
-        return metadata;
+    if let Some((keys, config)) = formats::assignment_keys(content, sample, language) {
+        // A code or text fence can still contain environment assignments.
+        let kind = if config {
+            PasteKind::Config
+        } else {
+            retrieval_kind(content, sample, language)
+        };
+        return DerivedMeta::from_assignment_keys(kind, &keys, None);
     }
     let kind = retrieval_kind(content, sample, language);
     if sample.trim().is_empty() {
