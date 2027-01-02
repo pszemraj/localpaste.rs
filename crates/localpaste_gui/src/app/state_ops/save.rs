@@ -119,6 +119,51 @@ impl LocalPasteApp {
         }
     }
 
+    /// Remaining waits for active edits, including zero for expired deadlines.
+    fn autosave_waits(&self, now: Instant) -> impl Iterator<Item = Duration> + '_ {
+        [
+            self.last_edit_at
+                .filter(|_| self.save_status == SaveStatus::Dirty),
+            self.metadata_edit_at,
+        ]
+        .into_iter()
+        .flatten()
+        .map(move |edit| {
+            self.autosave_delay
+                .saturating_sub(now.saturating_duration_since(edit))
+        })
+    }
+
+    /// Service a native event loop wake even when the compositor withheld a frame.
+    ///
+    /// # Arguments
+    /// - `ctx`: Last rendered field focus and popup state.
+    ///
+    /// # Returns
+    /// The next edit or reply deadline. An expired edit blocked on user input
+    /// waits for the next UI pass instead of keeping the event loop spinning.
+    pub(crate) fn service_autosave(&mut self, ctx: &egui::Context) -> Option<Duration> {
+        if self.save_in_flight || self.metadata_save_in_flight {
+            self.reconcile_native_clipboard(ctx);
+            let received = !self.backend.evt_rx.is_empty();
+            self.drain_backend_events();
+            if received || !(self.save_in_flight || self.metadata_save_in_flight) {
+                ctx.request_repaint();
+            }
+        }
+        // Use one timestamp so an edit cannot expire between the two checks.
+        let now = Instant::now();
+        if self.autosave_waits(now).any(|wait| wait.is_zero()) {
+            self.maybe_autosave_draft(ctx);
+        }
+        let reply = (self.save_in_flight || self.metadata_save_in_flight)
+            .then_some(BACKEND_EVENT_POLL_INTERVAL);
+        self.autosave_waits(now)
+            .filter(|wait| !wait.is_zero())
+            .chain(reply)
+            .min()
+    }
+
     /// Service both timers without committing a provisional name or language selection.
     ///
     /// # Arguments
@@ -126,17 +171,12 @@ impl LocalPasteApp {
     pub(in crate::app) fn maybe_autosave_draft(&mut self, ctx: &egui::Context) {
         // An occluded window runs logic without a UI pass. Each such wake
         // consumes the previous timer, including wakes before the deadline.
-        for edit in [
-            self.last_edit_at
-                .filter(|_| self.save_status == SaveStatus::Dirty),
-            self.metadata_edit_at,
-        ]
-        .into_iter()
-        .flatten()
+        if let Some(wait) = self
+            .autosave_waits(Instant::now())
+            .filter(|wait| !wait.is_zero())
+            .min()
         {
-            if let Some(remaining) = self.autosave_delay.checked_sub(edit.elapsed()) {
-                ctx.request_repaint_after(remaining);
-            }
+            ctx.request_repaint_after(wait);
         }
         if self.metadata_autosave_blocked(ctx) && self.language_and_body_changed() {
             return;

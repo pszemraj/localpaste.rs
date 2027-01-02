@@ -313,7 +313,9 @@ fn content_save_error_does_not_clear_metadata_in_flight() {
 
 #[test]
 fn save_and_autosave_emit_update_commands_at_expected_times() {
-    let mut harness = make_app();
+    let (mut harness, events) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    assert_eq!(harness.app.service_autosave(&ctx), None);
     set_active_content(&mut harness.app, "manual-save");
     harness.app.save_status = SaveStatus::Dirty;
     harness.app.save_in_flight = false;
@@ -371,6 +373,43 @@ fn save_and_autosave_emit_update_commands_at_expected_times() {
     assert!(!harness.app.save_in_flight);
     assert!(harness.app.last_edit_at.is_some());
     assert_eq!(harness.app.active_snapshot(), "edited-during-save");
+
+    // With no new frames, the native event loop must wake for a deadline
+    // and continue a newer edit when an earlier save finishes.
+    assert!(harness
+        .app
+        .service_autosave(&ctx)
+        .is_some_and(|wait| !wait.is_zero()));
+    harness.app.last_edit_at = Some(Instant::now() - harness.app.autosave_delay);
+    assert_eq!(
+        harness.app.service_autosave(&ctx),
+        Some(BACKEND_EVENT_POLL_INTERVAL)
+    );
+    let CoreCmd::UpdatePasteVirtual { content, .. } = recv_cmd(&harness.cmd_rx) else {
+        panic!("expected a timed save");
+    };
+    assert_eq!(content.to_string(), "edited-during-save");
+    set_active_content(&mut harness.app, "next edit");
+    harness.app.mark_dirty();
+    harness.app.last_edit_at = Some(Instant::now() - harness.app.autosave_delay);
+    harness.app.service_autosave(&ctx);
+    assert!(harness.cmd_rx.is_empty());
+    for body in ["edited-during-save", "next edit"] {
+        let mut paste = Paste::new(body.into(), "Alpha".into());
+        paste.id = "alpha".into();
+        events.send(CoreEvent::PasteSaved { paste }).unwrap();
+        let wait = harness.app.service_autosave(&ctx);
+        if body == "next edit" {
+            assert_eq!(wait, None);
+            assert!(harness.cmd_rx.is_empty());
+        } else {
+            assert_eq!(wait, Some(BACKEND_EVENT_POLL_INTERVAL));
+            let CoreCmd::UpdatePasteVirtual { content, .. } = recv_cmd(&harness.cmd_rx) else {
+                panic!("expected the newer edit");
+            };
+            assert_eq!(content.to_string(), "next edit");
+        }
+    }
 }
 
 #[test]

@@ -17,6 +17,7 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 crossbeam-channel = "0.5"
 eframe = { version = "0.36.2", features = ["wgpu", "persistence", "inspection"] }
+winit = { version = "0.30", default-features = false }
 egui_extras = { version = "0.36.2", features = ["syntect"] }
 syntect = "5.3"
 ropey = "1.6"

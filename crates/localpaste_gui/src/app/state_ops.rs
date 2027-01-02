@@ -77,16 +77,7 @@ impl LocalPasteApp {
         // the close first so a matching failure can cancel this request too.
         self.defer_native_close(ctx);
         let closing = self.deferred_close_started_at.is_some();
-        loop {
-            match self.backend.evt_rx.try_recv() {
-                Ok(event) => self.apply_event(event),
-                Err(crossbeam_channel::TryRecvError::Empty) => break,
-                Err(crossbeam_channel::TryRecvError::Disconnected) => {
-                    self.handle_backend_event_channel_disconnected();
-                    break;
-                }
-            }
-        }
+        self.drain_backend_events();
         if closing && self.deferred_close_started_at.is_none() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
@@ -104,6 +95,20 @@ impl LocalPasteApp {
         }
         if let Some(delay) = self.backend_event_poll_repaint_after(Instant::now()) {
             ctx.request_repaint_after(delay);
+        }
+    }
+
+    /// Preserve worker reply order whether a frame or a save deadline woke us.
+    fn drain_backend_events(&mut self) {
+        loop {
+            match self.backend.evt_rx.try_recv() {
+                Ok(event) => self.apply_event(event),
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    self.handle_backend_event_channel_disconnected();
+                    break;
+                }
+            }
         }
     }
 

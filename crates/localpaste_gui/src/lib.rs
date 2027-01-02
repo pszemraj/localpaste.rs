@@ -10,6 +10,7 @@ mod lock_owner;
 #[cfg(target_os = "macos")]
 mod native_quit;
 mod text_search;
+mod wayland;
 
 use app::LocalPasteApp;
 use eframe::egui;
@@ -327,7 +328,7 @@ fn set_windows_app_id() {
 /// Start the native rewrite UI with tracing enabled.
 ///
 /// # Returns
-/// The result of `eframe::run_native`.
+/// Success once the native event loop exits normally.
 ///
 /// # Errors
 /// Propagates any `eframe` initialization or runtime error (including app
@@ -344,23 +345,30 @@ pub fn run() -> eframe::Result<()> {
         tracing::warn!("failed to set up Linux desktop integration: {}", err);
     }
 
-    let app = LocalPasteApp::new().map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+    let mut app = LocalPasteApp::new().map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
     let options = native_options(&app);
 
+    if wayland::selected() {
+        return wayland::run(app, options);
+    }
     eframe::run_native(
         "LocalPaste.rs",
         options,
         Box::new(move |cc| {
             #[cfg(target_os = "macos")]
             native_quit::install();
-            let mut app = app;
-            app.ensure_style(&cc.egui_ctx);
-            app.attach_highlight_repaint_context(&cc.egui_ctx);
-            app.attach_api_repaint_context(&cc.egui_ctx);
-            app.restore_gui_storage(cc.storage);
+            initialize_app(&mut app, cc);
             Ok(Box::new(app))
         }),
     )
+}
+
+/// Attach the native context before the first logic or paint pass.
+fn initialize_app(app: &mut LocalPasteApp, cc: &eframe::CreationContext<'_>) {
+    app.ensure_style(&cc.egui_ctx);
+    app.attach_highlight_repaint_context(&cc.egui_ctx);
+    app.attach_api_repaint_context(&cc.egui_ctx);
+    app.restore_gui_storage(cc.storage);
 }
 
 /// Builds the native window options for `app`.

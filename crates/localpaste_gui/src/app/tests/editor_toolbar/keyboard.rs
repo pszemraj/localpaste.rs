@@ -463,6 +463,11 @@ fn escape_in_title_name_and_tags_restores_them() {
         if id != PROPERTIES_TAGS_INPUT_ID {
             app.autosave_delay = Duration::ZERO;
             let _ = render_at(app, &ctx, LANGUAGE_COMBO_FRAME_WIDTH);
+            assert_eq!(
+                app.service_autosave(&ctx),
+                None,
+                "no wake for a focused name"
+            );
             assert!(
                 !metadata_save_dispatched(&harness.cmd_rx),
                 "{id} stays provisional"
