@@ -123,8 +123,9 @@ Environment variables:
 
 Version history:
   LOCALPASTE_VERSION_INTERVAL_SECS
-                   Minimum seconds between ordinary snapshots. Unset groups small
-                   edits for five minutes and archives larger replacements immediately.
+                   Minimum seconds between snapshots for ordinary edits.
+                   When unset, only contiguous insertions share a five-minute
+                   interval. Deletions and replacements can archive immediately.
                    Zero archives each distinct nonempty outgoing body.
   LOCALPASTE_PASTE_VERSION_INTERVAL_SECS
                    Legacy fallback when LOCALPASTE_VERSION_INTERVAL_SECS is unset

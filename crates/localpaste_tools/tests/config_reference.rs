@@ -220,7 +220,7 @@ fn example_loads_and_reference_preserves_defaults() {
     let mut active = assignments(REFERENCE, false);
     assert!(
         !active.contains_key("LOCALPASTE_VERSION_INTERVAL_SECS"),
-        "an explicit zero disables grouping of small edits"
+        "an explicit zero disables grouping of contiguous insertions"
     );
     for key in [
         "PORT",

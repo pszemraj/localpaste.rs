@@ -30,7 +30,9 @@ flowchart LR
 
 ## Runtime topologies
 
-Both processes use the same [Axum routes and middleware](../crates/localpaste_server/src/lib.rs) and [access policy](security.md). Choose [one writer per database](storage.md#operational-expectations).
+Run [one writer per database](storage.md#operational-expectations). Both processes share the [Axum routes and middleware](../crates/localpaste_server/src/lib.rs) and [access policy](security.md).
+
+For invalid or disallowed [listener addresses](config_reference.env), [`resolve_bind_address`](../crates/localpaste_server/src/lib.rs) returns a `BindError`. The GUI uses the error's loopback fallback. The [standalone server](deployment.md#quick-start) exits before opening the store.
 
 ### GUI-primary topology
 
@@ -48,7 +50,7 @@ The [HTTP handlers](../crates/localpaste_server/src/handlers/paste.rs), GUI back
 
 | Request | Behavior |
 | --- | --- |
-| `POST /api/paste` | [Create a paste](#creating-and-updating-a-paste) from JSON with a required `content` string. Optional fields include `name`, `tags` and [language settings](language-detection.md#detection-flow). |
+| `POST /api/paste` | [Create a paste](#creating-and-updating-a-paste) from JSON with a required `content` string. Optional fields include `name`, `tags` and [language settings](language-detection.md#api-language-settings). |
 | `GET /api/paste/:id` | Return the full paste, including its body. |
 | `PUT /api/paste/:id` | [Apply the supplied fields](#creating-and-updating-a-paste) to the current paste. An edit and a [folder move](dev/locking-model.md#write-order) can share the same request. |
 | `DELETE /api/paste/:id` | [Permanently delete the paste and its history](storage.md#delete-undo-staging). |
@@ -57,7 +59,9 @@ The [HTTP handlers](../crates/localpaste_server/src/handlers/paste.rs), GUI back
 
 List and search return [metadata](storage.md#tables-and-projections) as arrays of [`PasteMeta`](../crates/localpaste_core/src/models/paste.rs). Each row includes `content_len` in UTF-8 bytes and `derived` search metadata. Fetch the individual paste for `content` and `language_is_manual`. The list and search routes without `/meta` also return `x-localpaste-response-shape: meta-only`.
 
-List and search accept `limit` (default 50, maximum 100). List responses include `X-LocalPaste-List-Pagination: cursor-v1` even when the result is empty or fits on one page. With more rows available, pass the value of `X-LocalPaste-Next-Cursor` as the URL-encoded `cursor` query parameter on the next request with the same filter. Stop when that cursor header is absent. Each page reflects the store when requested.
+List and search accept `limit` (default 50). The server caps each response at 100 rows. Zero returns an empty array.
+
+List responses include `X-LocalPaste-List-Pagination: cursor-v1` even when the result is empty or fits on one page. With more rows available, pass the value of `X-LocalPaste-Next-Cursor` as the URL-encoded `cursor` query parameter on the next request with the same filter. Stop when that cursor header is absent. Each page reflects the store when requested.
 
 ### Creating and updating a paste
 
@@ -69,7 +73,7 @@ To create a named paste with two tags, send this body to `POST /api/paste`.
 {"name":"build notes","content":"cargo test --workspace","tags":["rust","build"]}
 ```
 
-Use the returned `id` in `PUT /api/paste/:id`. Sending `{"tags":["rust","ci"]}` replaces the complete tag list and keeps the title and body. Send `{"tags":[]}` to remove all tags. JSON `null` has the same effect as omitting an optional field. To unpin a language, use [`language_is_manual`](language-detection.md#detection-flow).
+Use the returned `id` in `PUT /api/paste/:id`. Sending `{"tags":["rust","ci"]}` replaces the complete tag list and keeps the title and body. Send `{"tags":[]}` to remove all tags. JSON `null` has the same effect as omitting an optional field. To unpin a language, use [`language_is_manual`](language-detection.md#api-language-settings).
 
 Reads return the saved state even when the GUI holds an [edit lock](dev/locking-model.md#error-surface-contract).
 
@@ -86,7 +90,7 @@ Folder routes, nonblank `folder_id` filters on list or search, and paste writes 
 | Method and suffix | Result |
 | --- | --- |
 | `POST /restore` | Restore in place and return the paste. No request body is needed. |
-| `POST /duplicate` | Return a new paste. Send an empty body or a JSON object such as `{"name":"recovered-snapshot"}`. Other payload shapes, malformed JSON and invalid name types return `400`. |
+| `POST /duplicate` | Return a new paste. Send an empty body or a JSON object such as `{"name":"recovered-snapshot"}`. The duplicate route reads only `name` and ignores extra fields. Other payload shapes, malformed JSON and invalid name types return `400`. |
 | `GET /reset-hard` | Preview the number of snapshots to remove in `snapshots_to_remove`. |
 | `POST /reset-hard` | Apply the reset and return the updated paste. |
 

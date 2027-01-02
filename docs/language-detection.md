@@ -31,11 +31,25 @@ The toolbar and Properties show your language **setting**. With **Auto** selecte
 
 To unpin a language, select **Auto**. If you save only that change, the label clears until the next content edit. If you save a changed body at the same time, LocalPaste checks the new text immediately.
 
-For API creates, a supplied `language` takes precedence and locks by default. Without a language, omitting `language_is_manual` runs detection immediately, and setting it to `false` defers detection to a content update. An update can return a locked paste to Auto with `language_is_manual: false` and no `language`. When that request also supplies content, detection runs on the new body.
+Auto checks the body in this order.
 
 1. Structural rules recognize standalone Markdown fences, source shebangs, Python source, leading Rust items, colon-headed notes, Makefiles, [shell commands](#shell-commands-and-transcripts), familiar formats and [runtime output](#filter-and-search-semantics). An environment assignment followed by a command with explicit arguments remains a shell command. Grammatical prose and complete prompt templates in the body avoid incidental programming-language labels. Quoted chat tokens inside source code leave source detection in place.
 2. With the `magika` feature, the model classifies the body with CRLF normalized to LF for inference. Non-text results and generic labels (`txt`, `randomtxt`, `unknown`, `empty`, `undefined`) are discarded. Other labels are [normalized](#normalization-contract) and [refined](#label-refinement).
 3. Heuristics run when Magika is disabled or yields no usable result. Empty labels and `text` leave the language unresolved.
+
+### API language settings
+
+On [creation](architecture.md#creating-and-updating-a-paste), `language_is_manual` controls whether later edits can change the label.
+
+| `language` | `language_is_manual` | Initial result |
+| --- | --- | --- |
+| Supplied | Omitted or `true` | Pin the supplied label. |
+| Supplied | `false` | Use the supplied label until the next body edit. |
+| Omitted | Omitted | Detect immediately in Auto. |
+| Omitted | `true` | Detect immediately and pin the result, even if no label matches. |
+| Omitted | `false` | Leave the label unset until the body changes. |
+
+To unpin a language on update, send `{"language_is_manual":false}` without a `language` field. Including `content` in the same request triggers detection even if the text is unchanged. Otherwise the label clears until the next body edit.
 
 ### Makefile and note boundaries
 
@@ -94,6 +108,8 @@ Unquoted function words, contractions, and sentence-ending punctuation indicate 
 `echo` and `printf` accept messages that start with a capital letter, quote, or variable expansion. A leading pronoun such as `I` and lowercase prose such as `echo chamber is a common expression` fail the standalone check. A separate non-setup command such as `git pull` lets `echo` or `printf` print any message in the same script.
 
 Shell control lines count as commands in balanced blocks when their headers have a loop variable or a condition without English grammar. This covers `for`, `while`, `if`, and `case`. A paste consisting of a complete list or arithmetic `for` loop can run unlisted tools in its body. The same applies to complete `while` or `until` loops with a test, a read or an arithmetic condition. Nested blocks must still close in order. A multiline quoted argument stays within its command. A here-document's body stays outside the block checks until its delimiter, including tab-indented delimiters for `<<-`. Unprompted prose after the leading command turns the result into a note. A leading `$ ` or `% ` prompt keeps command output together as a transcript. For example, use `$ git status` when the next line reads `nothing to commit, working tree clean`.
+
+Command sequences can place an invocation in inline code after the prompt, as in ``$ `cargo test --workspace` ``, or put the prompt inside a Markdown block quote, as in `> $ cargo test --workspace --locked`.
 
 ### Paste kinds
 
@@ -162,7 +178,7 @@ LocalPaste keeps up to four terms from the sample, favoring repeated words and i
 
 The sidebar and paste picker offer Title, Metadata, Body, and the default All fields scope.
 
-Metadata search matches titles, tags, stored language, handles, terms, and the kind labels Code, Config, Log, and Link. It scores both the full query and its parts. Parts split at characters other than letters, digits, `_`, and `-`. The scorer skips repeats and parts shorter than two characters. Case-insensitive matching trims edge punctuation and lowercases each part, so `--release`, `Note:`, and `Café` can match the terms `release`, `note`, and `café`. Case-sensitive matching trims parts and uses the stored case.
+Metadata search uses the saved index to match titles, tags, stored language, derived handles and terms, and the kind labels Code, Config, Log, and Link. It scores both the full query and its parts. Parts split at characters other than letters, digits, `_`, and `-`. The scorer skips repeats and parts shorter than two characters. Case-insensitive matching trims edge punctuation and lowercases each part, so `--release`, `Note:`, and `Café` can match the terms `release`, `note`, and `café`. Case-sensitive Metadata search still matches derived fields. It trims query parts and compares handles and terms as stored and kind labels as displayed.
 
 The language filter always compares [normalized labels](#normalization-contract), so `cs` also lists pastes stored as `csharp`. Case-insensitive free-text search checks language aliases too. Case-sensitive free-text search compares substrings of the stored label.
 
@@ -178,9 +194,9 @@ In All fields, results appear in this order. Metadata uses the same priorities w
 6. All distinct query words anywhere in the body, in any order. This applies to queries with at least two different words separated by whitespace and no punctuation except underscores. For example, `mistral generate` finds a Mistral snippet containing `model.generate()` even if other terms filled its metadata.
 7. Other metadata matches.
 
-Within each group, LocalPaste uses metadata scores. It omits derived handles, terms and kind labels when the body matches or case-sensitive mode is enabled. The paste picker builds body excerpts from the same read snapshot used for ranking. See [Find](dev/gui-notes.md#find) for in-editor matching.
+Within each group, higher scores rank first, with more recently updated pastes breaking ties. In All fields, derived handles, terms and kind labels contribute only in case-insensitive mode and only for pastes without a body match. The paste picker builds body excerpts from the same read snapshot used for ranking. See [Find](dev/gui-notes.md#find) for in-editor matching.
 
-Search applies filters before ranking. The search keeps the best rows up to the limit and returns them by descending score and then most recent update. See the [CLI search examples](cli-gui-workflows.md#search-and-retrieve-pastes) and [read paths](architecture.md#read-and-write-paths).
+Search applies filters before ranking and returns the best rows up to the limit. See the [CLI search examples](cli-gui-workflows.md#search-and-retrieve-pastes) and [read paths](architecture.md#read-and-write-paths).
 
 ## Text export extensions
 

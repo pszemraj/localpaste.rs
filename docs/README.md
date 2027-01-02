@@ -2,7 +2,7 @@
 
 ## Using LocalPaste
 
-- [Quick start and source installation](../README.md#quick-start) or [install a GUI release](release-gui.md)
+- [Quick start and source installation](../README.md#quick-start), [install a GUI release](release-gui.md) or [upgrade to v0.5.3](releases/v0.5.3.md)
 - [Connect the CLI](cli-gui-workflows.md), [capture a file or recover piped input](cli-gui-workflows.md#capture-a-file), [compare and recover versions](cli-gui-workflows.md#compare-and-recover-versions) or [export pastes](cli-gui-workflows.md#scripted-export-of-pastes)
 - [Editor shortcuts](dev/gui-notes.md#keyboard-and-navigation-contract), [search and paste picker](dev/gui-notes.md#search-and-paste-picker), [Find](dev/gui-notes.md#find) and [Diff](dev/gui-notes.md#diff)
 - [Recover an unsaved draft](dev/gui-notes.md#status-and-notifications), [close with pending edits](dev/gui-notes.md#closing-the-window) or [restore a saved version in History](dev/gui-notes.md#history)

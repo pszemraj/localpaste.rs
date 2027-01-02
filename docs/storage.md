@@ -52,7 +52,7 @@ A normal edit [archives the outgoing body atomically](#durability-and-atomicity)
 
 By default, contiguous insertions share a five-minute snapshot interval, including appends of any length. A deletion or replacement can archive the previous body immediately. This preserves text when a series of saves removes a block one word or line at a time. Every save updates the current paste, even when the previous body gets no separate snapshot.
 
-Set `LOCALPASTE_VERSION_INTERVAL_SECS=0` to archive every distinct nonempty outgoing body. An explicit positive interval limits all regular edits, including replacements and clears. The interval runs from the latest nonempty snapshot. An empty recovery snapshot leaves that interval unchanged. If the clock moves back, the next edit can archive immediately.
+Set [`LOCALPASTE_VERSION_INTERVAL_SECS=0`](config_reference.env) to archive every distinct nonempty outgoing body. An explicit positive interval limits all regular edits, including replacements and clears. The interval runs from the latest nonempty snapshot. An empty recovery snapshot leaves that interval unchanged. If the clock moves back, the next edit can archive immediately.
 
 Each retained snapshot stores a full body, so frequent snapshots of large pastes increase both database and [backup](deployment.md#backups) sizes. Retention keeps up to 1,000 snapshots by default and removes the oldest snapshots first. After you explicitly lower `LOCALPASTE_VERSION_RETENTION_LIMIT`, the next update to each paste prunes its history even if only its metadata changes. Bulk reassignment during folder deletion skips this step. See the [defaults and valid ranges](config_reference.env).
 
@@ -96,7 +96,9 @@ LocalPaste clears folder delete markers at startup and stops if that fails. Once
 
 ### For contributors
 
-Use the current schema and a fresh `DB_PATH` for development builds. Keep temporary reader fallbacks in their decode helpers with regression coverage and deterministic defaults. Existing fallbacks cover `pastes`, `pastes_meta`, and `paste_versions_meta` rows that predate language, manual-language, and derived-metadata fields. Bump `CURRENT_PASTES_META_SCHEMA_VERSION` in [`paste/mod.rs`](../crates/localpaste_core/src/db/paste/mod.rs) whenever the persisted `PasteMeta` projection changes.
+Use the current schema and a fresh `DB_PATH` for development builds. Preserve the distinction between `None` (default [insertion grouping](#version-history-storage)) and `Some(0)` (no grouping) when reading [`paste_version_interval_secs_from_env`](../crates/localpaste_core/src/config.rs).
+
+When changing a row format, keep temporary reader fallbacks in their decode helpers with regression coverage and deterministic defaults. Existing fallbacks cover `pastes`, `pastes_meta`, and `paste_versions_meta` rows that predate language, manual-language, and derived-metadata fields. Bump `CURRENT_PASTES_META_SCHEMA_VERSION` in [`paste/mod.rs`](../crates/localpaste_core/src/db/paste/mod.rs) whenever the persisted `PasteMeta` projection changes.
 
 ## Durability and atomicity
 

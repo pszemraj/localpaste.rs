@@ -11,9 +11,9 @@ lpaste list --limit 20
 lpaste search-meta fsdp2
 ```
 
-If you see **No verified LocalPaste GUI endpoint**, compare the database path and API address in the GUI status bar with your settings. For a running GUI that [could not publish its address](architecture.md#discovery-and-trust), use `--server` with the displayed URL.
+If you see **No verified LocalPaste GUI endpoint**, compare the database path and API address in the GUI status bar with your settings. Older GUIs without store-specific routes cannot pass the discovery check. Upgrade the GUI and CLI together. For a running GUI that [could not publish its address](architecture.md#discovery-and-trust), use `--server` with the displayed URL.
 
-To see how the client chose a connection, run `lpaste --timing list --limit 1`. Diagnostics go to stderr, so you can also use `--json` for the results. The request timeout defaults to 30 seconds. Use `--timeout` with a positive number of seconds to change it.
+To see how the client chose a connection, run `lpaste --timing list --limit 1`. Diagnostics go to stderr, so you can also use `--json` for the results. The `request` time ends when the response headers arrive. The `parse` time includes reading and decoding the body. With `list --all`, each page has its own timings. The request timeout defaults to 30 seconds. Use `--timeout` with a positive number of seconds to change it.
 
 For a non-loopback GUI listener or a standalone server, supply a reachable URL with the displayed port. On the same machine, replace `0.0.0.0` with `127.0.0.1` and `[::]` with `[::1]`. `--server` takes precedence over `LP_SERVER`. Either skips discovery, so check the destination before writing even if you set `DB_PATH`. [`PORT` and `BIND`](config_reference.env) only configure the listener.
 
