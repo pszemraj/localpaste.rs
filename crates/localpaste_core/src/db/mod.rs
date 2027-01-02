@@ -93,7 +93,7 @@ fn pgrep_probe_result(args: &[&str], current_pid: u32) -> ProcessProbeResult {
 
     let output = match Command::new("pgrep").args(args).output() {
         Ok(output) => output,
-        Err(err) => return pgrep_error_probe_result(&err),
+        Err(err) => return probe_launch_error("pgrep", err.kind()),
     };
 
     if output.status.success() {
@@ -107,10 +107,10 @@ fn pgrep_probe_result(args: &[&str], current_pid: u32) -> ProcessProbeResult {
     }
 }
 
-#[cfg(unix)]
-fn pgrep_error_probe_result(err: &std::io::Error) -> ProcessProbeResult {
-    if err.kind() == std::io::ErrorKind::NotFound {
-        tracing::warn!("pgrep is unavailable; process ownership probe is unknown");
+#[cfg(any(unix, windows))]
+fn probe_launch_error(tool: &str, kind: ErrorKind) -> ProcessProbeResult {
+    if kind == ErrorKind::NotFound {
+        tracing::warn!("{tool} is unavailable; process ownership probe is unknown");
     }
     ProcessProbeResult::Unknown
 }
@@ -167,7 +167,7 @@ pub fn localpaste_process_probe() -> ProcessProbeResult {
 
     let output = match Command::new("tasklist").arg("/FO").arg("CSV").output() {
         Ok(output) => output,
-        Err(err) => return tasklist_error_probe_result(err.kind()),
+        Err(err) => return probe_launch_error("tasklist", err.kind()),
     };
     if !output.status.success() {
         return ProcessProbeResult::Unknown;
@@ -203,14 +203,6 @@ pub fn localpaste_process_probe() -> ProcessProbeResult {
     } else {
         ProcessProbeResult::NotRunning
     }
-}
-
-#[cfg(windows)]
-fn tasklist_error_probe_result(kind: std::io::ErrorKind) -> ProcessProbeResult {
-    if kind == std::io::ErrorKind::NotFound {
-        tracing::warn!("tasklist is unavailable; process ownership probe is unknown");
-    }
-    ProcessProbeResult::Unknown
 }
 
 /// Probe for other LocalPaste processes.
@@ -745,14 +737,14 @@ impl Database {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod process_detection_tests {
-    use super::{
-        pgrep_error_probe_result, pgrep_output_probe_result, ProcessProbeResult,
-        UNIX_PGREP_CMDLINE_NAMES,
-    };
+    #[cfg(unix)]
+    use super::{pgrep_output_probe_result, UNIX_PGREP_CMDLINE_NAMES};
+    use super::{probe_launch_error, ProcessProbeResult};
     use std::io::ErrorKind;
 
+    #[cfg(unix)]
     #[test]
     fn unix_pid_parser_matrix() {
         let current_pid = 4242u32;
@@ -773,6 +765,7 @@ mod process_detection_tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn unix_probe_includes_tooling_writer_processes() {
         assert!(
@@ -782,30 +775,11 @@ mod process_detection_tests {
     }
 
     #[test]
-    fn unix_probe_error_matrix_maps_to_unknown() {
-        let cases = [
-            (ErrorKind::NotFound, "pgrep not found"),
-            (ErrorKind::PermissionDenied, "permission denied"),
-        ];
-        for (kind, message) in cases {
-            let err = std::io::Error::new(kind, message);
-            let probe = pgrep_error_probe_result(&err);
-            assert_eq!(probe, ProcessProbeResult::Unknown);
-        }
-    }
-}
-
-#[cfg(all(test, windows))]
-mod process_detection_windows_tests {
-    use super::{tasklist_error_probe_result, ProcessProbeResult};
-    use std::io::ErrorKind;
-
-    #[test]
-    fn windows_probe_error_matrix_maps_to_unknown() {
-        let cases = [ErrorKind::NotFound, ErrorKind::PermissionDenied];
-        for kind in cases {
-            let probe = tasklist_error_probe_result(kind);
-            assert_eq!(probe, ProcessProbeResult::Unknown);
+    fn probe_launch_errors_leave_ownership_unknown() {
+        for tool in ["pgrep", "tasklist"] {
+            for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied] {
+                assert_eq!(probe_launch_error(tool, kind), ProcessProbeResult::Unknown);
+            }
         }
     }
 }
