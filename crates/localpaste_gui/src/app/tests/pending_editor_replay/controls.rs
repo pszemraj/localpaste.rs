@@ -5,10 +5,28 @@ use crate::app::ui::editor_toolbar::MORE_MENU_LABEL;
 
 #[test]
 fn worker_disconnect_keeps_insertions_available_to_copy_without_replaying_them() {
+    for (created, dirty, body) in [
+        (false, false, ""),
+        (false, false, "clipboard"),
+        (true, false, "clipboard"),
+        (true, true, ""),
+    ] {
+        check_disconnected_creation(created, dirty, body);
+    }
+}
+
+/// A buffered success can initiate a load or an outgoing save before the UI
+/// observes the event channel disconnect.
+fn check_disconnected_creation(created: bool, dirty: bool, body: &str) {
     let (mut h, events) = make_app_with_event_tx();
     let ctx = egui::Context::default();
-    h.app.create_new_paste();
-    assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::CreatePaste { .. }));
+    if dirty {
+        h.app.mark_dirty();
+    }
+    h.app.create_new_paste_with_content(body.into());
+    let CoreCmd::CreatePaste { request_id, .. } = recv_cmd(&h.cmd_rx) else {
+        panic!("missing create");
+    };
     one_frame(
         &mut h.app,
         &ctx,
@@ -20,6 +38,15 @@ fn worker_disconnect_keeps_insertions_available_to_copy_without_replaying_them()
             egui::Event::Ime(egui::ImeEvent::Commit("日本".into())),
         ],
     );
+    if created {
+        events
+            .send(CoreEvent::PasteCreated {
+                paste: Paste::new(body.into(), "New".into()),
+                request_id: Some(request_id),
+            })
+            .unwrap();
+    }
+    drop(h.cmd_rx);
     drop(events);
     let mut close = egui::RawInput {
         screen_rect: Some(virtual_editor_focus_support::screen_rect()),
@@ -35,9 +62,12 @@ fn worker_disconnect_keeps_insertions_available_to_copy_without_replaying_them()
     assert!(output.viewport_output[&egui::ViewportId::ROOT]
         .commands
         .contains(&egui::ViewportCommand::CancelClose));
-    assert_eq!(h.app.active_snapshot(), "content");
     assert!(h.app.pending_editor_open.is_none());
-    assert_eq!(h.app.backend_recovery_text, "typed\npasted日本");
+    let prefix = if created { "" } else { body };
+    let recovered = format!("{prefix}typed\npasted日本");
+    assert_eq!(h.app.backend_recovery_text, recovered);
+    let expected = if created && !dirty { "" } else { "content" };
+    assert_eq!(h.app.active_snapshot(), expected);
     let output = run_full_update_with_input(&mut h.app, &ctx, close.clone());
     assert!(output.viewport_output[&egui::ViewportId::ROOT]
         .commands
@@ -47,14 +77,70 @@ fn worker_disconnect_keeps_insertions_available_to_copy_without_replaying_them()
     one_frame(&mut h.app, &ctx, primary_pointer_events(pos, true));
     let output = one_frame(&mut h.app, &ctx, primary_pointer_events(pos, false));
     assert!(output.platform_output.commands.iter().any(
-        |command| matches!(command, egui::OutputCommand::CopyText(text) if text == "typed\npasted日本")
+        |command| matches!(command, egui::OutputCommand::CopyText(text) if text == &recovered)
     ));
     assert!(h.app.backend_recovery_copied);
-    assert_eq!(h.app.active_snapshot(), "content");
+    assert_eq!(h.app.active_snapshot(), expected);
+    if dirty {
+        assert_eq!(h.app.save_status, SaveStatus::Dirty);
+        return;
+    }
     let output = run_full_update_with_input(&mut h.app, &ctx, close);
     assert!(!output.viewport_output[&egui::ViewportId::ROOT]
         .commands
         .contains(&egui::ViewportCommand::CancelClose));
+}
+
+#[test]
+fn search_during_clipboard_creation_keeps_the_payload_and_query_separate() {
+    for success in [false, true] {
+        let (mut h, _events) = make_app_with_event_tx();
+        let ctx = egui::Context::default();
+        let app = &mut h.app;
+        one_frame(app, &ctx, vec![]);
+        let search = ctx
+            .read_response(egui::Id::new(SEARCH_INPUT_ID))
+            .unwrap()
+            .rect
+            .center();
+        app.create_new_paste_with_content("clipboard".into());
+        let CoreCmd::CreatePaste {
+            request_id,
+            content,
+        } = recv_cmd(&h.cmd_rx)
+        else {
+            panic!("missing create");
+        };
+        let mut click = primary_pointer_events(search, true);
+        click.extend(primary_pointer_events(search, false));
+        click.push(egui::Event::Text("query".into()));
+        one_frame(app, &ctx, click);
+        assert!(app.has_queued_editor_input());
+        if success {
+            finish_creation(
+                app,
+                &h.cmd_rx,
+                Paste::new(content, "New".into()),
+                Some(request_id),
+            );
+        } else {
+            app.apply_event(CoreEvent::PasteCreateFailed {
+                request_id,
+                content,
+                message: "Too large".into(),
+            });
+            assert!(app.repair_has_queued_input());
+        }
+        run_frames(5, || one_frame(app, &ctx, vec![]));
+        assert_eq!(app.search_query, "query", "creation succeeded = {success}");
+        if success {
+            assert_eq!(app.active_snapshot(), "clipboard");
+        } else {
+            assert_eq!(app.active_snapshot(), "content");
+            app.handle_backend_event_channel_disconnected();
+            assert_eq!(app.backend_recovery_text, "clipboard");
+        }
+    }
 }
 
 #[test]

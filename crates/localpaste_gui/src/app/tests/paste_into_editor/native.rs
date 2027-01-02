@@ -16,6 +16,157 @@ fn native_batch(app: &mut LocalPasteApp, ctx: &egui::Context, events: Vec<egui::
 }
 
 #[test]
+fn missing_append_target_does_not_redirect_the_clipboard_to_the_first_row() {
+    let (mut h, replies) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    let app = &mut h.app;
+    select_and_append(app, &ctx);
+    assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::GetPaste { id, .. } if id == "beta"));
+    replies
+        .send(CoreEvent::PasteSelectionMissing {
+            id: "beta".into(),
+            selection_epoch: app.active_buffer_epoch,
+        })
+        .unwrap();
+    run_discovery_frame_once(app, &ctx, vec![]);
+    assert!(app.pending_editor_open.is_none());
+    assert!(app.selected_id.is_none());
+    assert_eq!(app.backend_recovery_text, "clip");
+    assert!(!h.cmd_rx.try_iter().any(|cmd| matches!(
+        cmd,
+        CoreCmd::GetPaste { .. } | CoreCmd::UpdatePasteVirtual { .. }
+    )));
+}
+
+#[test]
+fn append_then_search_keeps_the_query_out_of_the_body_and_recovery_text() {
+    for outcome in [
+        "loaded",
+        "save failed",
+        "delayed load",
+        "missing",
+        "repair disconnect",
+        "help disconnect",
+        "held release",
+        "delayed release",
+        "delayed failure",
+    ] {
+        let disconnect = matches!(outcome, "repair disconnect" | "help disconnect");
+        let failed_save = outcome == "save failed" || disconnect;
+        let (mut h, replies) = make_app_with_event_tx();
+        let app = &mut h.app;
+        let ctx = egui::Context::default();
+        app.all_pastes.push(test_summary("beta", "Beta", None, 9));
+        app.pastes = app.all_pastes.clone().into();
+        let output = run_discovery_frame_once(app, &ctx, vec![]);
+        let help = rendered_label_center(&output, "Shortcuts (F1)");
+        let held = matches!(outcome, "held release" | "delayed release");
+        if held {
+            native_batch(app, &ctx, primary_pointer_events(help, true));
+        }
+        let search = ctx
+            .read_response(egui::Id::new(SEARCH_INPUT_ID))
+            .unwrap()
+            .rect
+            .center();
+        if failed_save {
+            app.mark_dirty();
+        }
+        assert!(app.select_paste("beta".into()));
+        // A reply can arrive before or after the GUI processes the click.
+        if failed_save {
+            assert!(matches!(
+                recv_cmd(&h.cmd_rx),
+                CoreCmd::UpdatePasteVirtual { .. }
+            ));
+            replies
+                .send(CoreEvent::Error {
+                    source: crate::backend::CoreErrorSource::SaveContent,
+                    message: "write failed".into(),
+                })
+                .unwrap();
+        } else {
+            assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::GetPaste { .. }));
+            if outcome == "loaded" {
+                replies.send(beta_loaded(app)).unwrap();
+            }
+        }
+        let mut batch = vec![
+            egui::Event::ModifiersChanged(command_shift()),
+            egui::Event::Paste("clip".into()),
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+            egui::Event::Text("!".into()),
+        ];
+        if disconnect {
+            native_batch(app, &ctx, std::mem::take(&mut batch));
+            assert!(app.repair_has_queued_input());
+        } else if outcome == "delayed release" {
+            native_batch(app, &ctx, std::mem::take(&mut batch));
+        }
+        // A release can finish a button press from before the initial
+        // paste, or a new press while the failed switch awaits a retry.
+        if outcome == "help disconnect" {
+            native_batch(app, &ctx, primary_pointer_events(help, true));
+        }
+        if disconnect || held {
+            drop(replies);
+        }
+        let help_query = held || outcome == "help disconnect";
+        if help_query {
+            batch.extend(primary_pointer_events(help, false));
+        } else {
+            batch.extend(primary_pointer_events(search, true));
+            batch.extend(primary_pointer_events(search, false));
+        }
+        batch.push(egui::Event::Text("query".into()));
+        native_batch(app, &ctx, batch);
+        if help_query {
+            assert!(app.shortcut_help_open);
+            assert_eq!(app.backend_recovery_text, "clip!");
+            assert_eq!(app.shortcut_help_query, "query");
+            continue;
+        }
+        if outcome == "delayed failure" {
+            app.apply_event(CoreEvent::PasteLoadFailed {
+                id: "beta".into(),
+                selection_epoch: app.active_buffer_epoch,
+                message: "temporary read failure".into(),
+            });
+            run_frames(6, || run_discovery_frame_once(app, &ctx, vec![]));
+            assert_eq!(app.search_query, "query", "late read failure");
+            assert!(app.repair_has_queued_input());
+            continue;
+        }
+        if outcome == "missing" {
+            app.apply_event(CoreEvent::PasteSelectionMissing {
+                id: "beta".into(),
+                selection_epoch: app.active_buffer_epoch,
+            });
+            run_frames(6, || run_discovery_frame_once(app, &ctx, vec![]));
+        }
+        if matches!(outcome, "missing" | "repair disconnect") {
+            assert_eq!(app.backend_recovery_text, "clip!");
+            assert_eq!(app.search_query, "query");
+            continue;
+        }
+        if outcome == "delayed load" {
+            app.apply_event(beta_loaded(app));
+            run_frames(6, || run_discovery_frame_once(app, &ctx, vec![]));
+        }
+        assert_eq!(app.search_query, "query");
+        if failed_save {
+            run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::S)]);
+            app.apply_event(CoreEvent::PasteSaved {
+                paste: app.selected_paste.clone().unwrap(),
+            });
+            app.apply_event(beta_loaded(app));
+        }
+        run_frames(4, || run_discovery_frame_once(app, &ctx, vec![]));
+        assert_eq!(app.active_snapshot(), "beta body\nclip!");
+    }
+}
+
+#[test]
 fn activation_preserves_the_editor_selection_until_a_click_changes_the_paste_target() {
     for (before, after, expected) in [
         (None, None, ", world"),

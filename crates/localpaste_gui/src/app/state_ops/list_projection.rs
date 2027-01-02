@@ -126,8 +126,7 @@ impl LocalPasteApp {
         if self.pending_editor_open.as_ref().is_some_and(|opening| {
             // The first list must still dispatch a remembered selection at
             // startup, even when clipboard input is waiting for its body.
-            (opening.waiting_for_retry()
-                || (self.selected_id.is_some() && !opening.input_batches.is_empty()))
+            (opening.waiting_for_retry() || (self.selected_id.is_some() && opening.needs_replay()))
                 && opening.id().is_some_and(|id| {
                     self.selected_id.as_deref() == Some(id)
                         || self.pending_selection_id.as_deref() == Some(id)

@@ -297,7 +297,7 @@ impl LocalPasteApp {
             && self.pending_selection_id.as_deref() != Some(id.as_str())
             && !self.select_paste(id.clone())
         {
-            self.pending_editor_open = None;
+            self.recover_queued_editor_input();
             return;
         }
         if self

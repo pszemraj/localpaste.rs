@@ -15,7 +15,7 @@ impl LocalPasteApp {
     pub(super) fn has_queued_editor_input(&self) -> bool {
         self.pending_editor_open
             .as_ref()
-            .is_some_and(|opening| !opening.input_batches.is_empty())
+            .is_some_and(super::PendingEditorOpen::needs_replay)
     }
 
     fn close_awaits_editor(&self) -> bool {
@@ -278,7 +278,7 @@ impl LocalPasteApp {
     /// Whether accepted editor input still waits for its paste to load.
     fn deferred_editor_input_awaits_load(&self) -> bool {
         self.pending_editor_open.as_ref().is_some_and(|opening| {
-            !opening.input_batches.is_empty() && !matches!(opening.phase, EditorOpenPhase::Ready(_))
+            opening.needs_replay() && !matches!(opening.phase, EditorOpenPhase::Ready(_))
         })
     }
 

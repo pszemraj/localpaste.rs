@@ -491,30 +491,8 @@ fn retry_a_failed_target_read_without_losing_or_redirecting_input() {
 }
 
 #[test]
-fn missing_append_target_does_not_redirect_the_clipboard_to_the_first_row() {
-    let (mut h, replies) = make_app_with_event_tx();
-    let ctx = egui::Context::default();
-    let app = &mut h.app;
-    select_and_append(app, &ctx);
-    assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::GetPaste { id, .. } if id == "beta"));
-    replies
-        .send(CoreEvent::PasteSelectionMissing {
-            id: "beta".into(),
-            selection_epoch: app.active_buffer_epoch,
-        })
-        .unwrap();
-    run_discovery_frame_once(app, &ctx, vec![]);
-    assert!(app.pending_editor_open.is_none());
-    assert!(app.selected_id.is_none());
-    assert!(!h.cmd_rx.try_iter().any(|cmd| matches!(
-        cmd,
-        CoreCmd::GetPaste { .. } | CoreCmd::UpdatePasteVirtual { .. }
-    )));
-}
-
-#[test]
 fn deferred_shift_paste_keeps_the_sidebar_target_when_its_save_reply_arrives() {
-    for save_failed in [true, false] {
+    for failure in ["save", "lock", "disconnect"] {
         let (mut h, replies) = make_app_with_event_tx();
         let app = &mut h.app;
         let ctx = egui::Context::default();
@@ -525,10 +503,10 @@ fn deferred_shift_paste_keeps_the_sidebar_target_when_its_save_reply_arrives() {
         );
         // The next frame drains this reply before rendering the deferred paste.
         let locks = app.locks.clone();
-        let busy = (!save_failed).then(|| locks.begin_mutation(["beta"], None).unwrap());
+        let busy = (failure == "lock").then(|| locks.begin_mutation(["beta"], None).unwrap());
         let mut paste = app.selected_paste.clone().unwrap();
         paste.content = app.active_snapshot();
-        let reply = if save_failed {
+        let reply = if failure == "save" {
             CoreEvent::Error {
                 source: crate::backend::CoreErrorSource::SaveContent,
                 message: "save failed".into(),
@@ -539,6 +517,21 @@ fn deferred_shift_paste_keeps_the_sidebar_target_when_its_save_reply_arrives() {
             }
         };
         replies.send(reply).unwrap();
+        if failure == "disconnect" {
+            drop(h.cmd_rx);
+            drop(replies);
+            let tail = vec![
+                key_event(egui::Key::Backspace, egui::Modifiers::NONE),
+                egui::Event::Text("!".into()),
+                command_key_event(egui::Key::S),
+                egui::Event::Text("?".into()),
+            ];
+            run_discovery_frame_once(app, &ctx, tail);
+            assert_eq!(app.backend_recovery_text, "clip!?");
+            assert!(app.pending_editor_open.is_none());
+            assert!(!app.locks.is_locked("beta").unwrap());
+            continue;
+        }
         run_discovery_frame_once(app, &ctx, vec![]);
         drop(busy);
         assert_eq!(app.active_snapshot(), "alpha body");
@@ -550,7 +543,7 @@ fn deferred_shift_paste_keeps_the_sidebar_target_when_its_save_reply_arrives() {
             command_key_event(egui::Key::S),
         ];
         run_discovery_frame_once(app, &ctx, retry);
-        if save_failed {
+        if failure == "save" {
             assert!(
                 matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual { id, content } if id == "alpha" && content == "alpha body")
             );

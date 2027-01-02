@@ -111,12 +111,12 @@ impl LocalPasteApp {
                             ui.separator();
                         }
                         if ui.button("Copy queued text").on_hover_text(
-                            "Copy the text typed or pasted before the database worker stopped. Corrections and cursor movements are omitted.",
+                            "Copy the text typed or pasted for an editor that could not open. Corrections and cursor movements are omitted.",
                         ).clicked() {
                             self.backend_recovery_copied = true;
                             self.queue_clipboard_text(self.backend_recovery_text.clone());
                             self.flush_clipboard_output(ui.ctx());
-                            self.set_status("Copied queued text. Paste it somewhere safe before restarting.");
+                            self.set_status("Copied queued text. Paste it somewhere safe before closing.");
                         }
                         has_primary_item = true;
                     }

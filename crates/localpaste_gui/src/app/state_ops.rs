@@ -265,7 +265,7 @@ impl LocalPasteApp {
             .as_ref()
             .is_some_and(|opening| matches!(opening.phase, EditorOpenPhase::Ready(_)))
         {
-            self.recover_disconnected_editor_input();
+            self.recover_queued_editor_input();
             self.clear_pending_selection_request();
         }
         let selected_delete_pending = self.selected_delete_transition_active();

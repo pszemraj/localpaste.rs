@@ -28,11 +28,14 @@ impl LocalPasteApp {
     ) {
         let mut events = std::mem::take(&mut self.deferred_discovery_events);
         let mut after_control = Vec::new();
-        if self
-            .pending_editor_open
-            .as_ref()
-            .is_some_and(PendingEditorOpen::waiting_for_retry)
-        {
+        // A button pressed before the open can still activate on release.
+        // Give it a pass to claim focus before retaining subsequent typing.
+        if let Some(opening) = self.pending_editor_open.as_mut().filter(|opening| {
+            opening.waiting_for_retry() || ctx.input(|input| input.pointer.primary_down())
+        }) {
+            if opening.waiting_for_retry() {
+                opening.resume_search_during_repair(&mut events);
+            }
             if let Some(end) = pending_editor::repair_control_boundary(
                 ctx,
                 events.iter().chain(&input.events),

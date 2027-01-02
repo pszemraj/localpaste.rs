@@ -20,28 +20,28 @@ impl LocalPasteApp {
             self.set_mutation_shortcut_blocked_status();
             return;
         }
-        if let Some(request_id) = self.request_creation(content) {
+        if let Some(target) = self.request_creation(content) {
             self.clear_pending_selection_request();
-            self.pending_editor_open = Some(PendingEditorOpen::new(
-                EditorOpenTarget::Creating(request_id),
-                Vec::new(),
-            ));
+            self.pending_editor_open = Some(PendingEditorOpen::new(target, Vec::new()));
         }
     }
 
     /// # Returns
-    /// A fresh request ID only if the worker accepted the command.
-    fn request_creation(&mut self, content: String) -> Option<u64> {
+    /// The pending creation and its recovery copy only if the worker accepted the command.
+    fn request_creation(&mut self, content: String) -> Option<EditorOpenTarget> {
         self.create_request_id = self.create_request_id.wrapping_add(1);
         let request_id = self.create_request_id;
         self.send_backend_cmd_or_status(
             CoreCmd::CreatePaste {
                 request_id,
-                content,
+                content: content.clone(),
             },
             "Create failed: backend unavailable.",
         )
-        .then_some(request_id)
+        .then_some(EditorOpenTarget::Creating {
+            request_id,
+            content,
+        })
     }
 
     /// Keep a failed New request separate from the currently open draft. Retrying
@@ -60,7 +60,7 @@ impl LocalPasteApp {
         if let Some(opening) = self
             .pending_editor_open
             .as_mut()
-            .filter(|opening| opening.target == EditorOpenTarget::Creating(request_id))
+            .filter(|opening| opening.awaits_creation(request_id))
         {
             if !content.is_empty() {
                 opening
@@ -128,7 +128,7 @@ impl LocalPasteApp {
                 return;
             }
             match &opening.target {
-                EditorOpenTarget::Creating(_) | EditorOpenTarget::FailedCreation => {
+                EditorOpenTarget::Creating { .. } | EditorOpenTarget::FailedCreation => {
                     // Creation will initiate its own switch when the row arrives.
                     self.notify(message, None);
                     return;
@@ -168,7 +168,7 @@ impl LocalPasteApp {
     pub(in crate::app) fn creation_in_flight(&self) -> bool {
         self.pending_editor_open
             .as_ref()
-            .is_some_and(|open| matches!(open.target, EditorOpenTarget::Creating(_)))
+            .is_some_and(|open| matches!(open.target, EditorOpenTarget::Creating { .. }))
     }
 
     /// Publish every created row, but only open the one that owns editor input.
@@ -186,7 +186,7 @@ impl LocalPasteApp {
             let Some(opening) = &mut self.pending_editor_open else {
                 return;
             };
-            if opening.target != EditorOpenTarget::Creating(request_id) {
+            if !opening.awaits_creation(request_id) {
                 return;
             }
             opening.target = EditorOpenTarget::Created(paste_id.clone());
@@ -212,7 +212,8 @@ impl LocalPasteApp {
         // The API can edit the new row between its commit and this reply.
         // As for any other switch, read the body only after taking the edit lock.
         if !self.select_paste(paste_id.clone()) {
-            self.pending_editor_open = None;
+            // The creation reply can outlive the worker needed for the outgoing save.
+            self.recover_queued_editor_input();
             return;
         }
         if self.pending_selection_id.is_some() {
@@ -447,6 +448,9 @@ impl LocalPasteApp {
             id,
             selection_epoch: self.active_buffer_epoch,
         }) {
+            // A buffered create or save can reach this point before the event
+            // channel reports disconnection. Clearing selection drops the queue.
+            self.recover_queued_editor_input();
             self.deferred_close_started_at = None;
             self.clear_selection();
             self.notify("Get paste failed: backend unavailable.", None);
@@ -462,9 +466,9 @@ impl LocalPasteApp {
             .as_ref()
             .is_some_and(|opening| opening.target == EditorOpenTarget::FailedCreation)
         {
-            if let Some(request_id) = self.request_creation(String::new()) {
+            if let Some(target) = self.request_creation(String::new()) {
                 if let Some(opening) = self.pending_editor_open.as_mut() {
-                    opening.target = EditorOpenTarget::Creating(request_id);
+                    opening.target = target;
                     opening.phase = EditorOpenPhase::Opening;
                 }
             }
@@ -524,7 +528,7 @@ impl LocalPasteApp {
         self.reset_selection_editor_state();
     }
 
-    /// Discards picker-open and selection pins owned by a removed paste.
+    /// Release a removed paste's pins and salvage edits for a vanished New or append target.
     pub(in crate::app) fn clear_picker_selection_context_for(&mut self, id: &str) {
         if self.pending_picker_selection_pin.as_deref() == Some(id) {
             self.pending_picker_selection_pin = None;
@@ -532,13 +536,17 @@ impl LocalPasteApp {
         if self.picker_selection_pin.as_deref() == Some(id) {
             self.picker_selection_pin = None;
         }
-        if self
+        if let Some(opening) = self
             .pending_editor_open
             .as_ref()
-            .is_some_and(|opening| opening.id() == Some(id))
+            .filter(|opening| opening.id() == Some(id))
         {
             self.deferred_close_started_at = None;
-            self.pending_editor_open = None;
+            if matches!(opening.target, EditorOpenTarget::Picker { .. }) {
+                self.pending_editor_open = None;
+            } else {
+                self.recover_queued_editor_input();
+            }
         }
     }
 }

@@ -6,8 +6,11 @@ use super::*;
 /// The editor target and its initial caret placement after loading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum EditorOpenTarget {
-    /// The worker has yet to assign a paste id.
-    Creating(u64),
+    /// Keep the initial clipboard payload until the worker acknowledges it.
+    Creating {
+        request_id: u64,
+        content: String,
+    },
     /// Retry creates an empty destination before replaying the rejected body.
     FailedCreation,
     Created(String),
@@ -33,6 +36,8 @@ pub(super) enum EditorInputBatch {
 pub(super) struct PendingEditorOpen {
     pub(super) target: EditorOpenTarget,
     pub(super) input_batches: VecDeque<EditorInputBatch>,
+    /// Only the initial Shift+Paste slice can still own the raw deferred suffix.
+    append_tail_pending: bool,
     /// A later focus change must not be mistaken for fresh repair input.
     after_replay: Vec<egui::Event>,
     pub(super) phase: EditorOpenPhase,
@@ -53,6 +58,41 @@ pub(super) enum EditorOpenPhase {
 }
 
 impl PendingEditorOpen {
+    /// # Returns
+    /// Whether the editor or a later widget still needs a replay pass.
+    pub(super) fn needs_replay(&self) -> bool {
+        !self.input_batches.is_empty() || !self.after_replay.is_empty()
+    }
+
+    /// Release a sidebar search click before handling fresh repair input.
+    /// Other focus changes such as New must still wait for the original editor.
+    ///
+    /// # Arguments
+    /// - `events`: Newer input that must follow the deferred events.
+    pub(super) fn resume_search_during_repair(&mut self, events: &mut Vec<egui::Event>) {
+        // Only the stationary search field's press survives retain_editor_slice.
+        if matches!(
+            self.after_replay.first(),
+            Some(egui::Event::PointerButton { pressed: true, .. })
+        ) {
+            self.resume_following_input(events);
+        }
+    }
+
+    /// Return a subsequent focus change and its typing to the next widget.
+    fn resume_following_input(&mut self, events: &mut Vec<egui::Event>) {
+        if !self.after_replay.is_empty() {
+            self.after_replay.append(events);
+            *events = std::mem::take(&mut self.after_replay);
+        }
+    }
+
+    /// # Returns
+    /// Whether this editor is waiting for the specified creation reply.
+    pub(super) fn awaits_creation(&self, id: u64) -> bool {
+        matches!(self.target, EditorOpenTarget::Creating { request_id, .. } if request_id == id)
+    }
+
     /// # Returns
     /// Whether a failed prerequisite needs a deliberate retry before selection can change.
     pub(super) fn waiting_for_retry(&self) -> bool {
@@ -83,6 +123,7 @@ impl PendingEditorOpen {
             input_batches.push_back(batch);
         }
         Self {
+            append_tail_pending: matches!(target, EditorOpenTarget::Append(_)),
             target,
             input_batches,
             after_replay: Vec::new(),
@@ -96,7 +137,7 @@ impl PendingEditorOpen {
     /// The paste id once the backend has assigned it.
     pub(super) fn id(&self) -> Option<&str> {
         match &self.target {
-            EditorOpenTarget::Creating(_) | EditorOpenTarget::FailedCreation => None,
+            EditorOpenTarget::Creating { .. } | EditorOpenTarget::FailedCreation => None,
             EditorOpenTarget::Created(id)
             | EditorOpenTarget::Append(id)
             | EditorOpenTarget::Picker { id, .. } => Some(id),
@@ -119,8 +160,16 @@ enum PendingInput {
 }
 
 impl PendingInput {
+    /// Stop before input that can change which widget receives the next edit.
+    fn ends_editor_input(self) -> bool {
+        matches!(
+            self,
+            Self::Cancel | Self::ChangeFocus | Self::NewPaste | Self::PointerElsewhere
+        )
+    }
+
     /// Classify once for both the normal load and failed-save paths.
-    fn from_event(ctx: &egui::Context, event: &egui::Event) -> Self {
+    fn from_event(ctx: Option<&egui::Context>, event: &egui::Event) -> Self {
         if discovery_escape(event) {
             return Self::Cancel;
         }
@@ -141,7 +190,7 @@ impl PendingInput {
                     button: egui::PointerButton::Primary,
                     pressed: true,
                     ..
-                } if targets_draft_input(ctx, *pos) => Self::ChangeFocus,
+                } if ctx.is_some_and(|ctx| targets_draft_input(ctx, *pos)) => Self::ChangeFocus,
                 egui::Event::PointerButton { pressed: true, .. } => Self::PointerElsewhere,
                 // These can be large. Classify them without copying the payload.
                 egui::Event::Text(_) | egui::Event::Paste(_) => Self::Insert,
@@ -350,7 +399,7 @@ impl LocalPasteApp {
             matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } if modifiers.shift)
         }));
         events.iter().any(|event| {
-            let input = PendingInput::from_event(ctx, event);
+            let input = PendingInput::from_event(Some(ctx), event);
             if let egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -425,13 +474,16 @@ impl LocalPasteApp {
         ctx: &egui::Context,
         batches: impl IntoIterator<Item = &'a mut Vec<egui::Event>>,
     ) {
+        let Some(opening) = self.pending_editor_open.as_mut() else {
+            return;
+        };
+        // The previous deferred slice is now in `batches`. Any new suffix can
+        // belong to another control, including a query opened during repair.
+        opening.append_tail_pending = false;
+        let mut failed = opening.waiting_for_retry();
         if self.keyboard_overlay_open() {
             return;
         }
-        let Some(opening) = self.pending_editor_open.as_ref() else {
-            return;
-        };
-        let mut failed = opening.waiting_for_retry();
         // An older clipboard request cannot supply input to this editor. Resolve
         // each native slice before its paste events move into the replay queue.
         self.cancel_paste_as_new_intent();
@@ -496,11 +548,21 @@ impl LocalPasteApp {
                 return;
             }
         } else {
-            // Coordinates describe the outgoing layout. Replaying a press
-            // after the rows move can select or delete a different paste.
+            // Rows and editor actions can move during a switch. The sidebar
+            // search field stays put. Keep its press with the following query
+            // so a slow load cannot turn search text into a body edit.
             if !matches!(opening.target, EditorOpenTarget::Picker { .. }) {
-                events.retain(|event| {
-                    !matches!(event, egui::Event::PointerButton { pressed: true, .. })
+                events.retain(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button,
+                        pressed: true,
+                        ..
+                    } => {
+                        *button == egui::PointerButton::Primary
+                            && input_hit(ctx, *pos, SEARCH_INPUT_ID)
+                    }
+                    _ => true,
                 });
             }
             if !opening.after_replay.is_empty() {
@@ -517,7 +579,7 @@ impl LocalPasteApp {
                 events.push(event);
                 continue;
             }
-            let input = PendingInput::from_event(ctx, &event);
+            let input = PendingInput::from_event(Some(ctx), &event);
             if input == PendingInput::Cancel && !cancel_queue {
                 events.push(event);
                 continue;
@@ -579,17 +641,18 @@ impl LocalPasteApp {
                     }
                 }
             }
-            if matches!(
-                input,
-                PendingInput::Cancel
-                    | PendingInput::ChangeFocus
-                    | PendingInput::NewPaste
-                    | PendingInput::PointerElsewhere
-            ) {
+            if input.ends_editor_input() {
                 // The target editor owns its accepted edits and Save. Deliver a later
                 // focus change only after those events have reached that editor.
+                // Clipboard content is still in the creation request until its reply.
+                let creating_with_content = matches!(
+                    &opening.target,
+                    EditorOpenTarget::Creating { content, .. } if !content.is_empty()
+                );
                 if input != PendingInput::Cancel
-                    && (!opening.input_batches.is_empty() || !retained.is_empty())
+                    && (creating_with_content
+                        || !opening.input_batches.is_empty()
+                        || !retained.is_empty())
                     && !matches!(opening.target, EditorOpenTarget::Picker { .. })
                 {
                     opening.after_replay.push(event);
@@ -654,11 +717,35 @@ impl LocalPasteApp {
     ///
     /// The destination and caret are unavailable, so applying the edit
     /// commands to a different buffer could discard user text.
-    pub(super) fn recover_disconnected_editor_input(&mut self) {
-        let Some(opening) = self.pending_editor_open.take() else {
+    pub(super) fn recover_queued_editor_input(&mut self) {
+        let Some(mut opening) = self.pending_editor_open.take() else {
             return;
         };
+        // Shift+Paste takes focus in its own slice. A terminal reply in that
+        // frame leaves the following edits in the deferred native batch. Only
+        // consume them here, so successful opens and repairs still route later
+        // clicks and shortcuts after the original paste has replayed.
+        if opening.append_tail_pending {
+            let events = &mut self.deferred_discovery_events;
+            let end = events
+                .iter()
+                .position(|event| {
+                    // A release can activate a control pressed before the paste.
+                    matches!(event, egui::Event::PointerButton { .. })
+                        || PendingInput::from_event(None, event).ends_editor_input()
+                })
+                .unwrap_or(events.len());
+            if end > 0 {
+                opening
+                    .input_batches
+                    .push_back(EditorInputBatch::Native(events.drain(..end).collect()));
+            }
+        }
+        opening.resume_following_input(&mut self.deferred_discovery_events);
         let before = self.backend_recovery_text.len();
+        if let EditorOpenTarget::Creating { content, .. } = opening.target {
+            self.backend_recovery_text.push_str(&content);
+        }
         for batch in opening.input_batches {
             let events = match batch {
                 EditorInputBatch::Native(events) | EditorInputBatch::Append(events) => events,
@@ -677,6 +764,7 @@ impl LocalPasteApp {
             }
         }
         if self.backend_recovery_text.len() != before {
+            self.deferred_close_started_at = None;
             self.backend_recovery_copied = false;
         }
     }
@@ -696,16 +784,15 @@ impl LocalPasteApp {
         {
             return None;
         }
-        let batch = opening.input_batches.pop_front()?;
+        // Even without body edits, the new editor takes focus in this pass.
+        // Release a subsequent search click for the next pass.
+        let batch = opening.input_batches.pop_front();
         if !opening.input_batches.is_empty() {
             self.pending_editor_open = Some(opening);
-        } else if !opening.after_replay.is_empty() {
-            opening
-                .after_replay
-                .append(&mut self.deferred_discovery_events);
-            self.deferred_discovery_events = opening.after_replay;
+        } else {
+            opening.resume_following_input(&mut self.deferred_discovery_events);
         }
-        Some(match batch {
+        Some(match batch? {
             EditorInputBatch::Native(events) => events,
             EditorInputBatch::Append(mut events) => {
                 self.prepare_editor_append(&mut events);

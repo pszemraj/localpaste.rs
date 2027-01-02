@@ -63,10 +63,10 @@ impl LocalPasteApp {
             return false;
         }
         let target = opening.target.clone();
-        if opening.input_batches.is_empty() {
-            self.pending_editor_open = None;
-        } else {
+        if opening.needs_replay() {
             opening.phase = EditorOpenPhase::Ready(self.active_buffer_epoch);
+        } else {
+            self.pending_editor_open = None;
         }
         if matches!(target, EditorOpenTarget::Append(_)) {
             return false;
