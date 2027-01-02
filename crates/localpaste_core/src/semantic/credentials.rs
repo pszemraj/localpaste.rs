@@ -74,14 +74,32 @@ impl CredentialSample<'_> {
     }
 }
 
-/// Credential names with specific suffixes or a recognized key/token qualifier.
-/// Component matches anywhere in a name catch ordinary identifiers such as
-/// `pad_token_id` and `past_key_values`.
+/// Match credential suffixes in environment and source identifiers. Matching
+/// arbitrary components would include `pad_token_id` and `past_key_values`.
 ///
 /// # Returns
 /// Whether the name alone is strong evidence of a credential assignment.
-pub(super) fn sensitive_name(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
+pub(super) fn sensitive_name(name: &str) -> bool {
+    if !name.bytes().any(|ch| ch.is_ascii_lowercase())
+        && matches!(name.rsplit('_').next(), Some("KEY" | "TOKEN"))
+    {
+        return true;
+    }
+    // Treat apiKey and clientAPIKey like api_key and client_api_key.
+    let mut key = String::with_capacity(name.len());
+    let mut previous = '_';
+    let mut chars = name.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch.is_ascii_uppercase()
+            && (previous.is_ascii_lowercase()
+                || (previous.is_ascii_uppercase()
+                    && chars.peek().is_some_and(char::is_ascii_lowercase)))
+        {
+            key.push('_');
+        }
+        key.push(ch.to_ascii_lowercase());
+        previous = ch;
+    }
     if matches!(
         key.as_str(),
         "credential" | "credentials" | "password" | "secret" | "aws_access_key_id"
@@ -251,7 +269,8 @@ fn credential_field<'a>(
             .iter()
             .any(|name| key.eq_ignore_ascii_case(name))
             && calls.is_auth_argument(offset + field_start + key_start);
-        let token_field = key.eq_ignore_ascii_case("token") && field_prefix.is_empty();
+        let token_field = key.eq_ignore_ascii_case("token")
+            && (delimiter == ":" || matches!(field_prefix, "" | "let" | "const" | "var"));
         if sensitive_name(key) || environment_name || auth_argument || token_field {
             return Some((key, before, value));
         }

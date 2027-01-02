@@ -109,10 +109,16 @@ fn credential_values_leave_derived_metadata_when_version_36_is_rebuilt() {
     }
 }
 
-/// Version 38 projected ordinary identifier fragments as credential names and
-/// allowed other credential values into derived handles and terms.
+/// Rebuild projections that either hid ordinary code or exposed credential
+/// values, including mixed scripts with environment and camel-case names.
 #[test]
-fn credential_search_projection_is_rebuilt_from_version_38() {
+fn credential_search_projection_is_rebuilt_from_prior_versions() {
+    for version in [38, 39, 40] {
+        check_credential_projection(version);
+    }
+}
+
+fn check_credential_projection(version: u64) {
     let temp = tempfile::TempDir::new().unwrap();
     let path = temp.path().join("db");
     let db = open_test_database(path.to_str().unwrap());
@@ -141,6 +147,12 @@ fn credential_search_projection_is_rebuilt_from_version_38() {
             "wandb checkpoint",
             None,
         ),
+        (
+            "import client\nSERVICE_TOKEN = 'syntheticcredential'\napiKey = 'syntheticcredential'\nclient.connect()",
+            Some("python"),
+            "client",
+            None,
+        ),
     ];
     let pastes: Vec<_> = rows
         .iter()
@@ -164,7 +176,7 @@ fn credential_search_projection_is_rebuilt_from_version_38() {
             stale.derived.handle = Some(stale.derived.terms[0].clone());
             stale
         });
-    install_stale_meta_projection(&db, stale, 38);
+    install_stale_meta_projection(&db, stale, version);
     drop(db);
 
     for _ in 0..2 {
