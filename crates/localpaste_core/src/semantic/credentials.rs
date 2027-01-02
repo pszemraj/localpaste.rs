@@ -456,7 +456,10 @@ fn value_may_continue(line: &str, value: &str) -> bool {
         return value.starts_with(['(', '{', '[', '`'])
             || value.starts_with("$(")
             || value.starts_with("<<")
-            || yaml_block_scalar(value);
+            || value
+                .split_whitespace()
+                .next()
+                .is_some_and(crate::detection::yaml_block_scalar_indicator);
     }
     string_tail_continues(line, formats::quoted_tail(value, true))
 }
@@ -480,20 +483,6 @@ fn string_tail_continues(line: &str, tail: Option<&str>) -> bool {
         })
 }
 
-/// Recognize a YAML literal or folded block, including indentation and chomping markers.
-fn yaml_block_scalar(value: &str) -> bool {
-    let Some(indicator) = value.split_whitespace().next() else {
-        return false;
-    };
-    let Some(modifiers) = indicator.strip_prefix(['|', '>']) else {
-        return false;
-    };
-    matches!(
-        modifiers.as_bytes(),
-        [] | [b'+' | b'-' | b'1'..=b'9'] | [b'+' | b'-', b'1'..=b'9'] | [b'1'..=b'9', b'+' | b'-']
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use crate::semantic::{derive, PasteKind};
@@ -506,6 +495,7 @@ mod tests {
             ("shell", "proxy-authorization", "curl -H 'Proxy-Authorization: Bearer syntheticcredential' https://example.invalid"),
             ("markdown", "retainedregion", "# Deployment\n\n```yaml\napi_key: syntheticcredential # sample = (\nretainedregion: west\n```"),
             ("yaml", "us-east-1", "password_min_length: 12\npassword_policy: strict\nregion: us-east-1"),
+            ("yaml", "api_key", "api_key: |-2 trailing text\n  syntheticcredential\nregion: west"),
             ("yaml", "client-secret", "api:\n  client-secret: syntheticcredential\n  region: west"),
             ("yaml", "client-secret", "- client-secret: syntheticcredential\n  region: west"),
             ("yaml", "api_key", "api_key: 'left=right\n  syntheticcredential'"),

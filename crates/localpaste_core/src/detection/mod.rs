@@ -456,26 +456,26 @@ fn yaml_mapping_key_has_config_shape(key: &str) -> bool {
         .is_some_and(|ch| ch.is_ascii_lowercase() || ch == '_' || ch == '-')
 }
 
-fn yaml_value_is_block_scalar_header(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix(['|', '>']) else {
+/// Recognize a literal or folded scalar token with at most one indentation
+/// digit and one chomping marker, in either order.
+pub(crate) fn yaml_block_scalar_indicator(token: &str) -> bool {
+    let Some(modifiers) = token.strip_prefix(['|', '>']) else {
         return false;
     };
+    matches!(
+        modifiers.as_bytes(),
+        [] | [b'+' | b'-' | b'1'..=b'9'] | [b'+' | b'-', b'1'..=b'9'] | [b'1'..=b'9', b'+' | b'-']
+    )
+}
+
+fn yaml_value_is_block_scalar_header(value: &str) -> bool {
     // A trailing comment needs separation from the indicator and modifiers.
-    let modifiers = match rest.split_once([' ', '\t']) {
+    let token = match value.split_once([' ', '\t']) {
         Some((token, tail)) if tail.trim_start_matches([' ', '\t']).starts_with('#') => token,
         Some(_) => return false,
-        None => rest,
+        None => value,
     };
-    let mut chomping_seen = false;
-    let mut indent_seen = false;
-    for ch in modifiers.chars() {
-        match ch {
-            '+' | '-' if !chomping_seen => chomping_seen = true,
-            '1'..='9' if !indent_seen => indent_seen = true,
-            _ => return false,
-        }
-    }
-    true
+    yaml_block_scalar_indicator(token)
 }
 
 fn yaml_value_is_anchor_header(value: &str) -> bool {
