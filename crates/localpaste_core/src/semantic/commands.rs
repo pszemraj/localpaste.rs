@@ -711,10 +711,7 @@ fn valid_sequence(logical: &[std::borrow::Cow<'_, str>], contextual: bool) -> bo
             }
             continue;
         }
-        let Some(cmd) = cmd else { return false };
-        if !cmd.valid(index + 1 < lines.len(), script) {
-            return false;
-        }
+        let Some(mut cmd) = cmd else { return false };
         let line = lines[index].trim_matches('`');
         let quoted = line.starts_with("> ");
         if single || quoted {
@@ -722,11 +719,25 @@ fn valid_sequence(logical: &[std::borrow::Cow<'_, str>], contextual: bool) -> bo
             if quoted && !explicit {
                 return false;
             }
-            if single {
-                return line.starts_with("$ ")
-                    || line.starts_with("% ")
-                    || command_has_comment_evidence(cmd.command, explicit);
+            if single
+                && !line.starts_with("$ ")
+                && !line.starts_with("% ")
+                && !command_has_comment_evidence(cmd.command, explicit)
+            {
+                return false;
             }
+        }
+        // A blockquote can contain a prompt, and a prompt can introduce inline code.
+        // The outer line supplies the evidence above. Validate the invocation inside it.
+        let inner = strip_shell_prompt(cmd.text.trim().trim_matches('`'));
+        if inner.len() != cmd.text.len() {
+            let Some(invocation) = ParsedCommand::split(inner) else {
+                return false;
+            };
+            cmd = invocation;
+        }
+        if !cmd.valid(index + 1 < lines.len(), script) {
+            return false;
         }
     }
     true

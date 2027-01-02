@@ -181,6 +181,16 @@ fn words_that_open_sentences_are_not_listed_tools() {
 fn scripts_with_status_messages_ranges_and_control_flow_stay_commands() {
     for (content, handle, sequence) in [
         (
+            "# Run workspace validation from the repository root\n$ `cargo test --workspace`\n$ `cargo clippy --workspace`",
+            None,
+            true,
+        ),
+        (
+            "> $ cargo test --workspace --locked\n> $ cargo clippy --workspace --all-targets",
+            None,
+            true,
+        ),
+        (
             "cd ~/projects/app\ngit pull\necho Done deploying the app",
             Some("cd ~/projects/app"),
             true,
