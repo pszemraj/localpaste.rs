@@ -27,7 +27,6 @@ server {
     ssl_certificate     /path/to/cert.pem;
     ssl_certificate_key /path/to/key.pem;
 
-    # The API has no authentication of its own.
     auth_basic           "LocalPaste";
     auth_basic_user_file /etc/nginx/localpaste.htpasswd;
 
@@ -47,7 +46,7 @@ server {
 Set [`ALLOW_PUBLIC_ACCESS=1`](config_reference.env) only when a proxy needs to reach a non-loopback listener or web pages from other origins must call the API directly.
 
 > [!WARNING]
-> Public access allows CORS from any origin. Add authentication at the proxy.
+> Public access allows CORS from any origin. [Require authentication at the proxy](#reverse-proxy-on-the-same-host).
 
 With a non-loopback `BIND`, restrict the port at the firewall to the proxy host, for example `ufw allow from <proxy-ip> to any port 38411`.
 

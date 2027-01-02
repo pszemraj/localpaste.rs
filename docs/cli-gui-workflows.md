@@ -11,7 +11,7 @@ lpaste list --limit 20
 lpaste search-meta fsdp2
 ```
 
-If `lpaste` reports **No verified LocalPaste GUI endpoint**, check the database path and API address in the GUI status bar. Discovery stops if the address is missing, serves another store or belongs to an older GUI without store-specific routes. If the GUI shows a working API but [could not publish its address](architecture.md#discovery-and-trust), use `--server` with the displayed URL.
+If you see **No verified LocalPaste GUI endpoint**, compare the database path and API address in the GUI status bar with your settings. For a running GUI that [could not publish its address](architecture.md#discovery-and-trust), use `--server` with the displayed URL.
 
 To see how the client chose a connection, run `lpaste --timing list --limit 1`. Diagnostics go to stderr, so you can also use `--json` for the results. The request timeout defaults to 30 seconds. Use `--timeout` with a positive number of seconds to change it.
 
@@ -48,7 +48,7 @@ Pass a UTF-8 file to `new` or [pipe text on stdin](../README.md#server-and-cli).
 lpaste --json new --file notes.txt --name "meeting notes"
 ```
 
-`new` rejects empty input. For piped input, the CLI attempts to write a private recovery file as it reads each chunk. A full or unavailable temporary directory still allows submission. Use `lpaste new --recovery-dir "<writable-directory>"` to prefer an existing directory of your choice. If submission fails and the initial copy is unavailable, the CLI retries the preferred directory if supplied, then the system temporary directory and your home directory. Without a preferred directory it starts in the temporary directory and falls back to your home directory. On Unix this also handles a file removed or replaced during submission.
+`new` rejects empty input. For piped input, the CLI attempts to write a private recovery file as it reads each chunk. A full or unavailable temporary directory still allows submission. Use `lpaste new --recovery-dir "<writable-directory>"` to prefer an existing directory of your choice. If submission fails and the initial copy is unavailable, the CLI tries the preferred directory (if supplied), the system temporary directory and then your home directory. On Unix this also covers a file removed or replaced during submission.
 
 On failure, including `Ctrl+C` while waiting for the server, look for `Captured stdin kept at` in the error output. If no file could be kept, the diagnostic tells you to save the input at its source or use another recovery directory. For an invalid UTF-8 stream, convert the file to UTF-8 first.
 
@@ -66,13 +66,11 @@ lpaste delete "<paste-id>" --yes
 
 ## Search and retrieve pastes
 
-Replace quoted `<...>` placeholders with IDs from `lpaste list` or `lpaste versions`. The list starts with the most recently updated paste. Use `--limit` for 0 to 100 rows (default 10) or `--all` to follow every page on a [server with pagination](architecture.md#paste-routes). The two options are mutually exclusive. If the server cannot confirm pagination, `--all` fails before printing any rows. Upgrade the server or use `--limit` for a single page.
+Replace quoted `<...>` placeholders with IDs from `lpaste list` or `lpaste versions`. The list starts with the most recently updated paste. Choose either `--limit` for 0 to 100 rows (default 10) or `--all` to follow every page on a [server with pagination](architecture.md#paste-routes). If the server cannot confirm pagination, `--all` fails before printing any rows. Upgrade the server or use `--limit` for a single page.
 
 Plain text lists IDs and titles. Use `--json` for the full [metadata rows](architecture.md#paste-routes).
 
-Use `search-meta` to match titles and [other metadata](language-detection.md#search-matching-and-ranking). Use `search` to include the body.
-
-`search` and `search-meta` print metadata rows, at most 50. They inherit the server's default case behavior, set by [`LOCALPASTE_SEARCH_CASE_SENSITIVE`](config_reference.env). Use an explicit flag to override the default.
+Use `search-meta` for [metadata matches](language-detection.md#search-matching-and-ranking) or `search` to include the body. Both return up to 50 metadata rows. Override the server's [case setting](config_reference.env) for a single search with either flag.
 
 ```bash
 lpaste search --case-sensitive Needle
@@ -124,13 +122,13 @@ lpaste duplicate-version "<paste-id>" "<version-id-ms>" --name "recovered-snapsh
 
 ### Preview a hard reset
 
-A [hard reset](storage.md#version-history-storage) replaces the current body and language without saving a recovery snapshot. Preview the number of snapshots it will remove, even while the paste is open in the GUI. A successful preview leaves the paste unchanged and exits with status 2. With `--json`, read the count in `snapshots_to_remove`.
+Preview how many snapshots a [hard reset](storage.md#version-history-storage) would discard, even while the paste is open in the GUI. A successful preview leaves the paste unchanged and exits with status 2. With `--json`, read the count in `snapshots_to_remove`.
 
 ```bash
 lpaste reset-hard "<paste-id>" "<version-id-ms>"
 ```
 
-Release the [edit lock](dev/locking-model.md#error-surface-contract) and run the next command only if you intend to discard those versions. The count can change between preview and execution.
+Release the [edit lock](dev/locking-model.md#error-surface-contract) and run the next command only if you intend to discard those versions without a recovery snapshot. The count can change between preview and execution.
 
 ```bash
 lpaste reset-hard "<paste-id>" "<version-id-ms>" --yes

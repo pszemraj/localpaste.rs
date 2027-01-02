@@ -14,7 +14,7 @@
 
 ## Requests
 
-At or above the [plain-rendering threshold](../language-detection.md#plain-text-threshold), the editor clears pending, staged, and current highlight state and stops sending requests. Matching pending work and exact current or staged renders suppress duplicate requests. During debounce, edits postpone new requests only while work is pending or the editor has an applied render.
+At the [plain-text threshold](../language-detection.md#plain-text-threshold) and above, the editor clears pending, staged, and current highlight state. Matching pending work and exact current or staged renders suppress duplicate requests. During debounce, edits postpone new requests only while work is pending or the editor has an applied render.
 
 The debounce window depends on buffer size and edit size. A small edit, at most `HIGHLIGHT_TINY_EDIT_MAX_CHARS` inserted plus deleted characters across at most two lines, in a buffer below `HIGHLIGHT_DEBOUNCE_LARGE_BYTES` uses the short `HIGHLIGHT_DEBOUNCE_TINY` window. Every other edit uses `HIGHLIGHT_DEBOUNCE_MEDIUM`, or `HIGHLIGHT_DEBOUNCE_LARGE` once the buffer reaches the large size, which avoids snapshotting a large buffer on every keystroke.
 
@@ -72,7 +72,7 @@ At load time the module also appends scope mappings to every bundled theme so th
 
 ## Tracing and validation
 
-Set [`LOCALPASTE_HIGHLIGHT_TRACE=1`](../config_reference.env) and enable info logging for `localpaste_gui::highlight` to see request, queue, drop, and apply events and timing for each worker pass.
+The [performance runbook](gui-perf-protocol.md#runbook) enables highlight tracing. At info level, `localpaste_gui::highlight` logs request, queue, drop, and apply events and timing for each worker pass.
 
 Run the GUI highlight tests for debounce, staging, repaint, grammar resolution, and parity between incremental and cold parsing.
 

@@ -32,7 +32,7 @@ See [GUI runtime flags](gui-notes.md#runtime-flags) and [performance checks](gui
 
 ## Validation loop
 
-Run this loop when touching Rust/runtime behavior.
+For Rust changes, run the following checks from the repository root.
 
 ```bash
 # 1) compile all targets
@@ -47,7 +47,7 @@ cargo clippy --workspace --all-targets --all-features
 # 4) LoC policy check
 cargo run -p localpaste_tools --bin check-loc -- --max-lines 1000 --warn-lines 900
 
-# 5) duplicate/dead-symbol audit (reports findings; --fail-on-findings makes them fail the run)
+# 5) audit duplicate code and unused symbols
 cargo run -p localpaste_tools --bin check-ast-dupes -- --root crates
 
 # For broad refactors or test-suite consolidation, include tests in the audit.
@@ -191,24 +191,24 @@ The database and logs remain under `target/` for inspection.
 
 ## Tooling CLI contracts
 
+Both [source checks](#validation-loop) require an existing directory of Rust source for `--root`.
+
 ### `generate-test-data`
 
 Write paste and folder fixtures to a disposable directory with `--db-path` or [`DB_PATH`](../config_reference.env). Both options protect the [current and former platform stores](../storage.md#choosing-a-database) unless you pass `--allow-default-db`. Clearing requires both `--clear` and `--yes`.
 
 ### `check-loc`
 
-Both thresholds must be positive and `--warn-lines` cannot exceed `--max-lines`. `--root` must name an existing directory containing Rust source. Policy violations, malformed exception registries and stale exception paths produce a nonzero exit status.
+Both thresholds must be positive and `--warn-lines` cannot exceed `--max-lines`. Policy violations, malformed exception registries and stale exception paths produce a nonzero exit status.
 
 ### `check-ast-dupes`
 
-- Audit scope
-  - the default scan covers production bodies. `--include-tests` also compares test bodies
-  - test context follows enclosing `cfg(test)` modules, including out-of-line modules and `#[path]` declarations
-  - module links are discovered before standalone roots, independent of source-file ordering. Declared `mod.rs` files inherit context, and `src/bin/*.rs` entrypoints resolve child modules beside the entrypoint
-  - files shared by test and production declarations remain in the production audit. Disconnected or unresolved files are audited conservatively without Cargo target metadata
-  - test-only helpers are excluded from dead-symbol and visibility findings
-  - `tests/` path segments are relative to `--root`. An ancestor directory named `tests` does not hide production files
-  - recognized callback paths in attribute arguments (for example, Clap `value_parser` and Serde callback values) count as usage. The audit does not expand procedural macros
-- Set both thresholds in `[0.0, 1.0]`, with `--near-miss-threshold` at most `--threshold`. Use positive values for `--k` and `--min-nodes` and an existing directory for `--root`.
+The default scan covers production bodies. Use `--include-tests` to compare test bodies too. Test-only helpers stay out of dead-symbol and visibility findings.
+
+The scanner resolves module declarations before standalone roots, so `cfg(test)` propagates through out-of-line modules, `mod.rs` and `#[path]` in any file order. Binaries in `src/bin/*.rs` resolve child modules beside the entrypoint. A file reachable from production stays in scope. The scanner treats `tests/` as relative to `--root` and checks unresolved files conservatively without Cargo target metadata.
+
+Callback paths in recognized attributes such as Clap's `value_parser` and Serde callbacks count as uses. The scanner does not expand procedural macros.
+
+- Set both thresholds in `[0.0, 1.0]`, with `--near-miss-threshold` at most `--threshold`. Use positive values for `--k` and `--min-nodes`.
 - Parse errors fail the run even in excluded test files. `--allow-parse-errors` permits partial results if the scan still finds function bodies.
 - `--fail-on-findings` fails on duplicates, near misses, likely dead code or candidates for narrower visibility.

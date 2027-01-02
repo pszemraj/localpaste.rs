@@ -47,7 +47,7 @@ For a trusted download, you can also remove the quarantine attribute and reopen 
 xattr -dr com.apple.quarantine "/Applications/LocalPaste.app"
 ```
 
-If macOS blocks the DMG itself, remove its quarantine attribute and reopen it. Substitute the release tag and adjust the paths to match your download or installation.
+If macOS blocks the DMG itself, remove its quarantine attribute and reopen it. Adjust the paths to match your download or installation.
 
 ```sh
 xattr -d com.apple.quarantine "$HOME/Downloads/localpaste-<tag>-macos-aarch64.dmg"

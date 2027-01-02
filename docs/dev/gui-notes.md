@@ -4,7 +4,7 @@
 
 Set [GUI environment variables](../config_reference.env) before launching the app. To check [egui inspection](https://github.com/emilk/egui/blob/0.36.2/crates/egui_inspection/README.md), [start a disposable GUI](devlog.md#build-and-run) with `EGUI_INSPECTION=1`. In `egui-mcp`, use `ui_attach` and find **+ New Paste** with `ui_widget_tree`. Click it with `ui_click`, send synthetic text with `ui_type_text` and check the editor with `ui_screenshot`. Verify the saved body [through the CLI](../cli-gui-workflows.md#connect-to-the-running-gui). Restart with the variable unset and check that the app has no inspection listener.
 
-See the [performance runbook](gui-perf-protocol.md#runbook) for trace setup. Set `LOCALPASTE_NAV_PROBE_PYTHON` to select the Python executable for the [probe runners](#navigation-probe).
+See the [performance runbook](gui-perf-protocol.md#runbook) for trace setup and the [navigation probe](#navigation-probe) for runner settings.
 
 ## Keyboard and navigation contract
 
@@ -60,7 +60,7 @@ IME surrounding-text deletion removes characters outside the selection or active
 
 ## Navigation probe
 
-The navigation probe writes per-frame NDJSON for native keyboard focus and caret checks: actual viewport and caret bounds, visible-caret status, Find focus, and scroll offset, so contracts assert visibility as well as cursor indices. The runners set the [navigation probe variables](../config_reference.env). Set them directly only for local debugging or manual Wayland checks.
+The navigation probe writes per-frame NDJSON for native keyboard focus and caret checks: actual viewport and caret bounds, visible-caret status, Find focus, and scroll offset, so contracts assert visibility as well as cursor indices. The runners set the [navigation probe variables](../config_reference.env). Set them directly only for local debugging or manual Wayland checks. To choose the runners' Python executable, set `LOCALPASTE_NAV_PROBE_PYTHON`.
 
 - Scenario contract: [nav_contract.json](nav_contract.json)
 - Assertion checker: [../../tools/nav_probe_assert.py](../../tools/nav_probe_assert.py)
@@ -138,7 +138,7 @@ The GUI sets its process AppUserModelID to `io.github.pszemraj.localpaste` befor
 
 The sidebar groups pastes by the local date of the last update. **Today** and **Yesterday** have their own headings. **This Week** covers the remaining dates back through the same weekday last week. Older pastes appear under **Earlier**. The **This Week** filter includes Today and Yesterday as well. **Recent (30d)** uses the last 30 days measured from the time of the query. **Unfiled** shows pastes without a folder.
 
-Search shows ranked results without date headers. Sidebar, picker, and Diff rows use full-width click targets with ellipsized titles and right-aligned language labels. The normal gap between adjacent rows is shared by those rows. Date headers and separators keep their own space.
+Search omits date headers. Sidebar, picker, and Diff rows use full-width click targets with ellipsized titles and right-aligned language labels. Adjacent rows share the normal gap. Date headers and separators keep their own space.
 
 Selection and filter changes reveal the selected row and its date header, if applicable, once the resulting rows appear. Refreshes, saves, and renames under unchanged filters preserve manual scroll. A selection excluded by the current filters can be revealed when later filters include it.
 
@@ -176,7 +176,7 @@ A multiline selection, an empty selection, only whitespace or an existing URL ge
 
 ### Search and paste picker
 
-The sidebar and picker keep independent queries and scopes for the session. Sidebar search applies the active filters before returning up to 512 matches. The picker searches across collections and languages and returns up to 40 matches. Use it to open a paste without changing the sidebar filters. An open scope menu owns the arrows, `Enter`, and `Escape`. Opening discovery closes the menu. See [search fields and ranking](../language-detection.md#search-matching-and-ranking).
+The sidebar and picker keep independent queries and scopes for the session. Sidebar search returns up to 512 matches under the active filters. The picker returns up to 40 matches across collections and languages and can open pastes without changing the sidebar filters. An open scope menu owns the arrows, `Enter`, and `Escape`. Opening discovery closes the menu. See [search fields and ranking](../language-detection.md#search-matching-and-ranking).
 
 Sidebar scope changes keep the prior rows and reading position until results arrive. Empty results show `No matching pastes` or `No pastes match these filters`. A failure preserves the rows and shows **Retry search**. Edits schedule a debounced request even when the UI is otherwise idle. If a query is edited and then restored before its reply lands, it is sent again.
 
@@ -186,7 +186,7 @@ Click a picker result or press `Enter` to open it. A blank query shows up to 30 
 
 A committed write reruns a nonblank query in the open picker, even after a search failure. The picker keeps existing rows visible during the refresh and follows the highlighted paste if it moves. If that paste disappears just as you press `Enter`, the picker stays open. To retry a failed search manually, choose **Retry** or change the query or scope.
 
-When the picker starts a switch, LocalPaste queues editor input and Save until the previous draft saves and the selected body loads. The delete chord edits the text. LocalPaste discards that input if the outgoing save fails, the target edit lock is unavailable or the selected body fails to load. A pointer press, `Escape`, or a shortcut that changes focus also cancels it.
+Picker switches [queue editor input and Save](#clipboard-shortcuts) while saving the current draft and loading the target. The delete chord edits the text. A failed outgoing save, unavailable target edit lock, or failed load discards the queue. A pointer press, `Escape`, or a shortcut that changes focus also cancels it.
 
 Picker copies leave the active draft and selection intact. The latest copy wins, including a successful copy from another UI surface. A copy with no selected text leaves the pending picker copy alone.
 
@@ -237,7 +237,7 @@ The window stays open if a save, load or restore fails, the wait times out, or a
 
 ### Startup and styling
 
-The GUI uses its [dark palette](ui-palette.md) with [resolved editor font metrics](ui-palette.md#editor-font).
+See the [desktop palette and fonts](ui-palette.md).
 
 On Linux, LocalPaste can install a user icon and desktop entry for stable installations. AppImages ship their own integration. Builds run directly from Cargo's target directory skip desktop setup by default, and unmanaged entries remain in place. See [`LOCALPASTE_LINUX_DESKTOP_ENTRY`](../config_reference.env) to disable setup or opt in for a transient executable.
 
@@ -266,7 +266,7 @@ With a paste selected, open **Diff** or **History** in the toolbar. In the comma
 Use **Older** and **Newer** or the down and up arrows to move between versions. For bodies larger than 256 KiB, the preview shows numbered rows with up to 10,000 characters per line. Restore and Duplicate use the full stored text. To inspect a long line in full before restoring, [fetch the snapshot with `lpaste get-version`](../cli-gui-workflows.md#compare-and-recover-versions).
 
 - **Restore this version** opens a modal confirmation with the version identifier, local save time and retention limit. The selected paste stays read-only until the restore finishes. A failure leaves the draft open. See [restore and duplication](../storage.md#version-history-storage) for what each operation keeps.
-- **Duplicate as New Paste** creates a separate copy of the stored snapshot. Close History to open the copy. Choosing Restore before closing History leaves the restored paste open instead.
+- After **Duplicate as New Paste**, close History to open the copy. Choosing Restore before closing History leaves the restored paste open instead.
 - History pauses autosave through confirmation. Explicit Save and closing the app still save the draft. Closing History resumes autosave and keeps the current paste open even if it fell out of the sidebar results. Restore and duplicate act on the snapshot shown when the button is clicked, even if a navigation key arrives in the same frame.
 
 ### Diff

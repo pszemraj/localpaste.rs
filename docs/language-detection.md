@@ -10,7 +10,7 @@ Language detection supplies a stored label for highlighting and export. Search a
 
 Magika builds download ONNX Runtime binaries. [`MAGIKA_FORCE_CPU`](config_reference.env) controls provider selection. The GUI backend and server call `prewarm()` at startup to load the shared model session.
 
-To try detection without Magika, disable the binary crate's default features. The example uses a [disposable database](dev/devlog.md#build-and-run) and an OS-assigned port.
+Disable the binary crate's default features to try heuristic-only detection in a [disposable run](dev/devlog.md#build-and-run).
 
 ```bash
 (
@@ -81,7 +81,7 @@ The GUI language picker stores the values in [`MANUAL_LANGUAGE_OPTIONS`](../crat
 
 ## Filter and search semantics
 
-LocalPaste derives a kind, a short handle, and search terms from the stored language and a sample of up to 64 KiB and 256 lines of the trimmed body. If the byte cap cuts a line short, the sample ends at the previous line break when one exists. The [classifier](../crates/localpaste_core/src/semantic.rs) checks the full body for a standalone Markdown fence and samples [JSON Lines](#label-refinement) separately. [Startup repair](storage.md#startup-repair) rebuilds the index without changing the stored label or its lock.
+LocalPaste derives a kind, a short handle, and search terms from the stored language and a sample of up to 64 KiB and 256 lines of the trimmed body. If the byte cap cuts a line short, the sample ends at the previous line break when one exists. The [classifier](../crates/localpaste_core/src/semantic.rs) checks the full body for a standalone Markdown fence and samples [JSON Lines](#label-refinement) separately. See [startup repair](storage.md#startup-repair) for index rebuilds.
 
 Structural evidence can override the label when assigning a kind. A runtime header, command sequence, or Python definition can identify a mislabeled technical paste. A note stored as Shell or Makefile, a Makefile-labeled chat transcript, or a JavaScript-labeled sentence with `let` and `function` can still derive the Document kind.
 
@@ -89,7 +89,7 @@ Structural evidence can override the label when assigning a kind. A runtime head
 
 A command-led paste starts with a recognized executable such as `git`, `cargo`, `npm`, `grep`, `rsync`, or `ffmpeg`, or a setup builtin such as `cd`, `export`, `source`, or `set`. Training and serving commands such as `srun`, `accelerate launch`, and `vllm serve` also qualify, including when shell continuations span multiple lines. Common words such as `find`, `cat`, and `open` are excluded.
 
-Unquoted function words, contractions, and sentence-ending punctuation indicate prose even alongside flags, paths, or operators. Quoted arguments and Git ranges such as `main..` bypass that check. Git needs a recognized subcommand or explicit shell syntax. [Setup commands](../crates/localpaste_core/src/semantic/commands.rs) accept assignments, options and paths depending on the builtin. A following command can disambiguate plain operands, as in `cd repo` followed by `git pull`. The detector joins escaped newlines before checking loop headers. A comment after `done` leaves the loop intact, while a `done` inside a comment cannot close it.
+Unquoted function words, contractions, and sentence-ending punctuation indicate prose even alongside flags, paths, or operators. For example, `cargo build takes forever on my laptop` reads as prose. Quoted arguments and Git ranges such as `main..` bypass that check. Git needs a recognized subcommand or explicit shell syntax. [Setup commands](../crates/localpaste_core/src/semantic/commands.rs) accept assignments, options and paths depending on the builtin. A following command can disambiguate plain operands, as in `cd repo` followed by `git pull`. The detector joins escaped newlines before checking loop headers. A comment after `done` leaves the loop intact, while a `done` inside a comment cannot close it.
 
 `echo` and `printf` accept messages that start with a capital letter, quote, or variable expansion. A leading pronoun such as `I` and lowercase prose such as `echo chamber is a common expression` fail the standalone check. A separate non-setup command such as `git pull` lets `echo` or `printf` print any message in the same script.
 
@@ -100,10 +100,10 @@ Shell control lines count as commands in balanced blocks when their headers have
 - **Document.** Markdown, reStructuredText, LaTeX, BibTeX, diffs and unlabeled prose with several mostly alphabetic words and little punctuation. Classification checks the body even with a Markdown label. A note can quote code or logs and remain a Document, as in `The --release option optimizes the build.` or a `# Log notes` section quoting an `[INFO]` line.
 
   A standalone matched fence keeps its Markdown label but takes its kind from the contents. A `python` or `sh` fence is Code, a `json` fence is Config, and a `text` fence can contain a Log or a Document. A backtick in a backtick fence's opening info string disqualifies the block. Surrounding prose or a fence around Markdown keeps the Document kind.
-- **Code.** Source in a recognized programming language, Jupyter notebooks, bodies that lead with a command, and shell command sequences, including loops and conditionals. `git rev-parse HEAD` and `cd repo && git status` are Code, with handles such as `git rev-parse`. A note that mentions `git` halfway through is not, and neither is `cargo build takes forever on my laptop` or a commit message whose subject reads like a command but whose body is prose.
+- **Code.** Source in a recognized programming language, Jupyter notebooks, and [command-led bodies and shell sequences](#shell-commands-and-transcripts) such as `git rev-parse HEAD` and `cd repo && git status`. A command-like subject followed by a prose commit message still reads as prose.
 - **Config.** JSON, JSONL, YAML, TOML, XML, Dockerfile, Makefile and dotenv content, plus unlabeled bodies made up of multiple configuration-shaped mappings.
 
-  A single unlabeled assignment whose value reads like a sentence can still be a Document. For example, `LR=3e-4 worked best, with warmup of 500 steps` stays searchable as a note. An explicit dotenv label keeps assignment values out of metadata.
+  A single unlabeled assignment whose value reads like a sentence can still be a Document. For example, `LR=3e-4 worked best, with warmup of 500 steps` stays searchable as a note.
 - **Log.** Runtime output with one of the following structures. Mentioning a panic or stack trace in prose leaves a note classified as a Document.
   - Timestamps with seconds must start at least half the unindented lines. Accepted forms include `2026-10-10T06:00:01Z`, `2026-10-10 06:00:01.123`, `2026/10/10 06:00:01+02:00` and syslog's `Oct 10 06:00:01`. Brackets are optional. A single timestamped line also needs a spaced uppercase or bracketed level, such as ` INFO ` or `[INFO]`.
 
@@ -119,12 +119,12 @@ Shell control lines count as commands in balanced blocks when their headers have
 
   Training output also qualifies when every line is a structured metric, progress meter, or epoch counter accompanied by output. Recognized formats include metrics separated by spaces, commas, pipes or dashes, labeled step counters, Hugging Face Trainer dictionaries with Python syntax, PyTorch and Keras epoch and batch meters, and tqdm progress bars with a percentage, completed/total count, and elapsed time. A note mentioning epochs or loss keeps its Document kind. Even with a stored `log` label, [recognized JSON Lines](#label-refinement) and complete JSON objects or arrays of up to 64 KiB count as Config. Other recognized runtime structures can override incidental Code, Config, or Markdown labels, including locked labels.
 - **Link.** A sample with one nonblank line starting with `https://`, `http://` or `www.` qualifies unless the stored label is reStructuredText, LaTeX, BibTeX or Diff. `https://example.com/docs` is a Link with the handle `example.com`.
-- **Short.** Unlabeled text below the [detection minimum](#detection-flow), including an empty paste, `hello new paste`, a two-line `def main():` with an indented `pass`, or `debug: True` over `trace: False`. Once an edit reaches the minimum, the classifier applies the rules above.
+- **Short.** Unlabeled text below the [detection minimum](#detection-flow), including an empty paste, `hello new paste`, a two-line `def main():` with an indented `pass`, or `debug: True` over `trace: False`.
 
   An unlabeled single URL is a Link and dotenv assignments and valid JSON Lines are Config at any length. Structured training metrics, a timestamp with a level, a Rust panic header or `Segmentation fault (core dumped)` can qualify as a Log at any length. A lone `[INFO] Server started` stays Short. A stored language can determine the kind even for a short body. For example, `fn main() {}` labeled Rust is Code, and a short note labeled plain text is a Document.
 - **Other.** Remaining content, including hexadecimal blobs, delimited tables such as TSV and a single word such as `hi` stored as plain text.
 
-To see why a paste matches a filter or metadata query, open Properties with `Ctrl/Cmd+I`. **Derived retrieval** shows the kind, handle and terms for the saved paste. The Short and Other filters match their respective kinds. Among content filters, a Log appears only under Logs.
+Open [Properties](dev/gui-notes.md#keyboard-and-navigation-contract) to see the saved paste's kind, handle and terms under **Derived retrieval**. The Short and Other filters match their respective kinds. Among content filters, a Log appears only under Logs.
 
 A Document labeled Markdown, reStructuredText, LaTeX, BibTeX or Diff stays in Documents even if its title is `deploy.log`. For other Documents, a matching language, a whole word in a tag, or a specific title pattern can move the paste to Code, Config, Logs or Links. Title patterns include file suffixes, commands, URLs, `Dockerfile` and `Makefile`. For example, `deploy.log` qualifies for Logs while `holographic otter` does not.
 
@@ -202,7 +202,7 @@ The editor normalizes the language label and then chooses a syntect grammar. JSO
 6. explicit fallback candidates for known mismatches
 7. plain text
 
-The fallback table is deliberately small. A few high-priority labels borrow a nearby grammar (for example `typescript`, `toml`, and `powershell`), but labels without a bundled grammar, such as `zig`, `kotlin`, and `dart`, render as plain text rather than with misleading tokenization. Their metadata labels stay visible in filters and export.
+Fallbacks let labels such as `typescript`, `toml`, and `powershell` borrow a nearby grammar. Unsupported labels such as `zig`, `kotlin`, and `dart` render as plain text and keep their labels for filters and export.
 
 The lookup order and fallback candidates are in [`syntax.rs`](../crates/localpaste_gui/src/app/highlight/syntax.rs).
 

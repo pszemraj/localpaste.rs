@@ -67,7 +67,7 @@ Both source modes enable signing when all six repository secrets are set. The ef
 
 The packager signs, notarizes, and staples the app before putting it in the DMG, then signs the DMG. The workflow notarizes and staples the DMG and verifies the signature and staple of the mounted app. The mounted app stays unchanged.
 
-Without all six secrets, packaging and publication can proceed unsigned. After uploading an unsigned DMG to the draft, the publish job adds the [Gatekeeper instructions](../release-gui.md#macos-gatekeeper) to the release notes. A rerun updates only the generated instructions. Release-note errors produce a warning. Asset upload errors fail the job before publication.
+Without all six secrets, packaging and publication can proceed unsigned. After uploading an unsigned DMG to the draft, the publish job adds the [Gatekeeper instructions](../release-gui.md#macos-gatekeeper) to the release notes. A rerun updates only the generated instructions. Release-note errors produce a warning.
 
 ## Integrity controls
 

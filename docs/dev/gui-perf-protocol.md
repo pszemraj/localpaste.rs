@@ -24,7 +24,7 @@ The test reports input bytes, styled segment count and elapsed time for parsing 
 
 Use synthetic input only. The commands enable [editor input tracing](../config_reference.env), which can write paste contents to the log. Check the log before sharing it.
 
-The commands populate a fresh database and start the GUI. For launches without visible console output, set [`LOCALPASTE_LOG_FILE`](../config_reference.env) in the first terminal. If you already set `RUST_LOG`, include `localpaste_gui=info` so the trace messages appear. In the second terminal, copy only the URL from the test GUI's status bar. Omit `API:` and any `(auto)` suffix.
+From the repository root, run the first block to start the GUI and the second in another terminal to seed fixtures. For launches without visible console output, set [`LOCALPASTE_LOG_FILE`](../config_reference.env) in the first terminal. If you already set `RUST_LOG`, include `localpaste_gui=info`. When prompted, enter only the URL from the test GUI's status bar.
 
 ### PowerShell
 
@@ -43,8 +43,6 @@ The commands populate a fresh database and start the GUI. For launches without v
     cargo run -p localpaste_gui --bin localpaste-gui --release
 }
 ```
-
-Seed the fixtures from a second PowerShell terminal in the repository root.
 
 ```powershell
 & {
@@ -78,8 +76,6 @@ cargo run -p localpaste_tools --bin generate-test-data -- --count 10000 --folder
 cargo run -p localpaste_gui --bin localpaste-gui --release
 )
 ```
-
-Seed the fixtures from a second terminal in the repository root.
 
 ```bash
 (

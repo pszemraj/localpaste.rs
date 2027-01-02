@@ -6,7 +6,7 @@ The desktop uses a dark palette on every system theme. See the [theme setup](../
 | --- | --- | --- |
 | `COLOR_BG_PRIMARY` | `#0D1117` | Window background |
 | `COLOR_BG_SECONDARY` | `#161B22` | Panels, status bar |
-| `COLOR_BG_TERTIARY` | `#212629` | Editor frames, inputs, list-row hover |
+| `COLOR_BG_TERTIARY` | `#212629` | Editor frames, inputs |
 | `COLOR_TEXT_PRIMARY` | `#C9D1D9` | Body text |
 | `COLOR_TEXT_SECONDARY` | `#8B949E` | Secondary text |
 | `COLOR_TEXT_MUTED` | `#6E7681` | Labels, metadata, input placeholders |
@@ -16,7 +16,7 @@ The desktop uses a dark palette on every system theme. See the [theme setup](../
 | `COLOR_MODAL_CHROME` | `#8A522A` | Topmost floating title bar |
 | `COLOR_SELECTION_STROKE` | `#3B82F6` | Selection outline |
 | `COLOR_SELECTION_FILL_RGBA` | `#3B82F655` | Selection fill in RGBA order |
-| `COLOR_BORDER` | `#30363D` | Divider strokes, sidebar-row hover |
+| `COLOR_BORDER` | `#30363D` | Divider strokes |
 | `COLOR_DIFF_REMOVED_BG` | `#301B1E` | Removed diff rows (`#F85149` at 15% over `COLOR_BG_PRIMARY`) |
 | `COLOR_DIFF_ADDED_BG` | `#12261E` | Added diff rows (`#2EA043` at 15% over `COLOR_BG_PRIMARY`) |
 

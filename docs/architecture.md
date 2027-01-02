@@ -34,7 +34,7 @@ Both processes use the same [Axum routes and middleware](../crates/localpaste_se
 
 ### GUI-primary topology
 
-`localpaste-gui` runs the UI, [backend workers](#gui-save-pipeline) and [embedded API](../crates/localpaste_server/src/embedded.rs) in one process. The [listener](config_reference.env) can serve direct clients even when [CLI discovery](#discovery-and-trust) fails. If API startup fails, the GUI reports the outage in the status bar. Local editing and saving still work, but Copy Link and CLI access require a working API.
+`localpaste-gui` runs the UI, [backend workers](#gui-save-pipeline) and [embedded API](../crates/localpaste_server/src/embedded.rs) in one process. If API startup fails, the GUI reports the outage in the status bar. Local editing and saving still work. Copy Link and CLI access require a working listener.
 
 ### Headless topology
 
@@ -42,26 +42,28 @@ Both processes use the same [Axum routes and middleware](../crates/localpaste_se
 
 ## Read and write paths
 
-The [HTTP handlers](../crates/localpaste_server/src/handlers/paste.rs), GUI backend and fixture generator share [core storage](../crates/localpaste_core/src/db/mod.rs). See [transaction boundaries](storage.md#durability-and-atomicity), [edit locks](dev/locking-model.md) and [request size limits](security.md#request-size).
+The [HTTP handlers](../crates/localpaste_server/src/handlers/paste.rs), GUI backend and fixture generator use the same [storage transactions](storage.md#durability-and-atomicity).
 
 ### Paste routes
 
 | Request | Behavior |
 | --- | --- |
-| `POST /api/paste` | Create a paste from JSON with a required `content` string. Optional fields include `name`, `tags` and [language settings](language-detection.md#detection-flow). Unknown fields return `422 Unprocessable Entity` without creating a paste. |
+| `POST /api/paste` | [Create a paste](#creating-and-updating-a-paste) from JSON with a required `content` string. Optional fields include `name`, `tags` and [language settings](language-detection.md#detection-flow). |
 | `GET /api/paste/:id` | Return the full paste, including its body. |
-| `PUT /api/paste/:id` | Apply the supplied fields to the current paste. Unknown fields return `422 Unprocessable Entity` and leave the paste unchanged. An edit and a [folder move](dev/locking-model.md#write-order) can share the same request. |
+| `PUT /api/paste/:id` | [Apply the supplied fields](#creating-and-updating-a-paste) to the current paste. An edit and a [folder move](dev/locking-model.md#write-order) can share the same request. |
 | `DELETE /api/paste/:id` | [Permanently delete the paste and its history](storage.md#delete-undo-staging). |
-| `GET /api/pastes` or `GET /api/pastes/meta` | List [metadata](storage.md#tables-and-projections), newest update first. |
-| `GET /api/search?q=...` or `GET /api/search/meta?q=...` | [Search](language-detection.md#search-matching-and-ranking) using `q` and optional `language` and `case_sensitive`. Only the first route searches bodies. Both return metadata. |
+| `GET /api/pastes` or `GET /api/pastes/meta` | List pastes by most recent update. |
+| `GET /api/search?q=...` or `GET /api/search/meta?q=...` | [Search](language-detection.md#search-matching-and-ranking) using `q` and optional `language` and `case_sensitive`. Only the first route searches bodies. |
 
-List and search return arrays of [`PasteMeta`](../crates/localpaste_core/src/models/paste.rs). Each row includes `content_len` in UTF-8 bytes and `derived` search metadata. Fetch the individual paste for `content` and `language_is_manual`. The list and search routes without `/meta` also return `x-localpaste-response-shape: meta-only`.
+List and search return [metadata](storage.md#tables-and-projections) as arrays of [`PasteMeta`](../crates/localpaste_core/src/models/paste.rs). Each row includes `content_len` in UTF-8 bytes and `derived` search metadata. Fetch the individual paste for `content` and `language_is_manual`. The list and search routes without `/meta` also return `x-localpaste-response-shape: meta-only`.
 
 List and search accept `limit` (default 50, maximum 100). List responses include `X-LocalPaste-List-Pagination: cursor-v1` even when the result is empty or fits on one page. With more rows available, pass the value of `X-LocalPaste-Next-Cursor` as the URL-encoded `cursor` query parameter on the next request with the same filter. Stop when that cursor header is absent. Each page reflects the store when requested.
 
 ### Creating and updating a paste
 
-Send `Content-Type: application/json`. The HTTP create, update and duplicate routes accept names up to 1,024 UTF-8 bytes. An explicit empty `content` string is valid. For example, this request body for `POST /api/paste` creates a named paste with two tags.
+Send `Content-Type: application/json` and observe the [request size limit](security.md#request-size). Create and update reject unknown fields with `422 Unprocessable Entity` before writing. Both accept an empty `content` string. Names on create, update and duplicate can be up to 1,024 UTF-8 bytes.
+
+To create a named paste with two tags, send this body to `POST /api/paste`.
 
 ```json
 {"name":"build notes","content":"cargo test --workspace","tags":["rust","build"]}
@@ -69,7 +71,7 @@ Send `Content-Type: application/json`. The HTTP create, update and duplicate rou
 
 Use the returned `id` in `PUT /api/paste/:id`. Sending `{"tags":["rust","ci"]}` replaces the complete tag list and keeps the title and body. Send `{"tags":[]}` to remove all tags. JSON `null` has the same effect as omitting an optional field. To unpin a language, use [`language_is_manual`](language-detection.md#detection-flow).
 
-While the GUI has the paste open, reads return the saved state and updates return [`423 Locked`](dev/locking-model.md#error-surface-contract).
+Reads return the saved state even when the GUI holds an [edit lock](dev/locking-model.md#error-surface-contract).
 
 ### Deprecated folder routes
 
@@ -163,10 +165,8 @@ sequenceDiagram
     end
 ```
 
-The GUI writes the listener URL to `DB_PATH/.api-addr`. Only after a successful write does the [embedded server](../crates/localpaste_server/src/embedded.rs) also serve requests under `/store/{id}`. If publication fails, the GUI logs a warning. The ordinary `/api` routes remain available with an [explicit server URL](cli-gui-workflows.md#connect-to-the-running-gui).
+The GUI publishes its listener URL in [`DB_PATH/.api-addr`](storage.md#backend-and-file-layout). Only then does the [embedded server](../crates/localpaste_server/src/embedded.rs) enable the `/store/{id}` routes. If publication fails, it logs a warning and still serves `/api` at the [explicit server URL](cli-gui-workflows.md#connect-to-the-running-gui).
 
-The GUI and CLI independently [derive a store ID](../crates/localpaste_core/src/config.rs) by hashing the canonical database directory path. The CLI uses the store prefix for the probe and every discovered request. A different LocalPaste store that takes over the same port after the probe cannot handle the command.
+Both processes [derive the ID](../crates/localpaste_core/src/config.rs) from the canonical database directory. Keeping the prefix on every discovered request prevents another LocalPaste store that takes over the port from handling the command.
 
-Discovered endpoints must use HTTP with a loopback host and return `200` from `/store/{id}/api/pastes/meta?limit=1` with JSON content type, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `x-localpaste-server: 1` headers.
-
-The probe must receive complete headers within 16 KiB. It uses 250 ms timeouts for connection, read and write operations. The headers identify a compatible API but do not authenticate the local process. The CLI connects directly to the chosen endpoint, ignoring system and environment proxy settings and refusing HTTP redirects.
+The probe requires a `200` response with JSON content type, [the API's content type and frame protections](security.md#default-security-settings) and `x-localpaste-server: 1`. Headers must fit in 16 KiB. Connection, read and write operations each have a 250 ms timeout. These checks identify a compatible API without authenticating the process. The CLI ignores proxy settings and refuses redirects.
