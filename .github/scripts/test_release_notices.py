@@ -9,18 +9,18 @@ from pathlib import Path
 import release_notices
 
 
+def create_package(path):
+    path.mkdir()
+    return {"id": path.name, "name": path.name, "version": "0.1.0", "license": "MIT",
+            "license_file": None, "manifest_path": str(path / "Cargo.toml"), "repository": None}
+
+
 class ReleaseNoticesTests(unittest.TestCase):
     def test_uses_resolved_runtime_graph_and_includes_declared_and_discovered_text(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             names = ("localpaste_gui", "localpaste_core", "library", "leaf", "test-only", "build-only")
-            packages = []
-            for name in names:
-                path = root / name
-                path.mkdir()
-                packages.append({"id": name, "name": name, "version": "0.1.0",
-                                 "license": "MIT", "license_file": None,
-                                 "manifest_path": str(path / "Cargo.toml"), "repository": None})
+            packages = [create_package(root / name) for name in names]
             packages[2]["license_file"] = "terms.txt"
             (root / "library/terms.txt").write_text("library license from manifest")
             (root / "library/NOTICE").write_text("library standalone notice")
@@ -44,18 +44,16 @@ class ReleaseNoticesTests(unittest.TestCase):
                          "Microsoft Visual C++ Runtime DLLs"):
                 self.assertIn(text, notice)
 
-    def test_requires_license_for_each_bundled_font(self):
-        with tempfile.TemporaryDirectory() as directory:
+    def test_requires_bundled_font_and_library_notices(self):
+        target = "aarch64-apple-darwin"
+        with self.subTest(source="asset fonts"), tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            packages = [{"name": "library", "version": "0.1.0", "license": "MIT",
-                         "license_file": None, "manifest_path": str(root / "Cargo.toml"),
-                         "repository": None}]
+            packages = [create_package(root / "library")]
             assets = root / "assets"
             proto = assets / "fonts/0xProto"
             proto.mkdir(parents=True)
             (proto / "0xProto-Regular-NL.ttf").touch()
             (proto / "LICENSE").write_text("0xProto font license")
-            target = "aarch64-apple-darwin"
 
             notice = release_notices.build_notices(packages, assets, target)
             self.assertIn("0xProto font license", notice)
@@ -73,8 +71,7 @@ class ReleaseNoticesTests(unittest.TestCase):
             self.assertIn("0xProto font license", notice)
             self.assertIn("emoji font license", notice)
 
-    def test_includes_required_nested_font_and_native_library_notices(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with self.subTest(source="nested dependencies"), tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             extras = {
                 "epaint_default_fonts": (
@@ -88,14 +85,12 @@ class ReleaseNoticesTests(unittest.TestCase):
             packages = []
             for name, notices in extras.items():
                 path = root / name
-                packages.append({"name": name, "version": "0.1.0", "license": "MIT",
-                                 "license_file": None, "manifest_path": str(path / "Cargo.toml"),
-                                 "repository": None})
+                packages.append(create_package(path))
                 for relative, contents in notices:
                     notice = path / relative
                     notice.parent.mkdir(parents=True, exist_ok=True)
                     notice.write_text(contents)
-            assets, target = root / "assets", "aarch64-apple-darwin"
+            assets = root / "assets"
             report = release_notices.build_notices(packages, assets, target)
             for name, notices in extras.items():
                 for relative, contents in notices:
