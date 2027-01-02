@@ -406,16 +406,4 @@ impl HighlightRequestMeta {
             && self.theme_key == theme_key
             && self.paste_id == paste_id
     }
-
-    /// Returns `true` when request metadata identifies the same render output.
-    ///
-    /// # Returns
-    /// `true` when `self` and `render` metadata identify the same render snapshot.
-    pub(super) fn matches_render(&self, render: &HighlightRender) -> bool {
-        self.revision == render.revision
-            && self.text_len == render.text_len
-            && self.language_hint == render.language_hint
-            && self.theme_key == render.theme_key
-            && self.paste_id == render.paste_id
-    }
 }

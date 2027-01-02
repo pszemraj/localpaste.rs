@@ -3,7 +3,7 @@
 use super::super::editor::EditorLineIndex;
 use super::super::highlight::{
     HighlightPatch, HighlightRenderLine, HighlightRequestMeta, HighlightRequestText,
-    HighlightWorker, VirtualEditHint,
+    HighlightWorker, HighlightWorkerReply, VirtualEditHint,
 };
 use super::*;
 
@@ -369,16 +369,19 @@ fn queue_highlight_render_ignores_older_revision_when_current_exists() {
         changed_line_range: None,
         lines: Vec::new(),
     });
-    harness.app.queue_highlight_render(HighlightRender {
-        paste_id: "alpha".to_string(),
-        revision: 4,
-        text_len: harness.app.active_text_len_bytes(),
-        base_revision: None,
-        base_text_len: None,
-        language_hint: "py".to_string(),
-        theme_key: "base16-mocha.dark".to_string(),
-        changed_line_range: None,
-        lines: Vec::new(),
+    harness.app.queue_highlight_reply(HighlightWorkerReply {
+        buffer_epoch: harness.app.active_buffer_epoch,
+        result: HighlightWorkerResult::Render(HighlightRender {
+            paste_id: "alpha".to_string(),
+            revision: 4,
+            text_len: harness.app.active_text_len_bytes(),
+            base_revision: None,
+            base_text_len: None,
+            language_hint: "py".to_string(),
+            theme_key: "base16-mocha.dark".to_string(),
+            changed_line_range: None,
+            lines: Vec::new(),
+        }),
     });
 
     assert!(harness.app.highlight_staged.is_none());
@@ -471,17 +474,20 @@ fn apply_patch_sequence_and_collect_evictions(
         lines: plain_lines(base_line_lens),
     });
     for patch in patches {
-        harness.app.queue_highlight_patch(HighlightPatch {
-            paste_id: "alpha".to_string(),
-            revision: patch.revision,
-            text_len: harness.app.active_text_len_bytes(),
-            base_revision: patch.base_revision,
-            base_text_len: harness.app.active_text_len_bytes(),
-            language_hint: "py".to_string(),
-            theme_key: "base16-mocha.dark".to_string(),
-            total_lines: base_line_lens.len(),
-            line_range: patch.line_range.clone(),
-            lines: plain_lines(patch.replacement_line_lens.as_slice()),
+        harness.app.queue_highlight_reply(HighlightWorkerReply {
+            buffer_epoch: harness.app.active_buffer_epoch,
+            result: HighlightWorkerResult::Patch(HighlightPatch {
+                paste_id: "alpha".to_string(),
+                revision: patch.revision,
+                text_len: harness.app.active_text_len_bytes(),
+                base_revision: patch.base_revision,
+                base_text_len: harness.app.active_text_len_bytes(),
+                language_hint: "py".to_string(),
+                theme_key: "base16-mocha.dark".to_string(),
+                total_lines: base_line_lens.len(),
+                line_range: patch.line_range.clone(),
+                lines: plain_lines(patch.replacement_line_lens.as_slice()),
+            }),
         });
     }
     harness.app.apply_staged_highlight();
@@ -524,17 +530,20 @@ fn queue_highlight_patch_prefers_latest_staged_base() {
             HighlightRenderLine::plain(6),
         ],
     });
-    harness.app.queue_highlight_patch(HighlightPatch {
-        paste_id: "alpha".to_string(),
-        revision: 12,
-        text_len: harness.app.active_text_len_bytes(),
-        base_revision: 11,
-        base_text_len: harness.app.active_text_len_bytes(),
-        language_hint: "py".to_string(),
-        theme_key: "base16-mocha.dark".to_string(),
-        total_lines: 3,
-        line_range: 1..2,
-        lines: vec![HighlightRenderLine::plain(99)],
+    harness.app.queue_highlight_reply(HighlightWorkerReply {
+        buffer_epoch: harness.app.active_buffer_epoch,
+        result: HighlightWorkerResult::Patch(HighlightPatch {
+            paste_id: "alpha".to_string(),
+            revision: 12,
+            text_len: harness.app.active_text_len_bytes(),
+            base_revision: 11,
+            base_text_len: harness.app.active_text_len_bytes(),
+            language_hint: "py".to_string(),
+            theme_key: "base16-mocha.dark".to_string(),
+            total_lines: 3,
+            line_range: 1..2,
+            lines: vec![HighlightRenderLine::plain(99)],
+        }),
     });
 
     let staged = harness
@@ -578,17 +587,20 @@ fn queue_highlight_patch_clears_only_matching_pending_request() {
             theme_key: "base16-mocha.dark".to_string(),
         });
 
-        harness.app.queue_highlight_patch(HighlightPatch {
-            paste_id: "alpha".to_string(),
-            revision: 12,
-            text_len: harness.app.active_text_len_bytes(),
-            base_revision: 11,
-            base_text_len: harness.app.active_text_len_bytes(),
-            language_hint: "py".to_string(),
-            theme_key: "base16-mocha.dark".to_string(),
-            total_lines: 3,
-            line_range: 1..2,
-            lines: vec![HighlightRenderLine::plain(99)],
+        harness.app.queue_highlight_reply(HighlightWorkerReply {
+            buffer_epoch: harness.app.active_buffer_epoch,
+            result: HighlightWorkerResult::Patch(HighlightPatch {
+                paste_id: "alpha".to_string(),
+                revision: 12,
+                text_len: harness.app.active_text_len_bytes(),
+                base_revision: 11,
+                base_text_len: harness.app.active_text_len_bytes(),
+                language_hint: "py".to_string(),
+                theme_key: "base16-mocha.dark".to_string(),
+                total_lines: 3,
+                line_range: 1..2,
+                lines: vec![HighlightRenderLine::plain(99)],
+            }),
         });
 
         assert_eq!(
@@ -627,17 +639,20 @@ fn queue_highlight_patch_requires_matching_base_revision_and_text_length() {
         language_hint: "py".into(),
         theme_key: "base16-mocha.dark".into(),
     });
-    app.queue_highlight_patch(HighlightPatch {
-        paste_id: "alpha".to_string(),
-        revision,
-        text_len: app.active_text_len_bytes(),
-        base_revision: 4,
-        base_text_len: app.active_text_len_bytes().saturating_add(99),
-        language_hint: "py".to_string(),
-        theme_key: "base16-mocha.dark".to_string(),
-        total_lines: 3,
-        line_range: 0..1,
-        lines: vec![HighlightRenderLine::plain(9)],
+    app.queue_highlight_reply(HighlightWorkerReply {
+        buffer_epoch: app.active_buffer_epoch,
+        result: HighlightWorkerResult::Patch(HighlightPatch {
+            paste_id: "alpha".to_string(),
+            revision,
+            text_len: app.active_text_len_bytes(),
+            base_revision: 4,
+            base_text_len: app.active_text_len_bytes().saturating_add(99),
+            language_hint: "py".to_string(),
+            theme_key: "base16-mocha.dark".to_string(),
+            total_lines: 3,
+            line_range: 0..1,
+            lines: vec![HighlightRenderLine::plain(9)],
+        }),
     });
 
     assert!(app.highlight_staged.is_none());
@@ -668,10 +683,10 @@ fn queue_highlight_patch_requires_matching_base_revision_and_text_length() {
         .rx
         .recv_timeout(Duration::from_secs(30))
         .expect("recovery render");
-    let HighlightWorkerResult::Render(render) = reply.result else {
+    let HighlightWorkerResult::Render(_) = reply.result else {
         panic!("unmatched worker base requires full render")
     };
-    app.queue_highlight_render(render);
+    app.queue_highlight_reply(reply);
     app.apply_staged_highlight();
     assert_eq!(app.highlight_render.as_ref().unwrap().revision, revision);
     assert!(app.highlight_pending.is_none());
@@ -778,17 +793,20 @@ fn apply_staged_highlight_patch_evicts_only_changed_virtual_editor_lines() {
         changed_line_range: None,
         lines: plain_lines(&[3, 4, 5]),
     });
-    harness.app.queue_highlight_patch(HighlightPatch {
-        paste_id: "alpha".to_string(),
-        revision: 5,
-        text_len: harness.app.active_text_len_bytes(),
-        base_revision: 4,
-        base_text_len: harness.app.active_text_len_bytes(),
-        language_hint: "py".to_string(),
-        theme_key: "base16-mocha.dark".to_string(),
-        total_lines: 3,
-        line_range: 1..2,
-        lines: plain_lines(&[99]),
+    harness.app.queue_highlight_reply(HighlightWorkerReply {
+        buffer_epoch: harness.app.active_buffer_epoch,
+        result: HighlightWorkerResult::Patch(HighlightPatch {
+            paste_id: "alpha".to_string(),
+            revision: 5,
+            text_len: harness.app.active_text_len_bytes(),
+            base_revision: 4,
+            base_text_len: harness.app.active_text_len_bytes(),
+            language_hint: "py".to_string(),
+            theme_key: "base16-mocha.dark".to_string(),
+            total_lines: 3,
+            line_range: 1..2,
+            lines: plain_lines(&[99]),
+        }),
     });
     harness.app.apply_staged_highlight();
 
