@@ -146,8 +146,9 @@ pub(super) fn redact<'a>(content: &'a str, sample: &'a str) -> CredentialSample<
     let mut redacted = None::<String>;
     let mut keys = Vec::new();
     let mut starts_with_assignments = false;
+    let mut calls = CallContext::new(inspected);
     for (offset, line) in line_offsets(inspected) {
-        if let Some((key, before, value)) = credential_field(line) {
+        if let Some((key, before, value)) = credential_field(line, offset, &mut calls) {
             if redacted.is_none() {
                 let leading = commands::strip_shell_prompt(line.trim_start()).trim_start();
                 starts_with_assignments = inspected[..offset].trim().is_empty()
@@ -187,19 +188,22 @@ fn line_offsets(sample: &str) -> impl Iterator<Item = (usize, &str)> {
 
 /// Locate an assignment, named argument, environment subscript, mapping
 /// field or bearer header that is likely to contain a credential.
-fn credential_field(line: &str) -> Option<(&str, &str, &str)> {
+fn credential_field<'a>(
+    line: &'a str,
+    offset: usize,
+    calls: &mut CallContext<'_>,
+) -> Option<(&'a str, &'a str, &'a str)> {
     let mut prefix_start = 0;
     let export = commands::strip_shell_prompt(line.trim_start())
         .split_whitespace()
         .next()
         .is_some_and(|command| matches!(command, "export" | "set"));
-    let mut calls = CallContext::new(line);
     for (separator, delimiter) in line.match_indices(['=', ':']) {
         let field_start = prefix_start;
         let prefix = line[prefix_start..separator].trim_end();
         prefix_start = separator + 1;
         let value = line[prefix_start..].trim_start();
-        if value.is_empty() || value.starts_with(['=', ':']) {
+        if value.starts_with(['=', ':']) {
             continue;
         }
         let bracket = prefix.ends_with(']');
@@ -246,7 +250,7 @@ fn credential_field(line: &str) -> Option<(&str, &str, &str)> {
         let auth_argument = ["key", "token"]
             .iter()
             .any(|name| key.eq_ignore_ascii_case(name))
-            && calls.is_auth_argument(field_start + key_start);
+            && calls.is_auth_argument(offset + field_start + key_start);
         let token_field = key.eq_ignore_ascii_case("token") && field_prefix.is_empty();
         if sensitive_name(key) || environment_name || auth_argument || token_field {
             return Some((key, before, value));
@@ -255,24 +259,27 @@ fn credential_field(line: &str) -> Option<(&str, &str, &str)> {
     None
 }
 
-/// Tracks call nesting monotonically across field names on one line.
+/// Track nesting across lines, scanning the bounded sample only as far as
+/// needed for each potential named argument.
 struct CallContext<'a> {
-    line: &'a str,
+    source: &'a str,
     chars: std::iter::Peekable<std::str::CharIndices<'a>>,
     auth_calls: Vec<bool>,
     quote: Option<char>,
     escape: bool,
+    comment: bool,
 }
 
 impl<'a> CallContext<'a> {
-    /// Start scanning a line as argument names are encountered.
-    fn new(line: &'a str) -> Self {
+    /// Start scanning the sample as argument names are encountered.
+    fn new(source: &'a str) -> Self {
         Self {
-            line,
-            chars: line.char_indices().peekable(),
+            source,
+            chars: source.char_indices().peekable(),
             auth_calls: Vec::new(),
             quote: None,
             escape: false,
+            comment: false,
         }
     }
 
@@ -280,7 +287,13 @@ impl<'a> CallContext<'a> {
     /// as credentials when the enclosing call names an authentication action.
     fn is_auth_argument(&mut self, end: usize) -> bool {
         while let Some((offset, ch)) = self.chars.next_if(|(offset, _)| *offset < end) {
-            if self.escape {
+            if ch == '\n' {
+                self.comment = false;
+                self.quote = None;
+                self.escape = false;
+            } else if self.comment {
+                continue;
+            } else if self.escape {
                 self.escape = false;
             } else if let Some(quote) = self.quote {
                 if ch == '\\' {
@@ -290,8 +303,12 @@ impl<'a> CallContext<'a> {
                 }
             } else if matches!(ch, '"' | '\'') {
                 self.quote = Some(ch);
+            } else if !self.auth_calls.is_empty()
+                && (ch == '#' || self.source[offset..].starts_with("//"))
+            {
+                self.comment = true;
             } else if ch == '(' {
-                let function = self.line[..offset]
+                let function = self.source[..offset]
                     .trim_end()
                     .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
                     .next();
@@ -311,7 +328,7 @@ impl<'a> CallContext<'a> {
 /// A comma can finish a named argument or separate multiple values assigned
 /// in parallel. In the latter case the credential can still follow.
 fn value_may_continue(line: &str, value: &str) -> bool {
-    if line.trim_end().ends_with('\\') {
+    if value.is_empty() || line.trim_end().ends_with('\\') {
         return true;
     }
     let prefix = value.trim_start_matches(['r', 'R', 'b', 'B', 'f', 'F', 'u', 'U']);

@@ -4,11 +4,14 @@ use super::helpers::{
     contains_search, meta_matches_filters, push_ranked_top_k, score_meta_match, PreparedQuery,
 };
 use super::*;
+use crate::text::is_word_boundary;
+use std::collections::HashSet;
 
 /// Order whole-query hits before metadata matches on individual terms.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum MatchQuality {
     Partial,
+    BodyWords,
     BodyPhrase,
     BodyLiteral,
     TitleSubstring,
@@ -16,10 +19,44 @@ enum MatchQuality {
     TitleLiteral,
 }
 
+/// Prepare distinct whole words for All fields. A phrase containing operators
+/// or punctuation keeps its literal meaning, as does a repeated single word.
+fn body_words(scope: SearchScope, literal: &str) -> Option<HashSet<&str>> {
+    if scope != SearchScope::All || !literal.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut words = HashSet::new();
+    for word in literal.split_whitespace() {
+        if word.contains(is_word_boundary) {
+            return None;
+        }
+        words.insert(word);
+    }
+    (words.len() > 1).then_some(words)
+}
+
+/// Check for complete coverage outside the limited set of stored terms.
+/// Splitting on punctuation lets a query for `generate` find `model.generate`.
+fn contains_words(body: &str, query: &PreparedQuery<'_>, words: &HashSet<&str>) -> bool {
+    let folded;
+    let body = if query.case_sensitive {
+        body
+    } else {
+        folded = if query.literal.is_ascii() {
+            body.to_ascii_lowercase()
+        } else {
+            body.to_lowercase()
+        };
+        &folded
+    };
+    let mut missing = words.clone();
+    body.split(is_word_boundary)
+        .any(|word| missing.remove(word) && missing.is_empty())
+}
+
 /// Prefer a whole title word over an exact tag, and an exact tag over a
 /// substring inside a longer title word. Generated names need a full match.
 fn metadata_quality(meta: &PasteMeta, query: &PreparedQuery<'_>) -> MatchQuality {
-    use crate::text::is_word_boundary;
     let literal = query.literal.as_ref();
     let mut quality = MatchQuality::Partial;
     if contains_search(&meta.name, literal, query.case_sensitive) {
@@ -97,6 +134,7 @@ impl PasteDb {
         let read_txn = self.db.begin_read()?;
         let metas = read_txn.open_table(PASTES_META)?;
         let query = PreparedQuery::new(query, options.case_sensitive, scope);
+        let words = body_words(scope, &query.literal);
         let pastes = if metadata_only {
             None
         } else {
@@ -135,9 +173,19 @@ impl PasteDb {
                 let body = body?;
                 if literal_matches(body) {
                     Some(MatchQuality::BodyLiteral)
+                } else if crate::text::find_body_variant_range(
+                    body,
+                    &query.literal,
+                    query.case_sensitive,
+                )
+                .is_some()
+                {
+                    Some(MatchQuality::BodyPhrase)
                 } else {
-                    crate::text::find_body_variant_range(body, &query.literal, query.case_sensitive)
-                        .map(|_| MatchQuality::BodyPhrase)
+                    words
+                        .as_ref()
+                        .filter(|words| contains_words(body, &query, words))
+                        .map(|_| MatchQuality::BodyWords)
                 }
             };
             let (quality, score) = match scope {

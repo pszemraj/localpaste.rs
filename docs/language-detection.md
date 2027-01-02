@@ -147,7 +147,7 @@ A command operand ends at whitespace. Config values can contain spaces, which co
 
 Derived metadata for dotenv assignments and AWS credentials profiles uses key names only, including inside a standalone Markdown fence. Quoted and unquoted values may contain spaces. For example, `SENSOR=Calibrated Value` contributes only `sensor`. An explicit `dotenv` label or standalone `dotenv` fence suppresses value metadata even when an assignment is incomplete. Shell snippets made up of assignments and exports also use variable names for terms.
 
-In mixed scripts, LocalPaste omits values from recognized credential assignments, authentication arguments such as `login(token=...)`, environment assignments such as `os.environ["HF_TOKEN"] = ...`, and HTTP authorization headers using Bearer. Definitions and unrelated source lines can still contribute search terms. Ordinary names such as `pad_token_id` and `past_key_values` remain searchable. A value that may continue onto another line ends the metadata sample. These rules affect handles and terms. Anyone with [API access](security.md#threat-model) can still search and read the full body.
+In mixed scripts, LocalPaste omits values from recognized credential assignments, authentication arguments such as `login(token=...)` even when the call spans lines, environment assignments such as `os.environ["HF_TOKEN"] = ...`, and HTTP authorization headers using Bearer. Definitions and unrelated source lines can still contribute search terms. Ordinary names such as `pad_token_id` and `past_key_values` remain searchable. A value that may continue onto another line ends the metadata sample. These rules affect handles and terms. Anyone with [API access](security.md#threat-model) can still search and read the full body.
 
 ### Search terms
 
@@ -175,7 +175,8 @@ In All fields, results appear in this order. Metadata uses the same priorities w
 3. Substrings inside title words, such as `rag` in `storage notes`, except in generated names.
 4. Literal body matches.
 5. Body matches across whitespace or accent differences.
-6. Other metadata matches.
+6. All distinct query words anywhere in the body, in any order. This applies to queries with at least two different words separated by whitespace and no punctuation except underscores. For example, `mistral generate` finds a Mistral snippet containing `model.generate()` even if other terms filled its metadata.
+7. Other metadata matches.
 
 Within each group, LocalPaste uses metadata scores. It omits derived handles, terms and kind labels when the body matches or case-sensitive mode is enabled. The paste picker builds body excerpts from the same read snapshot used for ranking. See [Find](dev/gui-notes.md#find) for in-editor matching.
 

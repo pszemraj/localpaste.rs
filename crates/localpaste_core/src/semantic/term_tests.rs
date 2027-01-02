@@ -543,6 +543,9 @@ fn credential_metadata_excludes_values_from_profiles_and_partial_configs() {
 
     for source in [
         "import wandb\nwandb.login(key=\"syntheticcredential\")",
+        "import wandb\nwandb.login(\n    key=\"syntheticcredential\",\n)",
+        "# Here's a comment\nlogin(  # don't count )\n    key =\n    'syntheticcredential'\n)",
+        "import wandb\nwandb.login(\n    account=read_account(')'),\n    key='syntheticcredential')",
         "from hub import login\nlogin(token = 'syntheticcredential')",
         "from hub import login\nlogin(account=read_account(), token = 'syntheticcredential')",
         "import os\nos.environ[\"HF_TOKEN\"] = \"syntheticcredential\"",

@@ -90,6 +90,21 @@ fn paste_search_combines_full_content_and_metadata_derived_matches() {
     assert_eq!(ranked("torch", 1, true), [body.id]);
     assert_eq!(ranked("SILVER-TORCH", 1, false), [generated.id]);
 
+    // A short metadata projection can be filled by other identifiers.
+    let snippet = Paste::new(
+        "Mistral tokenizer snippet\nfrom transformers import AutoTokenizer\nmodel.generate(input_ids, pad_token_id=tokenizer.eos_token_id, past_key_values=None)".into(),
+        "sampling".into(),
+    );
+    db.pastes.create(&snippet).unwrap();
+    assert_eq!(
+        ranked("mistral generate", 1, false),
+        std::slice::from_ref(&snippet.id)
+    );
+    assert_eq!(ranked("Mistral snippet tokenizer", 1, true), [snippet.id]);
+    assert!(ranked("mistral generate", 1, true).is_empty());
+    assert!(ranked("Mistral generat", 1, true).is_empty());
+    assert!(ranked("Mistral input", 1, true).is_empty());
+
     let mut tagged = Paste::new("data".into(), "reference".into());
     tagged.tags.push("rag".into());
     let partial = Paste::new("notes".into(), "storage notes".into());

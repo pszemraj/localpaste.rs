@@ -42,7 +42,7 @@ pub(crate) const META_SCHEMA_VERSION_KEY: &str = "__schema_version";
 ///
 /// Bump this whenever the persisted `PasteMeta` projection contract changes,
 /// including semantic-derived fields produced by [`PasteMeta::from`].
-pub(crate) const CURRENT_PASTES_META_SCHEMA_VERSION: u64 = 39;
+pub(crate) const CURRENT_PASTES_META_SCHEMA_VERSION: u64 = 40;
 
 impl PasteDb {
     /// Initialize paste tables if they do not exist yet.
