@@ -297,61 +297,25 @@ fn parse_retention_limit_strict(name: &str, default: usize) -> Result<usize, Str
     parse_env_number_checked(name, default, |value| validate_retention_limit(name, value))
 }
 
-fn selected_paste_version_interval_env_key() -> Option<&'static str> {
-    const PRIMARY_KEY: &str = "LOCALPASTE_VERSION_INTERVAL_SECS";
-    const LEGACY_KEY: &str = "LOCALPASTE_PASTE_VERSION_INTERVAL_SECS";
-    if env::var_os(PRIMARY_KEY).is_some() {
-        Some(PRIMARY_KEY)
-    } else if env::var_os(LEGACY_KEY).is_some() {
-        Some(LEGACY_KEY)
-    } else {
-        None
-    }
-}
-
-/// # Returns
-/// The explicit history policy, including zero. Only the unset policy
-/// groups insertions while preserving rapid removals and replacements.
-pub(crate) fn paste_version_interval_override() -> Option<u64> {
-    let key = selected_paste_version_interval_env_key()?;
-    match parse_env_number_checked(key, DEFAULT_PASTE_VERSION_INTERVAL_SECS, |_| Ok(())) {
-        Ok(value) => Some(value),
-        Err(error) => {
-            warn!("{error}. Using the default version history policy");
-            None
-        }
-    }
-}
-
-/// Resolve the minimum interval between persisted paste-version snapshots using
-/// permissive env/default semantics.
+/// Read the explicit history interval, preferring the primary key over its legacy alias.
 ///
 /// # Returns
-/// Minimum interval in seconds. An explicit zero also disables grouping of insertions. Sourced from
-/// `LOCALPASTE_VERSION_INTERVAL_SECS` when set, with
-/// `LOCALPASTE_PASTE_VERSION_INTERVAL_SECS` as a legacy fallback.
-///
-/// Malformed values emit a warning and fall back to the default
-/// interval instead of failing startup. Strict entrypoints should validate the
-/// same keys via [`paste_version_interval_secs_from_env`].
-pub fn paste_version_interval_secs_from_env_or_default() -> u64 {
-    paste_version_interval_override().unwrap_or(DEFAULT_PASTE_VERSION_INTERVAL_SECS)
-}
-
-/// Resolve the minimum interval between persisted paste-version snapshots.
-///
-/// # Returns
-/// Minimum interval in seconds. An explicit zero also disables grouping of insertions. Sourced from
-/// `LOCALPASTE_VERSION_INTERVAL_SECS` when set, with
-/// `LOCALPASTE_PASTE_VERSION_INTERVAL_SECS` as a legacy fallback.
+/// Only an unset interval permits the default insertion grouping policy.
+/// An explicit zero disables grouping.
 ///
 /// # Errors
-/// Returns an error when an explicitly provided interval is malformed.
-pub fn paste_version_interval_secs_from_env() -> Result<u64, String> {
-    let Some(key) = selected_paste_version_interval_env_key() else {
-        return Ok(DEFAULT_PASTE_VERSION_INTERVAL_SECS);
+/// Returns an error when the selected value is malformed.
+pub fn paste_version_interval_secs_from_env() -> Result<Option<u64>, String> {
+    const PRIMARY_KEY: &str = "LOCALPASTE_VERSION_INTERVAL_SECS";
+    const LEGACY_KEY: &str = "LOCALPASTE_PASTE_VERSION_INTERVAL_SECS";
+    let key = if env::var_os(PRIMARY_KEY).is_some() {
+        PRIMARY_KEY
+    } else if env::var_os(LEGACY_KEY).is_some() {
+        LEGACY_KEY
+    } else {
+        return Ok(None);
     };
-    parse_env_number_checked(key, DEFAULT_PASTE_VERSION_INTERVAL_SECS, |_| Ok(()))
+    parse_env_number_checked(key, DEFAULT_PASTE_VERSION_INTERVAL_SECS, |_| Ok(())).map(Some)
 }
 
 /// Resolve the maximum number of persisted snapshots retained per paste.
@@ -501,7 +465,7 @@ impl Config {
 
         // Validate snapshot interval envs during strict startup so malformed values
         // fail fast instead of surfacing later during write operations.
-        let _ = paste_version_interval_secs_from_env()?;
+        paste_version_interval_secs_from_env()?;
         let _ = paste_version_retention_limit_from_env()?;
 
         Ok(Self {
@@ -526,8 +490,8 @@ mod tests {
     use super::{
         api_addr_file_path_for_db_path, db_path_from_env_or_default, db_path_from_env_strict,
         env_flag_enabled, parse_bool_env, parse_bool_env_strict, parse_env_flag,
-        paste_version_interval_secs_from_env, paste_version_interval_secs_from_env_or_default,
-        paste_version_retention_limit_from_env, resolve_db_path_with_explicit_or_env, Config,
+        paste_version_interval_secs_from_env, paste_version_retention_limit_from_env,
+        resolve_db_path_with_explicit_or_env, Config,
     };
     use crate::constants::{
         API_ADDR_FILE_NAME, DEFAULT_AUTO_SAVE_INTERVAL_MS, DEFAULT_MAX_PASTE_SIZE,
@@ -761,46 +725,33 @@ mod tests {
         let _lock = env_lock().lock().expect("env lock");
         let _primary = EnvGuard::remove("LOCALPASTE_VERSION_INTERVAL_SECS");
         let _legacy = EnvGuard::remove("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS");
-        assert_eq!(
-            paste_version_interval_secs_from_env().expect("strict default interval"),
-            DEFAULT_PASTE_VERSION_INTERVAL_SECS
-        );
-        assert_eq!(
-            paste_version_interval_secs_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_INTERVAL_SECS
-        );
+        let database_interval = || {
+            let (db, _dir) = crate::test_support::setup_temp_db();
+            db.pastes.version_interval_secs()
+        };
+        assert_eq!(paste_version_interval_secs_from_env().unwrap(), None);
+        assert_eq!(database_interval(), DEFAULT_PASTE_VERSION_INTERVAL_SECS);
 
         let _legacy = EnvGuard::set("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS", "7");
-        assert_eq!(
-            paste_version_interval_secs_from_env().expect("strict legacy interval"),
-            7
-        );
-        assert_eq!(paste_version_interval_secs_from_env_or_default(), 7);
+        assert_eq!(paste_version_interval_secs_from_env().unwrap(), Some(7));
+        assert_eq!(database_interval(), 7);
+
+        let primary = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "9");
+        assert_eq!(paste_version_interval_secs_from_env().unwrap(), Some(9));
+        assert_eq!(database_interval(), 9);
+        drop(primary);
         drop(_legacy);
 
-        let _primary = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "9");
-        let _legacy = EnvGuard::set("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS", "7");
-        assert_eq!(
-            paste_version_interval_secs_from_env().expect("strict primary interval"),
-            9
-        );
-        assert_eq!(paste_version_interval_secs_from_env_or_default(), 9);
-        drop(_primary);
-        drop(_legacy);
-
-        let _primary = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "0");
-        assert_eq!(paste_version_interval_secs_from_env().unwrap(), 0);
-        assert_eq!(paste_version_interval_secs_from_env_or_default(), 0);
-        drop(_primary);
+        let primary = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "0");
+        assert_eq!(paste_version_interval_secs_from_env().unwrap(), Some(0));
+        assert_eq!(database_interval(), 0);
+        drop(primary);
 
         let _legacy = EnvGuard::set("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS", "not-a-number");
         let err =
             paste_version_interval_secs_from_env().expect_err("strict invalid legacy should fail");
         assert!(err.contains("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS"));
-        assert_eq!(
-            paste_version_interval_secs_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_INTERVAL_SECS
-        );
+        assert_eq!(database_interval(), DEFAULT_PASTE_VERSION_INTERVAL_SECS);
     }
 
     #[test]

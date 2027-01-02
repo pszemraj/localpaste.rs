@@ -6,7 +6,7 @@ mod search;
 mod version_reset;
 
 use crate::{
-    config::{paste_version_interval_override, paste_version_retention_limit_from_env},
+    config::{paste_version_interval_secs_from_env, paste_version_retention_limit_from_env},
     db::{
         folder::read_assignable_folder,
         tables::*,
@@ -54,7 +54,11 @@ impl PasteDb {
     /// Returns an error when redb transaction/table initialization fails.
     pub fn new(db: Arc<Connection>) -> Result<Self, AppError> {
         // Retention must be valid because an incorrect limit could permanently prune data.
-        let version_interval_secs = paste_version_interval_override();
+        let version_interval_secs =
+            paste_version_interval_secs_from_env().unwrap_or_else(|error| {
+                tracing::warn!("{error}. Using the default version history policy");
+                None
+            });
         let version_retention_limit =
             paste_version_retention_limit_from_env().map_err(AppError::StorageMessage)?;
         let write_txn = db.begin_write()?;
