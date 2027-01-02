@@ -50,7 +50,9 @@ From the repository root, run the first block to start the GUI and the second in
     if ($endpoint -notmatch '^http://127[.]0[.]0[.]1:[0-9]+$') { throw "Expected the test GUI URL" }
     $fixtures = @{
         "perf-medium-python" = "print('fixture')`n" * 100
+        "perf-32kb-python" = "print('fixture')`n" * 1920
         "perf-100kb-python" = "print('fixture')`n" * 6400
+        "perf-200kb-python" = "print('fixture')`n" * 12000
         "perf-300kb-rust" = "fn sample() {}`n" * 21000
         "perf-scroll-5k-lines" = "fn sample() {}`n" * 5000
     }
@@ -92,7 +94,9 @@ seed() {
     cargo run --quiet -p localpaste_cli --bin lpaste -- new --name "$1"
 }
 seed perf-medium-python "print('fixture')" 100
+seed perf-32kb-python "print('fixture')" 1920
 seed perf-100kb-python "print('fixture')" 6400
+seed perf-200kb-python "print('fixture')" 12000
 seed perf-300kb-rust "fn sample() {}" 21000
 seed perf-scroll-5k-lines "fn sample() {}" 5000
 )
@@ -102,15 +106,15 @@ Seed each fresh dataset once. The generated pastes exercise [sidebar](gui-notes.
 
 ## Manual verification checklist
 
-Run the [functional GUI checklist](gui-notes.md#manual-gui-checklist) first.
+Start with the [disposable fixtures](#runbook).
 
-1. In a 1 to 10 KiB paste, type at the start, middle and end. Each edit should appear promptly.
-2. In a 10 to 50 KiB paste, check that highlighting stays visible while edits accumulate.
-3. Choose a paste of 50 KiB or more that is still below the plain-text threshold. Confirm that highlighting stays visible or returns after a brief fallback.
+1. Type at the start, middle and end of `perf-medium-python`. Each edit should appear promptly.
+2. Edit `perf-32kb-python` and check that highlighting stays visible while edits accumulate.
+3. Edit `perf-100kb-python` and confirm that highlighting stays visible or returns after a brief fallback.
 4. Check the [plain-text threshold](../language-detection.md#plain-text-threshold) and smooth scrolling with `perf-300kb-rust`.
-5. In a document with 5,000 to 50,000 lines, hold a key for three seconds near the middle. Watch for visible pauses and compare p95 with the threshold.
+5. In a paste with 5,000 to 50,000 lines such as `perf-scroll-5k-lines`, hold a key for three seconds near the middle. Watch for visible pauses and compare p95 with the threshold.
 6. Type near the middle of a long wrapped line such as minified JSON. Check for stalls spanning several frames.
-7. Open a paste of about 200 KiB. CPU use should drop near idle between repaints.
+7. Open `perf-200kb-python`. CPU use should drop near idle between repaints.
 8. Resize the window. Check for long gaps in highlighting.
 9. Check the virtual input, highlighting, and performance logs.
 

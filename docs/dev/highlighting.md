@@ -42,11 +42,13 @@ The worker replies with a patch when the request's base matches the cache, the l
 
 ## Staging and applying
 
-A reply is first checked against the buffer epoch, and replies from a replaced buffer are dropped before they can touch pending or staged state. A reply that passes clears the matching pending marker even if validation then rejects it, so the same request can be retried rather than suppressed indefinitely.
+The UI discards replies from earlier buffer epochs without touching pending or staged work. For the active epoch, it clears only the pending request that matches the reply. This lets the editor retry a rejected result while preserving newer requests. It then checks that the paste ID matches the selection.
 
-A full render is staged unless it is no newer than the current or staged render for the same paste, language, and theme, or is older than the active text while a render is already displayed. A patch is merged into the staged render in place when that render is the patch's base, and otherwise into a copy of the displayed render when that is the base. A patch with an unknown base, a stale revision, or a mismatched line count is dropped, and the next request returns a full render.
+A patch needs a base with the same paste, language, theme, base revision, and base byte length. The patch must be newer than its base, comparing revision first and byte length second. Both must have the same total line count, and the replacement lines must match the length of the in-bounds changed range. The UI merges a valid patch into its staged base in place or builds a new render from a copy of its displayed base. If the next request's base no longer matches the worker cache, the worker sends a full render.
 
-A staged render is applied only while it still matches the active text by paste id, revision, and byte length, and is discarded otherwise. It is applied immediately when no render is displayed, and otherwise after `HIGHLIGHT_APPLY_IDLE` without app input. Input events anywhere in the app and a held pointer button restart this wait. This keeps colors stable while typing.
+A full render or a patched copy of the displayed render must be newer than any current or staged render for the same paste, language, and theme. Either result is also dropped if its revision is older than the active text while a render is displayed.
+
+At apply time, a staged render must still match the active paste ID, revision, and byte length. An equal or newer displayed render for the same paste, language, and theme also supersedes it. The UI applies an eligible render immediately when none is displayed, or after `HIGHLIGHT_APPLY_IDLE` without app input. Input events anywhere in the app and a held pointer button restart this wait. This keeps colors stable while typing.
 
 Between applies, the editor keeps drawing the applied render for the same paste, language, and theme, even if the text has changed. It uses plain text when no matching applied render exists. Applying a render evicts cached text layouts only for the lines it changed, taken from the merged patch ranges or from the render's changed range when its base lines up with the displayed render, and evicts everything when the context or line count differs or the base is unknown. The renderer styles the visible Rope slice for each wrapped row and clips spans to valid UTF-8 boundaries.
 

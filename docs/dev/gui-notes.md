@@ -60,7 +60,7 @@ IME surrounding-text deletion removes characters outside the selection or active
 
 ## Navigation probe
 
-The navigation probe writes per-frame NDJSON for native keyboard focus and caret checks: actual viewport and caret bounds, visible-caret status, Find focus, and scroll offset, so contracts assert visibility as well as cursor indices. The runners set the [navigation probe variables](../config_reference.env). Set them directly only for local debugging or manual Wayland checks. To choose the runners' Python executable, set `LOCALPASTE_NAV_PROBE_PYTHON`.
+The navigation probe records one NDJSON entry per frame. It captures viewport and caret bounds, caret visibility, Find focus and scroll offset so tests can check what the user sees when the cursor moves. The runners set the [navigation probe variables](../config_reference.env). Set them directly only for local debugging or manual Wayland checks. To choose the runners' Python executable, set `LOCALPASTE_NAV_PROBE_PYTHON`.
 
 - Scenario contract: [nav_contract.json](nav_contract.json)
 - Assertion checker: [../../tools/nav_probe_assert.py](../../tools/nav_probe_assert.py)
@@ -225,7 +225,7 @@ The status bar shows **Unsaved**, **Saving...** or **Saved** for the current dra
 - If the worker disconnects before a paste loads or the target of New or an append was deleted, use **Copy queued text** in the status bar. The copy preserves insertions in order and omits corrections and caret moves that require the target body. Closing the window requires requesting that copy first. Paste the copied text somewhere safe before closing.
 - To abandon changes to an open paste after a failed save, close any overlay, click **Discard edits…** in the status bar and confirm **Discard unsaved edits**. The button stays hidden while a save or queued editor input is pending.
 
-Routine confirmations and progress appear in the status bar. Warnings, failures, and refused actions also raise a toast and use the status bar's attention color. Deletion names the paste when available and offers [Undo](../storage.md#delete-undo-staging) when staging succeeds. Otherwise it reports `Paste deleted. Undo unavailable.`
+Routine confirmations and progress appear in the status bar. Warnings, failures, and refused actions also raise a toast and use the status bar's attention color. Deletion identifies the paste and offers [Undo](../storage.md#delete-undo-staging) when staging succeeds. The message says `Paste deleted.` for the selected paste or `Paste deleted; list refreshed.` for another paste. It adds `Undo unavailable.` when the deletion cannot be undone.
 
 Toasts stack above the status bar, newest nearest it. They stay above Diff and History even when one is raised, and below popups, menus, and tooltips. A warning raised while the window is hidden starts its timer when it first appears. Undo notices have their own slots and expire on schedule even while hidden. In [`state_feedback.rs`](../../crates/localpaste_gui/src/app/state_feedback.rs), `set_status` updates only the status bar. `notify` also adds a toast and accepts an optional action.
 
