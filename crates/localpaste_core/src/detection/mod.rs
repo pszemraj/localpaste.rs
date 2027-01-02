@@ -454,8 +454,8 @@ fn yaml_mapping_key_has_config_shape(key: &str) -> bool {
         .is_some_and(|ch| ch.is_ascii_lowercase() || ch == '_' || ch == '-')
 }
 
-/// Recognize a literal or folded scalar token with at most one indentation
-/// digit and one chomping marker, in either order.
+/// # Returns
+/// True for a literal or folded scalar indicator with at most one indentation digit and one chomping marker, in either order.
 pub(crate) fn yaml_block_scalar_indicator(token: &str) -> bool {
     let Some(modifiers) = token.strip_prefix(['|', '>']) else {
         return false;

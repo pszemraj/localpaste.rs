@@ -46,6 +46,15 @@ pub(crate) const CURRENT_PASTES_META_SCHEMA_VERSION: u64 = 43;
 
 /// Remove the live row and its projections while the caller holds the folder guard.
 ///
+/// # Arguments
+/// - `txn` owns all changes to the folder count and paste indexes.
+/// - `pastes` is the live table opened in `txn`.
+/// - `id` is the storage key being removed.
+/// - `paste` supplies the previous folder and timestamp for that key.
+///
+/// # Returns
+/// Success once the removal is staged in the caller's transaction.
+///
 /// # Errors
 /// Returns any failure to write the paste indexes or folder count.
 pub(super) fn remove_active_paste(

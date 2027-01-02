@@ -360,6 +360,12 @@ pub(super) enum VersionRequest {
 }
 
 /// Resolve a version request and distinguish a missing paste from a missing version.
+///
+/// # Arguments
+/// - `state` owns the store, query cache and event sender.
+/// - `id` identifies the source paste.
+/// - `version_id_ms` selects the saved snapshot.
+/// - `request` selects display or duplication with an optional name.
 pub(super) fn handle_version_request(
     state: &mut WorkerState,
     id: String,

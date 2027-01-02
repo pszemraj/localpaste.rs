@@ -11,6 +11,7 @@ mod initialize;
 pub mod lock;
 /// Paste storage helpers.
 pub mod paste;
+/// Publication and directory durability for databases and snapshots.
 pub(crate) mod publication;
 mod startup_schema;
 /// Typed redb table definitions.

@@ -125,6 +125,10 @@ impl std::fmt::Display for BindError {
 
 impl std::error::Error for BindError {}
 
+/// # Arguments
+/// - `port` is the loopback port when `BIND` is unset.
+/// - `allow_public_access` permits an explicit non-loopback address.
+///
 /// # Returns
 /// The requested listener address, defaulting to loopback on the configured port.
 ///

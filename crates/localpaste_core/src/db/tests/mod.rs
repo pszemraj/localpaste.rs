@@ -136,6 +136,11 @@ pub(super) fn update_existing_paste(
 
 /// Seed history through a normal update or with specific historical rows.
 ///
+/// # Arguments
+/// - `db` holds the live paste and snapshots.
+/// - `name` labels the live paste.
+/// - `rows` supplies exact version IDs and bodies. `None` exercises the normal update path.
+///
 /// # Returns
 /// The id of the seeded paste.
 ///

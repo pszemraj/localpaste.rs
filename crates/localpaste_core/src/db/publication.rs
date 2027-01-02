@@ -8,6 +8,9 @@ use tempfile::{PathPersistError, TempPath};
 
 /// Persist directory entries after a database rename or publication.
 ///
+/// # Returns
+/// Success after syncing the directory on Unix. Other platforms skip this step.
+///
 /// # Errors
 /// Returns the directory path and I/O error if the sync fails on Unix.
 pub(crate) fn sync_directory(dir: &Path) -> Result<(), AppError> {

@@ -3,6 +3,10 @@
 use localpaste_core::diff::{DiffResponse, EqualResponse};
 use serde_json::Value;
 
+/// # Arguments
+/// - `status` supplies the fallback reason when the response is empty.
+/// - `body` contains the JSON or plain text returned by the server.
+///
 /// # Returns
 /// The server's error message or a concise status description for an empty body.
 pub(super) fn error_message_for_response(status: reqwest::StatusCode, body: &str) -> String {

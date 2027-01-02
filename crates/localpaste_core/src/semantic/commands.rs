@@ -326,6 +326,8 @@ impl<'a> ParsedCommand<'a> {
         Self::split(strip_shell_prompt(line.trim().trim_matches('`')))
     }
 
+    /// # Returns
+    /// The executable and operands from unmodified text, or `None` for a blank line.
     pub(super) fn split(text: &'a str) -> Option<Self> {
         let mut words = text.split_whitespace();
         Some(Self {
@@ -504,6 +506,7 @@ pub(super) fn is_shell_path(value: &str) -> bool {
 }
 
 impl ParsedCommand<'_> {
+    /// # Returns
     /// Whether the operands establish a command through syntax or tool-specific usage.
     pub(super) fn explicit_arguments(&self) -> bool {
         let command = self.command;
@@ -640,7 +643,8 @@ pub(crate) enum ShellCheck {
 }
 
 impl ShellCheck {
-    /// Check the bounded script sample or the entire standalone invocation.
+    /// # Returns
+    /// Whether the bounded script sample or the entire standalone invocation satisfies the selected check.
     pub(crate) fn matches(self, content: &str) -> bool {
         if matches!(self, Self::Sequence | Self::Either) {
             let sample = complete_line_prefix_by_bytes(content.trim_start(), TEXT_SAMPLE_MAX_BYTES);
