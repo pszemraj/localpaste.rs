@@ -351,47 +351,72 @@ pub(super) fn handle_list_paste_versions(state: &mut WorkerState, id: String, li
     }
 }
 
-/// Loads one historical version snapshot and emits version load/missing events.
-///
-/// # Arguments
-/// - `state`: Worker state containing db and event channel handles.
-/// - `id`: Paste id to inspect.
-/// - `version_id_ms`: Historical version id to load.
-pub(super) fn handle_get_paste_version(state: &mut WorkerState, id: String, version_id_ms: u64) {
-    match state.db.pastes.get_version(id.as_str(), version_id_ms) {
-        Ok(Some(snapshot)) => {
-            let _ = state
-                .evt_tx
-                .send(CoreEvent::PasteVersionLoaded { snapshot });
+/// Requested use of a historical snapshot.
+pub(super) enum VersionRequest {
+    /// Load the version for display.
+    Load,
+    /// Create a paste with an optional explicit name.
+    Duplicate(Option<String>),
+}
+
+/// Resolve a version request and distinguish a missing paste from a missing version.
+pub(super) fn handle_version_request(
+    state: &mut WorkerState,
+    id: String,
+    version_id_ms: u64,
+    request: VersionRequest,
+) {
+    let loading = matches!(request, VersionRequest::Load);
+    let result = match request {
+        VersionRequest::Load => state
+            .db
+            .pastes
+            .get_version(&id, version_id_ms)
+            .map(|snapshot| snapshot.map(|snapshot| CoreEvent::PasteVersionLoaded { snapshot })),
+        VersionRequest::Duplicate(name) => state
+            .db
+            .pastes
+            .duplicate_from_version(&id, version_id_ms, state.max_paste_size, name)
+            .map(|paste| {
+                paste.map(|paste| {
+                    state.query_cache.invalidate();
+                    CoreEvent::PasteCreated {
+                        request_id: None,
+                        paste,
+                    }
+                })
+            }),
+    };
+    let failure = match result {
+        Ok(Some(event)) => {
+            let _ = state.evt_tx.send(event);
+            return;
         }
-        Ok(None) => match state.db.pastes.get(id.as_str()) {
-            Ok(Some(_)) => {
-                let message = format!("Version {} not found for paste {}.", version_id_ms, id);
-                let _ = state.evt_tx.send(CoreEvent::PasteVersionLoadFailed {
-                    paste_id: id,
-                    version_id_ms,
-                    message,
-                });
-            }
+        Ok(None) => match state.db.pastes.get(&id) {
             Ok(None) => {
                 let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
+                return;
             }
-            Err(err) => {
-                let _ = state.evt_tx.send(CoreEvent::PasteVersionLoadFailed {
-                    paste_id: id,
-                    version_id_ms,
-                    message: format!("Get version failed: {}", err),
-                });
-            }
+            Ok(Some(_)) => format!("version {version_id_ms} not found for paste {id}."),
+            Err(err) => err.to_string(),
         },
         Err(err) => {
-            error!("backend get version failed: {}", err);
-            let _ = state.evt_tx.send(CoreEvent::PasteVersionLoadFailed {
-                paste_id: id,
-                version_id_ms,
-                message: format!("Get version failed: {}", err),
-            });
+            error!("backend version request for {id} at {version_id_ms} failed: {err}");
+            err.to_string()
         }
+    };
+    if loading {
+        let _ = state.evt_tx.send(CoreEvent::PasteVersionLoadFailed {
+            paste_id: id,
+            version_id_ms,
+            message: format!("Get version failed: {failure}"),
+        });
+    } else {
+        send_error(
+            &state.evt_tx,
+            CoreErrorSource::Other,
+            format!("Duplicate version failed: {failure}"),
+        );
     }
 }
 
@@ -434,61 +459,6 @@ pub(super) fn handle_restore_version(
                 id,
                 message: format!("Restore failed: {err}"),
             });
-        }
-    }
-}
-
-/// Duplicates a historical version into a new paste.
-///
-/// # Arguments
-/// - `state`: Worker state containing db and event channel handles.
-/// - `id`: Source paste id.
-/// - `version_id_ms`: Source historical version id.
-/// - `name`: Optional explicit name for the duplicate.
-pub(super) fn handle_duplicate_paste_version(
-    state: &mut WorkerState,
-    id: String,
-    version_id_ms: u64,
-    name: Option<String>,
-) {
-    match state.db.pastes.duplicate_from_version(
-        id.as_str(),
-        version_id_ms,
-        state.max_paste_size,
-        name,
-    ) {
-        Ok(Some(paste)) => {
-            state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteCreated {
-                request_id: None,
-                paste,
-            });
-        }
-        Ok(None) => match state.db.pastes.get(id.as_str()) {
-            Ok(Some(_)) => send_error(
-                &state.evt_tx,
-                CoreErrorSource::Other,
-                format!(
-                    "Duplicate version failed: version {} not found.",
-                    version_id_ms
-                ),
-            ),
-            Ok(None) => {
-                let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
-            }
-            Err(err) => send_error(
-                &state.evt_tx,
-                CoreErrorSource::Other,
-                format!("Duplicate version failed: {}", err),
-            ),
-        },
-        Err(err) => {
-            error!("backend duplicate version failed: {}", err);
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::Other,
-                format!("Duplicate version failed: {}", err),
-            );
         }
     }
 }

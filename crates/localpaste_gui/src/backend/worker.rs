@@ -371,7 +371,7 @@ fn dispatch_command(state: &mut WorkerState, search: &SearchWorker, cmd: CoreCmd
             true
         }
         CoreCmd::GetPasteVersion { id, version_id_ms } => {
-            paste::handle_get_paste_version(state, id, version_id_ms);
+            paste::handle_version_request(state, id, version_id_ms, paste::VersionRequest::Load);
             true
         }
         CoreCmd::RestoreVersion {
@@ -387,7 +387,12 @@ fn dispatch_command(state: &mut WorkerState, search: &SearchWorker, cmd: CoreCmd
             version_id_ms,
             name,
         } => {
-            paste::handle_duplicate_paste_version(state, id, version_id_ms, name);
+            paste::handle_version_request(
+                state,
+                id,
+                version_id_ms,
+                paste::VersionRequest::Duplicate(name),
+            );
             true
         }
         CoreCmd::ComputeDiffPreview {

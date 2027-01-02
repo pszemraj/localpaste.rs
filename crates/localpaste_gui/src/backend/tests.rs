@@ -335,16 +335,52 @@ fn backend_restore_refreshes_versions_with_full_history_window_limit() {
     write_txn.commit().expect("commit version fixtures");
 
     let backend = spawn_backend(db, 10 * 1024 * 1024);
-    backend
-        .cmd_tx
-        .send(CoreCmd::RestoreVersion {
-            id: paste_id.clone(),
-            version_id_ms: 250,
-            draft: None,
-        })
-        .expect("send restore");
+    let request = |cmd| {
+        backend.cmd_tx.send(cmd).unwrap();
+        recv_event(&backend.evt_rx)
+    };
+    let version_id_ms = 999;
+    for id in [paste_id.clone(), "missing".to_owned()] {
+        let load = request(CoreCmd::GetPasteVersion {
+            id: id.clone(),
+            version_id_ms,
+        });
+        let copy = request(CoreCmd::DuplicatePasteVersion {
+            id: id.clone(),
+            version_id_ms,
+            name: None,
+        });
+        if id == paste_id {
+            assert!(matches!(load, CoreEvent::PasteVersionLoadFailed {
+                paste_id: failed, version_id_ms: 999, message
+            } if failed == id && message.contains("version 999 not found")));
+            assert!(
+                matches!(copy, CoreEvent::Error { source: CoreErrorSource::Other, message }
+                if message.contains("Duplicate version failed: version 999 not found"))
+            );
+        } else {
+            for outcome in [load, copy] {
+                assert!(
+                    matches!(outcome, CoreEvent::PasteMissing { id: missing } if missing == id)
+                );
+            }
+        }
+    }
+    let copy = request(CoreCmd::DuplicatePasteVersion {
+        id: paste_id.clone(),
+        version_id_ms: 250,
+        name: Some("duplicate".into()),
+    });
+    assert!(
+        matches!(copy, CoreEvent::PasteCreated { request_id: None, paste }
+        if paste.id != paste_id && paste.name == "duplicate" && paste.content == "v250")
+    );
 
-    match recv_event(&backend.evt_rx) {
+    match request(CoreCmd::RestoreVersion {
+        id: paste_id.clone(),
+        version_id_ms: 250,
+        draft: None,
+    }) {
         CoreEvent::PasteVersionRestored { paste } => assert_eq!(paste.id, paste_id),
         other => panic!("unexpected event: {:?}", other),
     }
