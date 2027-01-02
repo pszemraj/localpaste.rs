@@ -46,22 +46,33 @@ fn metric_record(line: &str) -> bool {
     let mut counter = heading.is_some();
     let fields = heading.unwrap_or(fields);
     let mut reported_metric = false;
-    let packed = !fields.contains(['|', ',', '\t'])
-        && fields.split_whitespace().all(|field| field.contains('='));
-    let mut record = |field: &str| {
-        let Some(name) = named_metric_name(field) else {
+    for group in fields
+        .split(['|', ','])
+        .flat_map(|group| group.split(" - "))
+    {
+        let mut words = group.split_whitespace().peekable();
+        if words.peek().is_none() {
             return false;
-        };
-        counter |= counter_name(name);
-        reported_metric |= training_metric(name);
-        true
-    };
-    let valid = if packed {
-        fields.split_whitespace().all(&mut record)
-    } else {
-        fields.split(['|', ',', '\t']).all(&mut record)
-    };
-    valid && counter && reported_metric
+        }
+        while let Some(word) = words.next() {
+            // A name and its value can occupy one, two or three tokens.
+            // Consume the entire record so a sentence after a number fails.
+            let (name, value) = match word.split_once([':', '=']) {
+                Some((name, "")) => (name, words.next()),
+                Some((name, value)) => (name, Some(value)),
+                None => {
+                    words.next_if(|token| matches!(*token, ":" | "="));
+                    (word, words.next())
+                }
+            };
+            let Some(name) = value.and_then(|value| numeric_field(name, value)) else {
+                return false;
+            };
+            counter |= counter_name(name);
+            reported_metric |= training_metric(name);
+        }
+    }
+    counter && reported_metric
 }
 
 /// Extract the metric fields after `Step 400/1000:` or `[Epoch 2/5]`.
@@ -88,6 +99,11 @@ fn named_metric_name(field: &str) -> Option<&str> {
     let (name, value) = field
         .split_once([':', '='])
         .or_else(|| field.split_once(char::is_whitespace))?;
+    numeric_field(name, value)
+}
+
+/// Return a field's unquoted name only for a complete numeric value.
+fn numeric_field<'a>(name: &'a str, value: &str) -> Option<&'a str> {
     let name = name.trim().trim_matches(['"', '\'']);
     let value = value.trim().trim_matches(['[', ']']);
     (metric_name(name) && (metric_number(value) || progress_fraction(value))).then_some(name)
@@ -107,8 +123,7 @@ fn tqdm_record(line: &str) -> bool {
     before
         .split_whitespace()
         .next_back()
-        .and_then(|value| value.parse::<u8>().ok())
-        .is_some_and(|v| v <= 100)
+        .is_some_and(progress_percent)
         && progress_fraction(progress.trim())
         && timing.ends_with(']')
         && timing
@@ -150,21 +165,35 @@ fn batch_meter_record(line: &str) -> bool {
 
 /// Match PyTorch-style epoch and progress counters followed by running meters.
 fn epoch_meter_record(line: &str) -> bool {
-    let Some(rest) = line.strip_prefix("Epoch:") else {
+    let Some(rest) = line
+        .strip_prefix("Train ")
+        .unwrap_or(line)
+        .strip_prefix("Epoch:")
+    else {
         return false;
     };
-    let Some((epoch, rest)) = meter_brackets(rest.trim_start()) else {
+    let rest = rest.trim_start();
+    let Some((epoch, rest)) = meter_brackets(rest).or_else(|| rest.split_once(char::is_whitespace))
+    else {
         return false;
     };
     let Some((progress, rest)) = meter_brackets(rest.trim_start()) else {
         return false;
     };
-    if epoch.trim().parse::<u64>().is_err() || !progress_fraction(progress.trim()) {
+    let progress = progress.trim();
+    let count = match progress.split_once('(') {
+        Some((count, percent)) if percent.strip_suffix("%)").is_some_and(progress_percent) => {
+            count.trim()
+        }
+        _ => progress,
+    };
+    if epoch.trim().parse::<u64>().is_err() || !progress_fraction(count) {
         return false;
     }
     let mut fields = rest.split_whitespace().peekable();
     let mut reported_metric = false;
     while let Some(name) = fields.next() {
+        let name = name.strip_suffix(':').unwrap_or(name);
         if !metric_name(name) || !fields.next().is_some_and(metric_number) {
             return false;
         }
@@ -207,6 +236,13 @@ fn metric_number(value: &str) -> bool {
         .unwrap_or(value)
         .parse::<f64>()
         .is_ok()
+}
+
+/// A completed percentage on a progress meter, excluding the percent sign.
+fn progress_percent(value: &str) -> bool {
+    value
+        .parse::<f64>()
+        .is_ok_and(|n| (0.0..=100.0).contains(&n))
 }
 
 /// Match a numeric current/total progress counter.

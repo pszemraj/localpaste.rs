@@ -365,6 +365,26 @@ mod model_tests {
                 PasteKind::Log,
             ),
             (
+                "step 45 loss 0.274 lr 0.0002\nstep: 46 loss: 0.262 lr: 0.0001\nstep: 47 loss: 0.259 lr: 0.0001",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Epoch 1/5 - loss: 0.71 - accuracy: 0.91\nEpoch 2/5 - loss: 0.66 - accuracy: 0.93",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Train Epoch: 1 [0/60000 (0%)]\tLoss: 2.3100\nTrain Epoch: 1 [640/60000 (1%)]\tLoss: 1.9354",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Step 45 loss 0.274 was the lowest value we saw while training the model.",
+                None,
+                PasteKind::Document,
+            ),
+            (
                 "Step 100/1000: loss=2.345, lr=3.0e-4\nStep 200/1000: loss=1.843, lr=2.7e-4",
                 Some("log"),
                 PasteKind::Log,
