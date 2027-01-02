@@ -79,7 +79,11 @@ impl EmbeddedServer {
                     }
                 };
 
-                let bind_addr = resolve_bind_address(&state.config, allow_public);
+                let bind_addr = resolve_bind_address(state.config.port, allow_public)
+                    .unwrap_or_else(|err| {
+                        warn!("{err}. Falling back to {}", err.fallback);
+                        err.fallback
+                    });
                 let mut used_fallback = false;
                 let listener = match rt.block_on(tokio::net::TcpListener::bind(bind_addr)) {
                     Ok(listener) => listener,

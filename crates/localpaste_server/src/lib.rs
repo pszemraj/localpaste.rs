@@ -110,41 +110,55 @@ impl AppState {
     }
 }
 
-/// Resolve the listener address from env var overrides and security policy.
-///
-/// # Arguments
-/// - `config`: Server configuration containing the configured `port`.
-/// - `allow_public_access`: Whether non-loopback bind targets are permitted.
-///
-/// # Returns
-/// A validated socket address that enforces loopback when public access is disabled.
-pub fn resolve_bind_address(config: &Config, allow_public_access: bool) -> SocketAddr {
-    let default_bind = SocketAddr::from(([127, 0, 0, 1], config.port));
-    let requested = match std::env::var("BIND") {
-        Ok(value) => match value.trim().parse::<SocketAddr>() {
-            Ok(addr) => addr,
-            Err(err) => {
-                tracing::warn!(
-                    "Invalid BIND='{}': {}. Falling back to {}",
-                    value,
-                    err,
-                    default_bind
-                );
-                default_bind
-            }
-        },
-        Err(_) => default_bind,
-    };
+/// A rejected listener override and the loopback address available to the embedded server.
+#[derive(Debug)]
+pub struct BindError {
+    reason: String,
+    fallback: SocketAddr,
+}
 
-    if allow_public_access || requested.ip().is_loopback() {
-        return requested;
+impl std::fmt::Display for BindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
     }
+}
 
-    tracing::warn!(
-        "Non-loopback bind {} requested without ALLOW_PUBLIC_ACCESS; forcing 127.0.0.1",
-        requested
-    );
-    SocketAddr::from(([127, 0, 0, 1], requested.port()))
+impl std::error::Error for BindError {}
+
+/// # Returns
+/// The requested listener address, defaulting to loopback on the configured port.
+///
+/// # Errors
+/// Rejects malformed overrides and public addresses without explicit opt-in.
+pub fn resolve_bind_address(port: u16, allow_public_access: bool) -> Result<SocketAddr, BindError> {
+    let default = SocketAddr::from(([127, 0, 0, 1], port));
+    let invalid = |reason| BindError {
+        reason,
+        fallback: default,
+    };
+    let raw = match std::env::var("BIND") {
+        Ok(raw) => raw,
+        Err(std::env::VarError::NotPresent) => return Ok(default),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(invalid("BIND must be valid Unicode".into()))
+        }
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(invalid("BIND is set but empty".into()));
+    }
+    let requested: SocketAddr = trimmed
+        .parse()
+        .map_err(|err| invalid(format!("Invalid BIND='{raw}': {err}")))?;
+    if !allow_public_access && !requested.ip().is_loopback() {
+        return Err(BindError {
+            reason: format!(
+                "BIND='{raw}' requires ALLOW_PUBLIC_ACCESS=1 for non-loopback addresses"
+            ),
+            fallback: SocketAddr::from(([127, 0, 0, 1], requested.port())),
+        });
+    }
+    Ok(requested)
 }
 
 fn create_app_with_cors(state: AppState, allow_public_access: bool, listener_port: u16) -> Router {
@@ -295,7 +309,6 @@ mod tests {
     use super::MAX_JSON_REQUEST_BODY_BYTES;
     use axum::http::HeaderValue;
     use localpaste_core::env::{env_lock, EnvGuard};
-    use localpaste_core::Config;
     use std::net::SocketAddr;
 
     #[test]
@@ -374,16 +387,8 @@ mod tests {
     #[test]
     fn resolve_bind_address_enforces_loopback_when_public_access_disabled() {
         let _lock = env_lock().lock().expect("env lock");
-        let config = Config {
-            db_path: String::from("/tmp/localpaste-db"),
-            port: 4040,
-            max_paste_size: 1024,
-            auto_save_interval: 2000,
-            auto_backup: false,
-            search_case_sensitive: false,
-        };
         let _bind = EnvGuard::set("BIND", "0.0.0.0:4040");
-        let resolved = resolve_bind_address(&config, false);
+        let resolved = resolve_bind_address(4041, false).unwrap_err().fallback;
         assert_eq!(resolved.ip().to_string(), "127.0.0.1");
         assert_eq!(resolved.port(), 4040);
     }
@@ -391,20 +396,12 @@ mod tests {
     #[test]
     fn resolve_bind_address_allows_loopback_and_invalid_fallback() {
         let _lock = env_lock().lock().expect("env lock");
-        let config = Config {
-            db_path: String::from("/tmp/localpaste-db"),
-            port: 4041,
-            max_paste_size: 1024,
-            auto_save_interval: 2000,
-            auto_backup: false,
-            search_case_sensitive: false,
-        };
         let _default = EnvGuard::remove("BIND");
-        let loopback = resolve_bind_address(&config, false);
+        let loopback = resolve_bind_address(4041, false).unwrap();
         assert_eq!(loopback, SocketAddr::from(([127, 0, 0, 1], 4041)));
 
         let _bind = EnvGuard::set("BIND", "bad:host");
-        let fallback = resolve_bind_address(&config, false);
+        let fallback = resolve_bind_address(4041, false).unwrap_err().fallback;
         assert_eq!(fallback, SocketAddr::from(([127, 0, 0, 1], 4041)));
     }
 }

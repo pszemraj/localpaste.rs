@@ -5,9 +5,7 @@ use localpaste_core::{
     constants::MAX_PASTE_VERSION_RETENTION_LIMIT, DEFAULT_MAX_PASTE_SIZE,
     DEFAULT_PASTE_VERSION_RETENTION_LIMIT, DEFAULT_PORT,
 };
-use localpaste_server::{config::Config, serve_router, AppState};
-use std::env::VarError;
-use std::net::SocketAddr;
+use localpaste_server::{config::Config, resolve_bind_address, serve_router, AppState};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -43,29 +41,6 @@ fn runs_maintenance_mode(flags: CliFlags) -> bool {
     flags.backup
 }
 
-/// Resolve the headless listener, rejecting malformed or disallowed overrides.
-fn strict_bind_address(port: u16, allow_public_access: bool) -> anyhow::Result<SocketAddr> {
-    let raw = match std::env::var("BIND") {
-        Ok(raw) => raw,
-        Err(VarError::NotPresent) => return Ok(SocketAddr::from(([127, 0, 0, 1], port))),
-        Err(VarError::NotUnicode(_)) => anyhow::bail!("BIND must be valid Unicode"),
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        anyhow::bail!("BIND is set but empty");
-    }
-    let parsed: SocketAddr = trimmed
-        .parse()
-        .map_err(|err| anyhow::anyhow!("Invalid BIND='{}': {}", raw, err))?;
-    if !allow_public_access && !parsed.ip().is_loopback() {
-        anyhow::bail!(
-            "BIND='{}' requires ALLOW_PUBLIC_ACCESS=1 for non-loopback addresses",
-            raw
-        );
-    }
-    Ok(parsed)
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::registry()
@@ -92,7 +67,7 @@ async fn main() -> anyhow::Result<()> {
     let allow_public =
         localpaste_server::config::parse_bool_env_strict("ALLOW_PUBLIC_ACCESS", false)
             .map_err(anyhow::Error::msg)?;
-    let bind_addr = strict_bind_address(config.port, allow_public)?;
+    let bind_addr = resolve_bind_address(config.port, allow_public)?;
     // A rejected listener must leave storage and existing backups alone.
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
@@ -212,7 +187,7 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_cli_flags, run_backup, runs_maintenance_mode, strict_bind_address, CliFlags,
+        parse_cli_flags, resolve_bind_address, run_backup, runs_maintenance_mode, CliFlags,
     };
     use localpaste_core::env::{env_lock, EnvGuard};
     use tempfile::TempDir;
@@ -381,16 +356,16 @@ mod tests {
         let _lock = env_lock().lock().expect("env lock");
 
         let _bind = EnvGuard::set("BIND", "not-an-addr");
-        let err = strict_bind_address(0, false).expect_err("invalid bind should fail");
+        let err = resolve_bind_address(0, false).expect_err("invalid bind should fail");
         assert!(err.to_string().contains("Invalid BIND"));
         drop(_bind);
 
         let _bind = EnvGuard::set("BIND", "0.0.0.0:38411");
-        let err = strict_bind_address(0, false).expect_err("non-loopback bind should fail");
+        let err = resolve_bind_address(0, false).expect_err("non-loopback bind should fail");
         assert!(err.to_string().contains("ALLOW_PUBLIC_ACCESS=1"));
 
         let addr =
-            strict_bind_address(0, true).expect("public access should allow non-loopback bind");
+            resolve_bind_address(0, true).expect("public access should allow non-loopback bind");
         assert_eq!(addr.to_string(), "0.0.0.0:38411");
     }
 }
