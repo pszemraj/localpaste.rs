@@ -221,10 +221,15 @@ class ReleaseSourceTests(unittest.TestCase):
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
         return result, outputs
 
-    def test_manual_release_builds_the_existing_tag_commit(self):
-        for tag in ("0.5.0", "v0.5.0"):
+    def test_release_tag_resolves_before_building(self):
+        for tag in ("0.5.0", "v0.5.0", "v0.9.9"):
             with self.subTest(tag=tag):
                 result, outputs = self.resolve(INPUT_SOURCE_MODE="release_tag", INPUT_TAG=tag)
+                if tag == "v0.9.9":
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"release tag does not exist: {tag}", result.stderr)
+                    self.assertEqual(outputs, {})
+                    continue
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(outputs, {
                     "source_mode": "release_tag", "resolved_tag": "v0.5.0", "source_ref": self.release_sha,
@@ -237,12 +242,6 @@ class ReleaseSourceTests(unittest.TestCase):
         self.assertEqual(outputs, {
             "source_mode": "current_ref", "resolved_tag": "v0.5.1", "source_ref": self.current_sha,
         })
-
-    def test_missing_release_tag_fails_before_building(self):
-        result, outputs = self.resolve(INPUT_SOURCE_MODE="release_tag", INPUT_TAG="v0.9.9")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("release tag does not exist: v0.9.9", result.stderr)
-        self.assertEqual(outputs, {})
 
     def test_manual_retry_uses_workflow_helpers_without_changing_tagged_source(self):
         helper = self.root / ".github/scripts/release_gui_prepare.py"
