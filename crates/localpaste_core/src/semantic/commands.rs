@@ -245,35 +245,42 @@ pub(super) fn extract_command_handle(sample: &str) -> Option<String> {
         let _ = lines.next();
     }
     let line = lines.next()?;
-    let trimmed = strip_shell_prompt(line.trim_matches('`'));
-    let prefixed_command = assignment_prefixed_command(trimmed);
-    let trimmed = prefixed_command.unwrap_or(trimmed);
-    let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    let command = *parts.first()?;
-    let is_regular_command = prefixed_command.is_some() || COMMANDS.contains(&command);
+    let text = strip_shell_prompt(line.trim_matches('`'));
+    let prefixed = assignment_prefixed_command(text);
+    let is_prefixed = prefixed.is_some();
+    let cmd = prefixed.or_else(|| ParsedCommand::split(text))?;
+    let command = cmd.command;
+    let is_regular_command = is_prefixed || COMMANDS.contains(&command);
     let is_setup_command = SETUP_COMMANDS.contains(&command);
     if !is_regular_command && !is_setup_command {
         return None;
     }
 
-    let arguments = parts.get(1..).unwrap_or_default();
-    let has_command_syntax = command_has_shell_syntax(trimmed, arguments);
-    let explicit_arguments = command_has_explicit_arguments(command, trimmed, arguments);
-    if (line.starts_with("> ") && !explicit_arguments)
-        || (leading_comment
-            && !command_has_comment_evidence(command, explicit_arguments)
-            && !looks_like_shell_command_sequence(sample))
-    {
+    let arguments = cmd.arguments.as_slice();
+    let has_command_syntax = command_has_shell_syntax(cmd.text, arguments);
+    let explicit_arguments = cmd.explicit_arguments();
+    if line.starts_with("> ") && !explicit_arguments {
+        return None;
+    }
+    let needs_context =
+        leading_comment && !command_has_comment_evidence(command, explicit_arguments);
+    let sequence = (needs_context || is_setup_command) && ShellCheck::Sequence.matches(sample);
+    if needs_context && !sequence {
         return None;
     }
 
     let rest: Vec<&str> = lines.filter(|line| !line.starts_with('#')).collect();
-    let script = script_anchor(std::iter::once(trimmed).chain(rest.iter().copied()));
+    let script = cmd.anchors_script()
+        || rest
+            .iter()
+            .filter_map(|line| ParsedCommand::parse(line))
+            .any(|line| line.anchors_script());
     let valid = if is_setup_command {
-        let next_command = looks_like_shell_command_sequence(sample)
+        let next_command = sequence
             || rest
                 .first()
-                .is_some_and(|line| line_is_command(line, false, script));
+                .and_then(|line| ParsedCommand::parse(line))
+                .is_some_and(|cmd| cmd.valid(false, script));
         setup_command_is_valid(command, arguments, next_command)
             && (has_command_syntax || next_command)
     } else {
@@ -288,7 +295,7 @@ pub(super) fn extract_command_handle(sample: &str) -> Option<String> {
         || (!transcript
             && rest.iter().enumerate().any(|(index, line)| {
                 control.as_ref().and_then(|kinds| kinds.get(index)) != Some(&true)
-                    && !line_is_command(line, true, script)
+                    && !ParsedCommand::parse(line).is_some_and(|cmd| cmd.valid(true, script))
                     && has_prose_grammar(line)
                     && super::looks_like_prose(line)
             }))
@@ -296,8 +303,8 @@ pub(super) fn extract_command_handle(sample: &str) -> Option<String> {
         return None;
     }
 
-    let sub = parts
-        .get(1)
+    let sub = arguments
+        .first()
         .copied()
         .map(super::clean_atom)
         .filter(|value| !value.is_empty() && !value.starts_with('-'));
@@ -307,31 +314,46 @@ pub(super) fn extract_command_handle(sample: &str) -> Option<String> {
     })
 }
 
-/// Validate one line as a listed or setup command.
-///
-/// # Arguments
-/// - `line`: Candidate line, optionally prompt-prefixed or backtick-wrapped.
-/// - `next_command`: Whether the following substantive line is a command, which
-///   lets plain setup operands such as `cd repo` count.
-/// - `script`: Whether the surrounding lines form a script (see [`script_anchor`]).
-fn line_is_command(line: &str, next_command: bool, script: bool) -> bool {
-    let line = strip_shell_prompt(line.trim().trim_matches('`'));
-    let mut parts = line.split_whitespace();
-    let Some(command) = parts.next() else {
-        return false;
-    };
-    let arguments: Vec<&str> = parts.collect();
-    if COMMANDS.contains(&command) {
-        regular_command_is_valid(
-            command,
-            &arguments,
-            command_has_shell_syntax(line, &arguments),
-            script,
-        )
-    } else if SETUP_COMMANDS.contains(&command) {
-        setup_command_is_valid(command, &arguments, next_command)
-    } else {
-        false
+/// Words borrowed from one logical line after removing a shell prompt.
+pub(super) struct ParsedCommand<'a> {
+    text: &'a str,
+    pub(super) command: &'a str,
+    pub(super) arguments: Vec<&'a str>,
+}
+
+impl<'a> ParsedCommand<'a> {
+    fn parse(line: &'a str) -> Option<Self> {
+        Self::split(strip_shell_prompt(line.trim().trim_matches('`')))
+    }
+
+    pub(super) fn split(text: &'a str) -> Option<Self> {
+        let mut words = text.split_whitespace();
+        Some(Self {
+            text,
+            command: words.next()?,
+            arguments: words.collect(),
+        })
+    }
+
+    fn valid(&self, next_command: bool, script: bool) -> bool {
+        if COMMANDS.contains(&self.command) {
+            regular_command_is_valid(
+                self.command,
+                &self.arguments,
+                command_has_shell_syntax(self.text, &self.arguments),
+                script,
+            )
+        } else {
+            SETUP_COMMANDS.contains(&self.command)
+                && setup_command_is_valid(self.command, &self.arguments, next_command)
+        }
+    }
+
+    // Setup builtins alone do not establish that prose after echo is script output.
+    fn anchors_script(&self) -> bool {
+        COMMANDS.contains(&self.command)
+            && !matches!(self.command, "echo" | "printf")
+            && self.valid(false, false)
     }
 }
 
@@ -481,73 +503,66 @@ pub(super) fn is_shell_path(value: &str) -> bool {
                 .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_'))
 }
 
-/// Require executable-specific arguments before treating a quote/comment as a command.
-///
-/// # Arguments
-/// - `command`: Executable name.
-/// - `line`: Command line inspected for shell operators and quoting.
-/// - `arguments`: Whitespace-delimited operands after the executable.
-///
-/// # Returns
-/// Whether the command has shell structure or a recognized tool action.
-pub(super) fn command_has_explicit_arguments(
-    command: &str,
-    line: &str,
-    arguments: &[&str],
-) -> bool {
-    let Some(first) = arguments.first() else {
-        return false;
-    };
-    if arguments.iter().any(|argument| is_shell_option(argument))
-        || is_shell_path(first)
-        || first.contains('$')
-        || line.contains(['|', '>', '<', '=', ';', '&'])
-        || ['\'', '"'].iter().any(|quote| {
-            first.starts_with(*quote) && arguments.iter().any(|part| part.ends_with(*quote))
-        })
-    {
-        return true;
-    }
-    match command {
-        "git" => GIT_SUBCOMMANDS.contains(first),
-        "echo" | "printf" => true,
-        "python" | "pytest" | "torchrun" => first.ends_with(".py"),
-        "srun" => true,
-        "accelerate" => *first == "launch",
-        "vllm" => *first == "serve",
-        "curl" => first.starts_with("https://") || first.starts_with("http://"),
-        "ssh" => first
-            .split_once('@')
-            .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty()),
-        "docker" if *first == "ps" => true,
-        "npm" if *first == "i" => true,
-        "brew" | "cargo" | "conda" | "docker" | "kubectl" | "npm" | "pip" | "pnpm" | "rustup"
-        | "systemctl" | "uv" | "yarn" => [
-            "activate",
-            "add",
-            "build",
-            "check",
-            "ci",
-            "clippy",
-            "exec",
-            "fmt",
-            "get",
-            "install",
-            "list",
-            "remove",
-            "restart",
-            "run",
-            "show",
-            "start",
-            "status",
-            "stop",
-            "test",
-            "toolchain",
-            "uninstall",
-            "update",
-        ]
-        .contains(first),
-        _ => false,
+impl ParsedCommand<'_> {
+    /// Whether the operands establish a command through syntax or tool-specific usage.
+    pub(super) fn explicit_arguments(&self) -> bool {
+        let command = self.command;
+        let line = self.text;
+        let arguments = self.arguments.as_slice();
+        let Some(first) = arguments.first() else {
+            return false;
+        };
+        if arguments.iter().any(|argument| is_shell_option(argument))
+            || is_shell_path(first)
+            || first.contains('$')
+            || line.contains(['|', '>', '<', '=', ';', '&'])
+            || ['\'', '"'].iter().any(|quote| {
+                first.starts_with(*quote) && arguments.iter().any(|part| part.ends_with(*quote))
+            })
+        {
+            return true;
+        }
+        match command {
+            "git" => GIT_SUBCOMMANDS.contains(first),
+            "echo" | "printf" => true,
+            "python" | "pytest" | "torchrun" => first.ends_with(".py"),
+            "srun" => true,
+            "accelerate" => *first == "launch",
+            "vllm" => *first == "serve",
+            "curl" => first.starts_with("https://") || first.starts_with("http://"),
+            "ssh" => first
+                .split_once('@')
+                .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty()),
+            "docker" if *first == "ps" => true,
+            "npm" if *first == "i" => true,
+            "brew" | "cargo" | "conda" | "docker" | "kubectl" | "npm" | "pip" | "pnpm"
+            | "rustup" | "systemctl" | "uv" | "yarn" => [
+                "activate",
+                "add",
+                "build",
+                "check",
+                "ci",
+                "clippy",
+                "exec",
+                "fmt",
+                "get",
+                "install",
+                "list",
+                "remove",
+                "restart",
+                "run",
+                "show",
+                "start",
+                "status",
+                "stop",
+                "test",
+                "toolchain",
+                "uninstall",
+                "update",
+            ]
+            .contains(first),
+            _ => false,
+        }
     }
 }
 
@@ -555,54 +570,17 @@ pub(super) fn command_has_explicit_arguments(
 ///
 /// The prose check has already run, so any listed command except a bare `ls`
 /// (a common to-do word) is technical once a comment introduces it. Quoted lines
-/// continue to require [`command_has_explicit_arguments`] so ordinary
+/// continue to require [`ParsedCommand::explicit_arguments`] so ordinary
 /// blockquotes do not become shell snippets.
 fn command_has_comment_evidence(command: &str, explicit_arguments: bool) -> bool {
     explicit_arguments || command != "ls"
-}
-
-/// Recognize a single non-builtin command with command-specific operands.
-///
-/// This lets Batch refinement preserve the shell label for common tool invocations
-/// without absorbing CMD builtins or treating a bare executable name as source.
-///
-/// # Returns
-/// True for one substantive command line with explicit syntax and valid operands.
-pub(crate) fn looks_like_standalone_shell_command(content: &str) -> bool {
-    let line = content.trim();
-    let logical;
-    let line = if line.contains(['\n', '\r']) {
-        let Some(lines) = control::shell_lines(line) else {
-            return false;
-        };
-        logical = lines;
-        let [command] = logical.as_slice() else {
-            return false;
-        };
-        command.as_ref()
-    } else {
-        line
-    };
-    let line = strip_shell_prompt(line.trim_matches('\x60'));
-    if assignment_prefixed_command(line).is_some() {
-        return true;
-    }
-    let mut parts = line.split_whitespace();
-    let Some(command) = parts.next() else {
-        return false;
-    };
-    let arguments: Vec<_> = parts.collect();
-    COMMANDS.contains(&command)
-        && !matches!(command, "echo" | "mkdir")
-        && command_has_explicit_arguments(command, line, &arguments)
-        && regular_command_is_valid(command, &arguments, true, false)
 }
 
 /// Find the invocation in a line that sets environment variables before running a command.
 ///
 /// # Returns
 /// A command with explicit operands after one or more environment assignments.
-pub(super) fn assignment_prefixed_command(line: &str) -> Option<&str> {
+pub(super) fn assignment_prefixed_command(line: &str) -> Option<ParsedCommand<'_>> {
     let mut command_line = line;
     while let Some((name, value)) = command_line.split_once('=') {
         if !super::formats::is_assignment_key(name) {
@@ -613,16 +591,14 @@ pub(super) fn assignment_prefixed_command(line: &str) -> Option<&str> {
     if command_line.len() == line.len() || command_line.contains(['\n', '\r']) {
         return None;
     }
-    let mut words = command_line.split_whitespace();
-    let executable = words.next()?;
-    let arguments: Vec<_> = words.collect();
-    (executable
+    let cmd = ParsedCommand::split(command_line)?;
+    (cmd.command
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'/'))
-        && (command_has_explicit_arguments(executable, command_line, &arguments)
-            || (COMMANDS.contains(&executable) && !arguments.is_empty()))
-        && regular_command_is_valid(executable, &arguments, false, false))
-    .then_some(command_line)
+        && (cmd.explicit_arguments()
+            || (COMMANDS.contains(&cmd.command) && !cmd.arguments.is_empty()))
+        && regular_command_is_valid(cmd.command, &cmd.arguments, false, false))
+    .then_some(cmd)
 }
 
 /// Skip the assignment value to the following shell word, honoring quotes and escapes.
@@ -652,28 +628,71 @@ pub(super) fn shell_assignment_value_tail(value: &str, assignments_only: bool) -
     quote.is_none().then_some("")
 }
 
-/// Recognize a compact sequence of shell setup and executable command lines.
-///
-/// Shell control lines (`for host in a b; do`, `if [ -f x ]; then`, `done`)
-/// count as command lines when their blocks open and close in order (see
-/// [`shell_control_lines`]).
-///
-/// # Returns
-/// `true` when every non-comment line is a recognized command or control line
-/// and at least two such lines are present, or a single line has shell context.
-pub(crate) fn looks_like_shell_command_sequence(content: &str) -> bool {
-    let sample = complete_line_prefix_by_bytes(content.trim_start(), TEXT_SAMPLE_MAX_BYTES);
-    let has_leading_comment = sample.starts_with('#');
-    let has_leading_prompt = sample.starts_with(['$', '%', '>']);
-    let Some(logical) = control::shell_lines(sample) else {
-        return false;
-    };
+/// Which shell evidence the caller can use to identify a paste.
+pub(crate) enum ShellCheck {
+    /// A script or a command with a leading comment or prompt.
+    Sequence,
+    /// One explicit tool invocation, excluding ambiguous Batch builtins.
+    Standalone,
+    /// Language detection accepts either form.
+    Either,
+}
+
+impl ShellCheck {
+    /// Check the bounded script sample or the entire standalone invocation.
+    pub(crate) fn matches(self, content: &str) -> bool {
+        if !matches!(self, Self::Standalone) {
+            let sample = complete_line_prefix_by_bytes(content.trim_start(), TEXT_SAMPLE_MAX_BYTES);
+            let contextual = sample.starts_with(['#', '$', '%', '>']);
+            let sequence = control::shell_lines(sample)
+                .is_some_and(|lines| valid_sequence(&lines, contextual));
+            if sequence || matches!(self, Self::Sequence) {
+                return sequence;
+            }
+        }
+
+        // A single physical line can be incomplete interactive input.
+        let text = content.trim();
+        let logical;
+        let line = if text.contains(['\n', '\r']) {
+            let Some(lines) = control::shell_lines(text) else {
+                return false;
+            };
+            logical = lines;
+            let [line] = logical.as_slice() else {
+                return false;
+            };
+            line.as_ref()
+        } else {
+            text
+        };
+        let invocation = strip_shell_prompt(line.trim_matches('`'));
+        assignment_prefixed_command(invocation).is_some()
+            || ParsedCommand::split(invocation).is_some_and(|cmd| {
+                !matches!(cmd.command, "echo" | "mkdir")
+                    && COMMANDS.contains(&cmd.command)
+                    && cmd.explicit_arguments()
+                    && regular_command_is_valid(cmd.command, &cmd.arguments, true, false)
+            })
+    }
+}
+
+/// Accept a complete loop, two or more commands or one contextual command.
+/// Control blocks must open and close in order (see [`shell_control_lines`]).
+fn valid_sequence(logical: &[std::borrow::Cow<'_, str>], contextual: bool) -> bool {
     let lines: Vec<&str> = logical
         .iter()
         .map(|line| line.as_ref())
         .filter(|line| !line.starts_with('#'))
         .collect();
-    let script = script_anchor(lines.iter().copied());
+    if lines.is_empty() {
+        return false;
+    }
+    let parsed: Vec<_> = lines
+        .iter()
+        .map(|line| ParsedCommand::parse(line))
+        .collect();
+    let script = parsed.iter().flatten().any(ParsedCommand::anchors_script);
     let whole_loop = control::whole_loop_candidate(&lines);
     let Some(control) = shell_control_lines(&lines, script, whole_loop) else {
         return false;
@@ -681,47 +700,34 @@ pub(crate) fn looks_like_shell_command_sequence(content: &str) -> bool {
     if whole_loop {
         return true;
     }
-    let mut commands = 0usize;
-    let mut next_command = false;
-    let mut explicit_single_command = false;
-    for (line, is_control) in lines.iter().zip(control).rev() {
+    let single = lines.len() == 1;
+    if single && !contextual {
+        return false;
+    }
+    for (index, (cmd, is_control)) in parsed.into_iter().zip(control).enumerate() {
         if is_control {
-            commands = commands.saturating_add(1);
-            next_command = true;
+            if single {
+                return false;
+            }
             continue;
         }
-        let line = line.trim_matches('`');
-        let explicit_prompt = line.starts_with("$ ") || line.starts_with("% ");
-        let quoted = line.starts_with("> ");
-        let line = strip_shell_prompt(line);
-        let mut parts = line.split_whitespace();
-        let Some(command) = parts.next() else {
-            return false;
-        };
-        let arguments: Vec<&str> = parts.collect();
-        let explicit_arguments = command_has_explicit_arguments(command, line, &arguments);
-        if (quoted && !explicit_arguments) || !line_is_command(line, next_command, script) {
+        let Some(cmd) = cmd else { return false };
+        if !cmd.valid(index + 1 < lines.len(), script) {
             return false;
         }
-        commands = commands.saturating_add(1);
-        explicit_single_command =
-            explicit_prompt || command_has_comment_evidence(command, explicit_arguments);
-        next_command = true;
+        let line = lines[index].trim_matches('`');
+        let quoted = line.starts_with("> ");
+        if single || quoted {
+            let explicit = cmd.explicit_arguments();
+            if quoted && !explicit {
+                return false;
+            }
+            if single {
+                return line.starts_with("$ ")
+                    || line.starts_with("% ")
+                    || command_has_comment_evidence(cmd.command, explicit);
+            }
+        }
     }
-    commands >= 2
-        || (commands == 1 && (has_leading_comment || has_leading_prompt) && explicit_single_command)
-}
-
-/// Recognize a script: lines among which a listed command other than `echo`
-/// or `printf` stands on its own, as a Makefile target anchors its recipes.
-/// Setup builtins do not count, so `cd app` followed by `echo chamber is a
-/// common expression` stays a note.
-fn script_anchor<'a>(lines: impl IntoIterator<Item = &'a str>) -> bool {
-    lines.into_iter().any(|line| {
-        let line = strip_shell_prompt(line.trim().trim_matches('`'));
-        let command = line.split_whitespace().next().unwrap_or_default();
-        COMMANDS.contains(&command)
-            && !matches!(command, "echo" | "printf")
-            && line_is_command(line, false, false)
-    })
+    true
 }

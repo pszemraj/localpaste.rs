@@ -381,7 +381,7 @@ fn classify_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKi
 
     if extract_definition_handle(sample, language).is_some()
         || commands::extract_command_handle(sample).is_some()
-        || commands::looks_like_shell_command_sequence(sample)
+        || commands::ShellCheck::Sequence.matches(sample)
     {
         return PasteKind::Code;
     }
@@ -413,9 +413,7 @@ fn classify_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKi
 /// reclassifying documentary prose, links, or embedded fenced examples.
 pub(crate) fn markdown_technical_language(sample: &str) -> Option<&'static str> {
     let sample = sample.trim();
-    if commands::looks_like_shell_command_sequence(sample)
-        || makefile_body_language(sample).is_some()
-    {
+    if commands::ShellCheck::Sequence.matches(sample) || makefile_body_language(sample).is_some() {
         return Some("shell");
     }
     if sample.lines().any(|line| {
@@ -541,14 +539,16 @@ pub(crate) fn looks_like_batch_prose(content: &str) -> bool {
     let Some(line) = sample.lines().map(str::trim).find(|line| !line.is_empty()) else {
         return false;
     };
-    let mut parts = line.split_whitespace();
-    let command = parts.next().unwrap_or_default();
     if extract_definition_handle_from_line(line, Some("javascript")).is_some() {
         return false;
     }
-    let arguments: Vec<_> = parts.collect();
+    let Some(cmd) = commands::ParsedCommand::split(line) else {
+        return false;
+    };
+    let command = cmd.command;
+    let arguments = &cmd.arguments;
     let prose_arguments = if matches!(command, "set" | "export" | "source") {
-        !commands::setup_command_is_valid(command, &arguments, false)
+        !commands::setup_command_is_valid(command, arguments, false)
     } else {
         !line.starts_with(['@', ':'])
             && !["rem", "if", "for", "dir", "type", "copy", "move", "call"]
@@ -560,7 +560,7 @@ pub(crate) fn looks_like_batch_prose(content: &str) -> bool {
                 .any(|(&word, &next)| {
                     matches!(word, "in" | "at" | "by") && commands::is_shell_path(next)
                 })
-            && !commands::command_has_explicit_arguments(command, line, &arguments)
+            && !cmd.explicit_arguments()
     };
     prose_arguments
         && commands::extract_command_handle(sample).is_none()

@@ -30,9 +30,7 @@ pub(crate) fn detect(content: &str, overrides_checked: bool) -> Option<String> {
         if crate::semantic::logs::looks_like_runtime_log(trimmed) {
             return Some("log".to_string());
         }
-        if crate::semantic::commands::looks_like_shell_command_sequence(trimmed)
-            || crate::semantic::commands::looks_like_standalone_shell_command(trimmed)
-        {
+        if crate::semantic::commands::ShellCheck::Either.matches(trimmed) {
             return Some("shell".to_string());
         }
     }

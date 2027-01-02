@@ -1,7 +1,7 @@
 //! Shell control structure (`for`, `while`, `until`, `if`, and `case` blocks)
 //! inside command sequences.
 
-use super::{has_prose_grammar, line_is_command, strip_shell_prompt};
+use super::{has_prose_grammar, strip_shell_prompt, ParsedCommand};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
@@ -366,8 +366,11 @@ fn control_statement(
 ) -> bool {
     let (keyword, rest) = split_word(statement);
     let condition = !rest.is_empty() && !has_prose_grammar(rest);
-    let command =
-        |text: &str| allow_unlisted || text.is_empty() || line_is_command(text, true, script);
+    let command = |text: &str| {
+        allow_unlisted
+            || text.is_empty()
+            || ParsedCommand::parse(text).is_some_and(|cmd| cmd.valid(true, script))
+    };
     let top = blocks.last().copied();
     match keyword {
         "for" => {

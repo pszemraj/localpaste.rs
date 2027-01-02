@@ -739,7 +739,7 @@ fn git_subcommands_stay_consistent_across_detection_and_semantics() {
     for subcommand in super::commands::GIT_SUBCOMMANDS {
         let content = format!("git {subcommand} fixture\ncargo check\n");
         assert!(
-            super::commands::looks_like_shell_command_sequence(&content),
+            super::commands::ShellCheck::Sequence.matches(&content),
             "{subcommand}"
         );
         for language in [None, Some("text")] {

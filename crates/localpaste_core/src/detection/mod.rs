@@ -80,9 +80,7 @@ pub fn detect_language(content: &str) -> Option<String> {
     if crate::semantic::makefile_body_language(content) == Some("makefile") {
         return Some("makefile".to_string());
     }
-    if crate::semantic::commands::looks_like_shell_command_sequence(content)
-        || crate::semantic::commands::looks_like_standalone_shell_command(content)
-    {
+    if crate::semantic::commands::ShellCheck::Either.matches(content) {
         return Some("shell".to_string());
     }
     if let Some(language) = crate::semantic::structured_format(content) {
@@ -261,7 +259,7 @@ fn refine_magika_label(label: &str, content: &str) -> Option<String> {
     }
 
     if label == "batch" {
-        if crate::semantic::commands::looks_like_standalone_shell_command(content) {
+        if crate::semantic::commands::ShellCheck::Standalone.matches(content) {
             return Some("shell".to_string());
         }
         if crate::semantic::looks_like_batch_prose(content) {

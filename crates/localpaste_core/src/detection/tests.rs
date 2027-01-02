@@ -6,7 +6,7 @@ use super::heuristic;
 use super::looks_like_flat_config_yaml;
 use super::looks_like_yaml;
 use super::refine_magika_label;
-use crate::semantic::commands::looks_like_shell_command_sequence;
+use crate::semantic::commands::ShellCheck;
 use crate::semantic::logs::looks_like_runtime_log;
 
 #[test]
@@ -143,7 +143,7 @@ fn review_regression_prose_imports_and_command_wrappers_stay_documents() {
         "# Python notes\nfrom pathlib import Path\n1) Read the input.\n2) Write the output.",
         "# Python notes\nfrom pathlib import Path\n[Reference][1]\n\n[1]: https://example.com/docs",
     ].into_iter().flat_map(|content| [content.to_owned(), content.replace('\n', "\r\n")]) {
-        assert!(!looks_like_shell_command_sequence(&content), "{content}");
+        assert!(!ShellCheck::Sequence.matches(&content), "{content}");
         assert!(!matches!(heuristic::detect(&content, false).as_deref(), Some("shell" | "python")), "{content}");
         let language = detect_language(&content);
         assert_eq!(derive(&content, language.as_deref()).kind, crate::test_support::kind_unless_short(&content, language.as_deref(), PasteKind::Document), "{content}: {language:?}");
@@ -298,7 +298,7 @@ fn shell_sequence_sampling_drops_only_a_cut_final_line() {
                 format!("git push origin main{ending}").repeat(4_000)
             );
             assert!(
-                looks_like_shell_command_sequence(&content),
+                ShellCheck::Sequence.matches(&content),
                 "offset {offset} {ending:?}"
             );
             assert_eq!(
@@ -468,7 +468,7 @@ fn shell_command_sequences_override_leading_setup_comments() {
         "for f in *.c; do\n    cc \"$f\"\ndone; # finished\n",
         "for logfile in /var/log/app/*.log; do\n  while IFS= read -r line \\\n    && test -n \"$line\"; do\n    printf '%s\\n' \"$line\"\n  done < \"$logfile\"\ndone",
     ] {
-        assert!(looks_like_shell_command_sequence(content), "{content}");
+        assert!(ShellCheck::Sequence.matches(content), "{content}");
         assert_eq!(
             detect_language(content).as_deref(),
             Some("shell"),
@@ -493,7 +493,7 @@ fn shell_command_sequences_override_leading_setup_comments() {
         "for f in *.csv; do\n  cat <<-'EOF'\n\t EOF\ndone",
         "for f in *.csv; do\n  cat <<'EOF'\n  echo This is data inside the here-document.\n  done\nEOF",
     ] {
-        assert!(!looks_like_shell_command_sequence(content), "{content}");
+        assert!(!ShellCheck::Sequence.matches(content), "{content}");
     }
 }
 

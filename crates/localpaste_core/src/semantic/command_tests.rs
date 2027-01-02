@@ -1,8 +1,6 @@
 //! Command-versus-prose regressions for notes that start with a tool name.
 
-use super::commands::{
-    extract_command_handle, has_prose_grammar, looks_like_shell_command_sequence,
-};
+use super::commands::{extract_command_handle, has_prose_grammar, ShellCheck};
 use super::{derive, PasteKind};
 use crate::models::paste::{Paste, PasteMeta};
 use crate::test_support::{assert_derived_kinds, kind_unless_short};
@@ -51,7 +49,7 @@ fn sentences_led_by_tool_names_stay_documents() {
     ] {
         for content in with_crlf(content) {
             assert_eq!(extract_command_handle(&content), None, "{content}");
-            assert!(!looks_like_shell_command_sequence(&content), "{content}");
+            assert!(!ShellCheck::Sequence.matches(&content), "{content}");
             for language in [None, Some("text")] {
                 assert_eq!(
                     derive(&content, language).kind,
@@ -74,7 +72,7 @@ fn sentences_led_by_tool_names_stay_documents() {
 fn git_subcommands_quoted_operands_and_transcripts_stay_commands() {
     for gap in [" ", "\t"] {
         let quote = format!(">{gap}brew coffee\n>{gap}curl hair");
-        assert!(!looks_like_shell_command_sequence(&quote));
+        assert!(!ShellCheck::Sequence.matches(&quote));
         assert_eq!(extract_command_handle(&format!(">{gap}cargo")), None);
     }
     for (content, handle) in [
@@ -301,7 +299,7 @@ fn scripts_with_status_messages_ranges_and_control_flow_stay_commands() {
                 "{content}"
             );
             assert_eq!(
-                looks_like_shell_command_sequence(&content),
+                ShellCheck::Sequence.matches(&content),
                 sequence,
                 "{content}"
             );
@@ -341,7 +339,7 @@ fn malformed_case_remains_invalid_inside_a_for_loop() {
         "for target in develop production; do\n  case \"$target\" in develop) apply-develop ;; # ignored; esac\ndone",
     ] {
         for content in with_crlf(content) {
-            assert!(!looks_like_shell_command_sequence(&content), "{content}");
+            assert!(!ShellCheck::Sequence.matches(&content), "{content}");
         }
     }
 }
@@ -362,7 +360,7 @@ fn sentences_with_echo_or_control_words_stay_documents() {
     ];
     for note in notes.iter().flat_map(|note| with_crlf(note)) {
         assert_eq!(extract_command_handle(&note), None, "{note}");
-        assert!(!looks_like_shell_command_sequence(&note), "{note}");
+        assert!(!ShellCheck::Sequence.matches(&note), "{note}");
     }
     assert_derived_kinds(&notes, &[None, Some("text")], PasteKind::Document);
 }
