@@ -1,9 +1,26 @@
 //! Publish initialized databases and backups when exclusive rename is unavailable.
 
+use crate::AppError;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::path::Path;
 use tempfile::{PathPersistError, TempPath};
+
+/// Persist directory entries after a database rename or publication.
+///
+/// # Errors
+/// Returns the directory path and I/O error if the sync fails on Unix.
+pub(crate) fn sync_directory(dir: &Path) -> Result<(), AppError> {
+    #[cfg(unix)]
+    fs::File::open(dir)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| {
+            AppError::storage_io(format_args!("Could not sync '{}'", dir.display()), error)
+        })?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
 
 /// Whether exclusive rename is unsupported on the destination filesystem.
 ///

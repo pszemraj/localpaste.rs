@@ -46,12 +46,12 @@ pub(super) fn initialize_store(
             // public name. The owner lock serializes this private name.
             let ready = guard.db_dir.join(PREPARED_FILE);
             error.path.persist(&ready).map_err(publish_error)?;
-            sync_directory(&guard.db_dir)?;
+            publication::sync_directory(&guard.db_dir)?;
             publish_prepared(&ready, db_file, None)?;
         }
         Err(error) => return Err(publish_error(error)),
     }
-    sync_directory(&guard.db_dir)?;
+    publication::sync_directory(&guard.db_dir)?;
     Database::open_locked(guard)
 }
 
@@ -97,7 +97,7 @@ pub(super) fn resume_if_prepared(
     drop(db);
     sync_file(&ready)?;
     publish_prepared(&ready, db_file, reservation)?;
-    sync_directory(&guard.db_dir)?;
+    publication::sync_directory(&guard.db_dir)?;
     Ok(true)
 }
 
@@ -128,15 +128,5 @@ fn sync_file(path: &Path) -> Result<(), AppError> {
         .open(path)
         .and_then(|file| file.sync_all())
         .map_err(redb::StorageError::Io)?;
-    Ok(())
-}
-
-fn sync_directory(dir: &Path) -> Result<(), AppError> {
-    #[cfg(unix)]
-    File::open(dir)
-        .and_then(|handle| handle.sync_all())
-        .map_err(redb::StorageError::Io)?;
-    #[cfg(not(unix))]
-    let _ = dir;
     Ok(())
 }

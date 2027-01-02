@@ -132,7 +132,7 @@ mod move_store {
         MIGRATION_COPY, MIGRATION_SOURCE, RECOVERY,
     };
     use super::*;
-    use crate::db::tables::PASTES;
+    use crate::db::{publication::sync_directory, tables::PASTES};
     use redb::{ReadOnlyDatabase, ReadableDatabase};
     use std::{fs, io::ErrorKind};
     use tempfile::TempPath;
@@ -508,13 +508,6 @@ mod move_store {
             }
         }
         Ok(())
-    }
-
-    /// Persist the preceding rename or publication on the directory.
-    fn sync_directory(dir: &Path) -> Result<(), AppError> {
-        fs::File::open(dir)
-            .and_then(|file| file.sync_all())
-            .map_err(|err| storage(format!("Could not sync '{}': {err}", dir.display())))
     }
 }
 
