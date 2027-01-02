@@ -2,15 +2,19 @@
 
 use super::*;
 
+/// Location to reveal in the current search results.
+pub(super) enum FindTarget {
+    Index(usize),
+    Next,
+    Previous,
+}
+
 impl LocalPasteApp {
     /// Opens the current-paste find bar and focuses its query input.
     pub(super) fn open_editor_find(&mut self) {
         self.editor_find.open = true;
         self.editor_find.focus_requested = true;
-        self.ensure_editor_find_matches_current();
-        if let Some(active) = self.editor_find.active_match {
-            self.select_editor_find_match(active);
-        }
+        self.rebuild_editor_find_after_option_change();
     }
 
     /// Closes Find and returns keyboard ownership to the editor, preserving query and selection.
@@ -33,56 +37,72 @@ impl LocalPasteApp {
         if !matches!(self.search_scope, SearchScope::All | SearchScope::Body) {
             return;
         }
-        if self.editor_find.open && !self.editor_find.query.is_empty() {
-            return;
-        }
         let query = self.search_query.trim().to_owned();
         if query.is_empty() {
             return;
         }
 
-        self.editor_find.query = query;
-        self.rebuild_editor_find_matches(false);
-        if self.editor_find.matches.is_empty() {
-            self.editor_find.query.clear();
-            self.editor_find.open = false;
-            return;
-        }
-        self.editor_find.open = true;
-        self.editor_find.focus_requested = false;
-        self.select_editor_find_match(0);
+        self.prime_body_match(query, env_flag_enabled("LOCALPASTE_SEARCH_CASE_SENSITIVE"));
     }
 
-    /// Consumes an accepted picker open and reveals its first literal body match.
+    /// Settle Find and the caret before replaying input for the loaded paste.
     ///
     /// # Returns
-    /// `true` when the loaded paste belongs to the picker open, including metadata-only hits.
-    pub(super) fn prime_editor_find_from_picker_open(&mut self) -> bool {
-        let Some(mut opening) = self.pending_picker_open.take() else {
+    /// Whether the open supplied its own placement instead of the sidebar default.
+    pub(super) fn finish_editor_open(&mut self) -> bool {
+        let Some(opening) = self.pending_editor_open.as_mut() else {
             return false;
         };
-        if self.selected_id.as_deref() != Some(opening.id.as_str()) {
+        if opening.id().is_none() {
+            return false;
+        }
+        if self.selected_id.as_deref() != opening.id()
+            || matches!(opening.phase, EditorOpenPhase::Ready(_))
+        {
+            self.pending_editor_open = None;
+            return false;
+        }
+        let target = opening.target.clone();
+        if opening.needs_replay() {
+            opening.phase = EditorOpenPhase::Ready(self.active_buffer_epoch);
+        } else {
+            self.pending_editor_open = None;
+        }
+        if matches!(target, EditorOpenTarget::Append(_)) {
             return false;
         }
         self.focus_editor_next = true;
-        let query = opening.query.clone();
-        let scope = opening.scope;
-        let case_sensitive = opening.case_sensitive;
-        if !opening.input_events.is_empty() {
-            opening.input_ready = true;
-            self.pending_picker_open = Some(opening);
-        }
+        let EditorOpenTarget::Picker {
+            query,
+            scope,
+            case_sensitive,
+            ..
+        } = target
+        else {
+            self.prime_editor_find_from_sidebar_query();
+            self.ensure_editor_find_matches_current();
+            self.editor_find.focus_requested = false;
+            let len = self.virtual_editor_buffer.len_chars();
+            self.virtual_editor_state.set_cursor(len, len);
+            self.virtual_cursor_reveal = Some(CursorReveal::Minimal);
+            return true;
+        };
         if !matches!(scope, SearchScope::All | SearchScope::Body) || query.is_empty() {
             return true;
         }
 
+        self.prime_body_match(query, case_sensitive);
+        true
+    }
+
+    fn prime_body_match(&mut self, query: String, case_sensitive: bool) {
         let matches = find_text_ranges(
             self.active_snapshot().as_str(),
             query.as_str(),
             case_sensitive,
         );
         if matches.is_empty() {
-            return true;
+            return;
         }
         self.editor_find = EditorFindState {
             open: true,
@@ -94,8 +114,7 @@ impl LocalPasteApp {
             last_buffer_epoch: Some(self.active_buffer_epoch),
             last_buffer_revision: Some(self.active_revision()),
         };
-        self.select_editor_find_match(0);
-        true
+        self.reveal_find_match(0, false);
     }
 
     /// Replaces the current-paste find query and selects the first matching range.
@@ -106,39 +125,6 @@ impl LocalPasteApp {
     /// Toggles case sensitivity for current-paste find and rebuilds matches.
     pub(super) fn set_editor_find_case_sensitive(&mut self, case_sensitive: bool) {
         self.update_editor_find(EditorFindUpdate::CaseSensitive(case_sensitive));
-    }
-
-    /// Advances to the next current-paste find match, wrapping at the end.
-    ///
-    /// # Panics
-    /// Does not intentionally panic.
-    pub(super) fn editor_find_next(&mut self) {
-        self.ensure_editor_find_matches_current();
-        let count = self.editor_find.matches.len();
-        if count == 0 {
-            return;
-        }
-        let next = self
-            .editor_find
-            .active_match
-            .map(|active| (active + 1) % count)
-            .unwrap_or(0);
-        self.select_editor_find_match(next);
-    }
-
-    /// Moves to the previous current-paste find match, wrapping at the start.
-    pub(super) fn editor_find_previous(&mut self) {
-        self.ensure_editor_find_matches_current();
-        let count = self.editor_find.matches.len();
-        if count == 0 {
-            return;
-        }
-        let previous = self
-            .editor_find
-            .active_match
-            .map(|active| if active == 0 { count - 1 } else { active - 1 })
-            .unwrap_or(0);
-        self.select_editor_find_match(previous);
     }
 
     /// Renders the compact current-paste find row below the editor toolbar.
@@ -160,10 +146,10 @@ impl LocalPasteApp {
         let mut close_requested = ui.memory(|memory| memory.had_focus_last_frame(find_id))
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let status = self.editor_find_status_text();
-        let mut clear_focus_request = false;
+        let mut focus_requested = std::mem::take(&mut self.editor_find.focus_requested);
 
         ui.scope(|ui| {
-            apply_editor_find_row_style(ui);
+            style::apply_compact_editor_row_spacing(ui, 26.0);
             ui.horizontal_wrapped(|ui| {
                 self.claim_discovery_focus(ui, find_id);
                 let response = ui.add(
@@ -181,12 +167,8 @@ impl LocalPasteApp {
                         .desired_width((ui.available_width() * 0.38).clamp(180.0, 420.0))
                         .muted_hint("Search current paste"),
                 );
-                if self.editor_find.focus_requested {
-                    response.request_focus();
-                    clear_focus_request = true;
-                }
                 query_changed |= response.changed();
-                if response.has_focus() {
+                if focus_requested || response.has_focus() {
                     ui.input_mut(|input| {
                         close_requested |=
                             input.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
@@ -197,16 +179,11 @@ impl LocalPasteApp {
                     });
                 }
 
-                if ui.add(editor_find_button("Prev")).clicked() {
-                    previous_requested = true;
-                    response.request_focus();
-                }
-                if ui.add(editor_find_button("Next")).clicked() {
-                    next_requested = true;
-                    response.request_focus();
-                }
-                if ui.checkbox(&mut case_sensitive, "Case").changed() {
-                    case_changed = true;
+                previous_requested |= ui.add(editor_find_button("Prev")).clicked();
+                next_requested |= ui.add(editor_find_button("Next")).clicked();
+                case_changed = ui.checkbox(&mut case_sensitive, "Case").changed();
+                focus_requested |= previous_requested || next_requested || case_changed;
+                if focus_requested {
                     response.request_focus();
                 }
                 if ui.add(editor_find_button("Close")).clicked() {
@@ -215,8 +192,14 @@ impl LocalPasteApp {
             });
         });
 
-        if clear_focus_request {
-            self.editor_find.focus_requested = false;
+        // Find actions return focus to the query or, on close, to the
+        // outgoing editor. Neither should type into a paste awaiting retry.
+        if focus_requested || close_requested {
+            if let Some(opening) = &mut self.pending_editor_open {
+                if opening.waiting_for_retry() {
+                    opening.phase = EditorOpenPhase::Repairing;
+                }
+            }
         }
         if query_changed {
             self.set_editor_find_query(query);
@@ -225,10 +208,10 @@ impl LocalPasteApp {
             self.set_editor_find_case_sensitive(case_sensitive);
         }
         if previous_requested {
-            self.editor_find_previous();
+            self.select_editor_find_match(FindTarget::Previous);
         }
         if next_requested {
-            self.editor_find_next();
+            self.select_editor_find_match(FindTarget::Next);
         }
         if close_requested {
             self.close_editor_find();
@@ -271,7 +254,7 @@ impl LocalPasteApp {
         self.rebuild_editor_find_matches(true);
     }
 
-    /// Rebuilds stale Find matches, selecting the first hit in a newly loaded buffer.
+    /// Rebuilds stale Find matches, revealing a hit in a newly loaded buffer.
     pub(super) fn ensure_editor_find_matches_current(&mut self) {
         if !self.editor_find.open || self.editor_find.query.is_empty() {
             return;
@@ -281,10 +264,11 @@ impl LocalPasteApp {
         {
             return;
         }
-        // A replacement buffer resets selection; select its first active hit so
-        // the displayed index and the next navigation step agree with the editor.
-        let select_match = self.editor_find.last_buffer_epoch != Some(self.active_buffer_epoch);
-        self.rebuild_editor_find_matches(select_match);
+        let reveal_match = self.editor_find.last_buffer_epoch != Some(self.active_buffer_epoch);
+        self.rebuild_editor_find_matches(false);
+        if let Some(index) = self.editor_find.active_match.filter(|_| reveal_match) {
+            self.reveal_find_match(index, false);
+        }
     }
 
     fn rebuild_editor_find_matches(&mut self, select_match: bool) {
@@ -324,11 +308,44 @@ impl LocalPasteApp {
             });
         self.editor_find.active_match = Some(active);
         if select_match {
-            self.select_editor_find_match(active);
+            self.select_editor_find_match(FindTarget::Index(active));
         }
     }
 
-    fn select_editor_find_match(&mut self, index: usize) {
+    /// Selects a match by index or moves to an adjacent result with wraparound.
+    pub(super) fn select_editor_find_match(&mut self, target: FindTarget) {
+        let index = match target {
+            FindTarget::Index(index) => index,
+            FindTarget::Next | FindTarget::Previous => {
+                self.ensure_editor_find_matches_current();
+                let count = self.editor_find.matches.len();
+                // Edits and pointer moves can invalidate the previous ordinal.
+                // Navigate from the current caret or the edge of the selection.
+                let cursor = self.virtual_editor_state.cursor();
+                let selection = self
+                    .virtual_editor_state
+                    .selection_range()
+                    .unwrap_or(cursor..cursor);
+                if matches!(target, FindTarget::Previous) {
+                    self.editor_find
+                        .matches
+                        .iter()
+                        .rposition(|range| range.end <= selection.start)
+                        .unwrap_or_else(|| count.saturating_sub(1))
+                } else {
+                    self.editor_find
+                        .matches
+                        .iter()
+                        .position(|range| range.start >= selection.end)
+                        .unwrap_or(0)
+                }
+            }
+        };
+        self.reveal_find_match(index, true);
+    }
+
+    /// Places the caret at a match's end. Only an explicit Find action selects its text.
+    fn reveal_find_match(&mut self, index: usize, select: bool) {
         let Some(range) = self.editor_find.matches.get(index).cloned() else {
             return;
         };
@@ -339,8 +356,11 @@ impl LocalPasteApp {
             return;
         }
         self.editor_find.active_match = Some(index);
-        self.virtual_editor_state.set_cursor(start, len);
-        self.virtual_editor_state.move_cursor(end, len, true);
+        self.virtual_editor_state
+            .set_cursor(if select { start } else { end }, len);
+        if select {
+            self.virtual_editor_state.move_cursor(end, len, true);
+        }
         self.virtual_editor_state.clear_preferred_column();
         self.virtual_cursor_reveal = Some(CursorReveal::Center);
         self.reset_virtual_caret_blink();
@@ -370,14 +390,6 @@ fn editor_find_button(label: impl Into<egui::WidgetText>) -> egui::Button<'stati
     egui::Button::new(label)
         .small()
         .sense(non_focusable_click_sense())
-}
-
-fn apply_editor_find_row_style(ui: &mut egui::Ui) {
-    let mut compact_style = (**ui.style()).clone();
-    compact_style.spacing.button_padding = egui::vec2(8.0, 4.0);
-    compact_style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    compact_style.spacing.interact_size.y = 26.0;
-    ui.set_style(compact_style);
 }
 
 #[cfg(test)]

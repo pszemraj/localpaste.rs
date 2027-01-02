@@ -96,11 +96,16 @@ fn picker_actions_share_a_right_aligned_column_and_long_names_truncate() {
     harness.app.open_paste_picker();
     let output = render_settled(&mut harness.app, &ctx);
 
-    // The sidebar (300 points wide) has its own Delete button.
-    let in_picker = |shape: &&egui::epaint::TextShape| shape.pos.x > 300.0;
+    // The sidebar behind the picker also renders names, languages and Delete.
+    // Only the picker title can start inside the sidebar's 300-point column.
+    let window = ctx
+        .memory(|memory| memory.area_rect(egui::Id::new("paste_picker_modal")))
+        .expect("picker window");
+    let picker_column =
+        |shape: &&egui::epaint::TextShape| shape.pos.x > 300.0 && window.contains(shape.pos);
     for action in ["Copy", "Copy Fenced", "Delete"] {
         let lefts = text_shapes(&output, action)
-            .filter(in_picker)
+            .filter(picker_column)
             .map(|shape| shape.pos.x)
             .collect::<Vec<_>>();
         assert_eq!(lefts.len(), 2, "{action} rendered {lefts:?}");
@@ -110,22 +115,22 @@ fn picker_actions_share_a_right_aligned_column_and_long_names_truncate() {
         );
     }
     let long = text_shapes(&output, long_name.trim())
-        .next()
+        .find(|shape| window.contains(shape.pos))
         .expect("long name");
     assert!(long.galley.elided, "long names truncate with an ellipsis");
-    let window = ctx
-        .memory(|memory| memory.area_rect(egui::Id::new("paste_picker_modal")))
-        .expect("picker window");
     assert!(
         discovery_input().screen_rect.unwrap().contains_rect(window),
         "full-width rows must not inflate the picker past the screen: {window:?}"
     );
     let copy_left = text_shapes(&output, "Copy")
+        .filter(picker_column)
         .map(|shape| shape.pos.x)
         .fold(f32::INFINITY, f32::min);
     assert!(text_rect(long).right() < copy_left);
     for language in ["rust", "auto"] {
-        let shape = text_shapes(&output, language).next().expect(language);
+        let shape = text_shapes(&output, language)
+            .find(picker_column)
+            .expect(language);
         assert_eq!(first_text_color(shape), COLOR_TEXT_MUTED);
     }
 }

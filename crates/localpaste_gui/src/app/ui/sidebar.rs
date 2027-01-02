@@ -228,7 +228,7 @@ impl LocalPasteApp {
                     ))
                     .clicked()
                     {
-                        self.delete_selected();
+                        self.request_selected_delete();
                     }
                 });
 
@@ -257,8 +257,6 @@ impl LocalPasteApp {
                     // Rows rest on the tertiary surface, so hover lifts them to the border tone.
                     super::soften_list_row_visuals(ui.visuals_mut(), COLOR_BORDER);
                     let range = sidebar_list.visible_range(viewport.y_range(), metrics);
-                    // Item `i` keeps the same widget id however far the list is scrolled.
-                    ui.skip_ahead_auto_ids(range.start);
                     let origin = ui.max_rect().min;
                     let item_size = egui::vec2(ui.max_rect().width().max(1.0), metrics.item_height);
                     for item_idx in range {
@@ -286,9 +284,18 @@ impl LocalPasteApp {
                                 let selected =
                                     self.selected_id.as_deref() == Some(paste.id.as_str());
                                 let lang_label = paste_list_language_label(paste);
-                                let row_response =
-                                    ui.allocate_rect(item_rect, egui::Sense::click());
-                                let row_rect = row_response.rect;
+                                let row_rect =
+                                    ui.allocate_rect(item_rect, egui::Sense::hover()).rect;
+                                let (above, below) =
+                                    sidebar_list.row_hit_spacing(item_idx, metrics);
+                                let mut hit_rect = row_rect;
+                                hit_rect.min.y -= above;
+                                hit_rect.max.y += below;
+                                let row_response = ui.interact(
+                                    hit_rect,
+                                    ui.make_persistent_id(&paste.id),
+                                    egui::Sense::click(),
+                                );
                                 let row_visuals =
                                     ui.style().interact_selectable(&row_response, selected);
                                 ui.painter().rect(
@@ -299,11 +306,18 @@ impl LocalPasteApp {
                                     egui::StrokeKind::Middle,
                                 );
 
+                                // The selectable widget foreground is the blue selection stroke.
+                                // Custom galleys need the same text override as ordinary widgets.
+                                let lang_color = if selected {
+                                    COLOR_TEXT_PRIMARY
+                                } else {
+                                    COLOR_TEXT_SECONDARY
+                                };
                                 let lang_galley = sidebar_row_galley(
                                     ui,
                                     lang_label.as_str(),
                                     egui::TextStyle::Small,
-                                    COLOR_TEXT_MUTED,
+                                    lang_color,
                                     SIDEBAR_LANGUAGE_COLUMN_WIDTH,
                                 );
                                 let (title_rect, lang_rect) = sidebar_row_text_rects(
@@ -316,7 +330,7 @@ impl LocalPasteApp {
                                     ui,
                                     paste.name.as_str(),
                                     egui::TextStyle::Button,
-                                    row_visuals.text_color(),
+                                    COLOR_TEXT_PRIMARY,
                                     title_rect.width(),
                                 );
                                 let title_pos = egui::Align2::LEFT_CENTER
@@ -325,7 +339,7 @@ impl LocalPasteApp {
                                 ui.painter().with_clip_rect(title_rect).galley(
                                     title_pos,
                                     title_galley,
-                                    row_visuals.text_color(),
+                                    COLOR_TEXT_PRIMARY,
                                 );
                                 let lang_pos = egui::Align2::RIGHT_CENTER
                                     .anchor_size(lang_rect.right_center(), lang_galley.size())
@@ -333,13 +347,12 @@ impl LocalPasteApp {
                                 ui.painter().with_clip_rect(lang_rect).galley(
                                     lang_pos,
                                     lang_galley,
-                                    COLOR_TEXT_MUTED,
+                                    lang_color,
                                 );
 
-                                if row_response
-                                    .on_hover_text(sidebar_hover_text(paste))
-                                    .clicked()
-                                {
+                                if super::clicked_here(
+                                    row_response.on_hover_text(sidebar_hover_text(paste)),
+                                ) {
                                     if selection_blocked {
                                         self.set_selection_transition_blocked_status();
                                     } else {
@@ -352,6 +365,9 @@ impl LocalPasteApp {
                     }
                 });
                 if let Some(id) = pending_select {
+                    if self.selected_id.as_ref() == Some(&id) {
+                        self.prime_editor_find_from_sidebar_query();
+                    }
                     self.select_paste(id);
                 }
             });
@@ -437,6 +453,7 @@ impl LocalPasteApp {
             &[
                 (SidebarCollection::Unfiled, "Unfiled"),
                 (SidebarCollection::Short, "Short"),
+                (SidebarCollection::Other, "Other"),
             ],
         ];
         let mut pending_collection: Option<SidebarCollection> = None;
@@ -580,5 +597,14 @@ mod tests {
         assert!(tooltip.contains("Kind: Code"));
         assert!(tooltip.contains("Handle: fn handle_request"));
         assert!(tooltip.contains("Terms: fsdp2, cublaslt"));
+
+        let body = "import wandb\nwandb.login(key=\"syntheticcredential\")\nwandb.setup()";
+        let credential_summary = crate::backend::PasteSummary {
+            derived: localpaste_core::semantic::derive(body, Some("python")),
+            ..summary
+        };
+        let tooltip = sidebar_hover_text(&credential_summary);
+        assert!(tooltip.contains("wandb"));
+        assert!(!tooltip.contains("syntheticcredential"));
     }
 }

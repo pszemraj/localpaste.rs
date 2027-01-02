@@ -19,6 +19,14 @@ pub(super) enum ClipboardCreatePolicy {
     ImplicitGlobalShortcut,
 }
 
+/// Ownership of a pending native paste-as-new request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PasteAsNewIntent {
+    Idle,
+    Requested(Instant),
+    Canceled(Instant),
+}
+
 impl LocalPasteApp {
     /// Captures native paste modifiers before discovery splits input across frames.
     ///
@@ -115,63 +123,53 @@ impl LocalPasteApp {
         }
     }
 
-    /// Clears any pending explicit "paste as new" intent state.
+    /// Cancels an explicit request while retaining the time needed to drop its reply.
     pub(super) fn cancel_paste_as_new_intent(&mut self) {
-        self.paste_as_new_pending_frames = 0;
-        if let Some(requested_at) = self.paste_as_new_clipboard_requested_at.take() {
-            self.canceled_paste_request_at = Some(requested_at);
+        if let PasteAsNewIntent::Requested(requested_at) = self.paste_as_new_intent {
+            self.paste_as_new_intent = PasteAsNewIntent::Canceled(requested_at);
         }
     }
 
-    /// Discards a canceled native clipboard reply before any text widget sees it.
+    /// Resolve native clipboard ownership before staging an append or replaying edits.
     ///
     /// Egui paste events carry text without request identity. A newer observed
-    /// paste shortcut therefore supersedes the canceled request; otherwise its
-    /// next payload without a recognized shortcut is discarded within the wait window.
+    /// paste shortcut supersedes any older request. Without a shortcut, a
+    /// canceled request's reply is discarded within the wait window.
     /// A reply arriving with Command held is indistinguishable from a fresh
     /// native shortcut, so the observed shortcut takes precedence.
     ///
     /// # Arguments
-    /// - `ctx`: Context whose native paste events are filtered before rendering.
-    pub(super) fn discard_canceled_clipboard_reply(&mut self, ctx: &egui::Context) {
+    /// - `events`: Native input in arrival order, with paste shortcut markers intact.
+    pub(super) fn resolve_native_paste_intent(&mut self, events: &mut Vec<egui::Event>) {
         if self.keyboard_overlay_open() || self.mutation_shortcut_block_reason().is_some() {
             self.cancel_paste_as_new_intent();
         }
-        let Some(requested_at) = self.canceled_paste_request_at else {
-            return;
-        };
-        ctx.input_mut(|input| {
-            if requested_at.elapsed() >= PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT {
-                self.canceled_paste_request_at = None;
+        let mut suppress = match self.paste_as_new_intent {
+            PasteAsNewIntent::Idle => return,
+            PasteAsNewIntent::Requested(_) => false,
+            PasteAsNewIntent::Canceled(at)
+                if at.elapsed() < PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT =>
+            {
+                true
+            }
+            PasteAsNewIntent::Canceled(_) => {
+                self.paste_as_new_intent = PasteAsNewIntent::Idle;
                 return;
             }
-            let mut discarded = false;
-            input.events.retain(|event| {
-                if matches!(event, egui::Event::Key {
-                    key: egui::Key::V, pressed: true, modifiers, ..
-                } if modifiers.command)
-                {
-                    self.canceled_paste_request_at = None;
-                }
-                if self.canceled_paste_request_at.is_some()
-                    && matches!(event, egui::Event::Paste(_))
-                {
-                    discarded = true;
-                    return false;
-                }
-                true
-            });
-            if discarded {
-                self.canceled_paste_request_at = None;
+        };
+        events.retain(|event| {
+            if matches!(
+                shortcuts::runtime_shortcut_action(event),
+                Some(RuntimeShortcutAction::PlainPaste | RuntimeShortcutAction::PasteIntoEditor)
+            ) {
+                suppress = false;
+                self.paste_as_new_intent = PasteAsNewIntent::Idle;
+            } else if suppress && matches!(event, egui::Event::Paste(_)) {
+                self.paste_as_new_intent = PasteAsNewIntent::Idle;
+                return false;
             }
+            true
         });
-    }
-
-    /// Arms the short-lived "paste as new" intent window.
-    pub(super) fn arm_paste_as_new_intent(&mut self) {
-        self.canceled_paste_request_at = None;
-        self.paste_as_new_pending_frames = PASTE_AS_NEW_PENDING_TTL_FRAMES;
-        self.paste_as_new_clipboard_requested_at = None;
     }
 
     /// Requests system paste and marks the result to be routed as new paste content.
@@ -183,9 +181,70 @@ impl LocalPasteApp {
             self.set_mutation_shortcut_blocked_status();
             return;
         }
-        self.arm_paste_as_new_intent();
-        self.paste_as_new_clipboard_requested_at = Some(Instant::now());
+        self.paste_as_new_intent = PasteAsNewIntent::Requested(Instant::now());
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+
+    /// # Returns
+    /// Whether the focused editor takes Shift+Paste at its caret.
+    pub(super) fn editor_owns_paste(&self, ctx: &egui::Context) -> bool {
+        self.focus_editor_next
+            || self.virtual_editor_state.has_focus
+            || ctx.memory(|memory| memory.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID)))
+    }
+
+    /// Remove clipboard payloads, leaving shortcut markers for normal dispatch.
+    ///
+    /// # Returns
+    /// The text of each paste in event order.
+    pub(super) fn take_paste_payloads(events: &mut Vec<egui::Event>) -> Vec<String> {
+        let mut texts = Vec::new();
+        events.retain_mut(|event| {
+            if let egui::Event::Paste(text) = event {
+                texts.push(std::mem::take(text));
+                return false;
+            }
+            true
+        });
+        texts
+    }
+
+    /// Bind Shift+Paste to the chosen row before polling backend replies.
+    /// A search refresh, failed switch or missing row can change selection in
+    /// this frame. Only the UI pass may replay the payload into a loaded body.
+    ///
+    /// # Arguments
+    /// - `ctx`: Context holding the editor's keyboard focus.
+    /// - `events`: The current input slice after discovery and selection changes are separated.
+    pub(super) fn stage_pending_append(
+        &mut self,
+        ctx: &egui::Context,
+        events: &mut Vec<egui::Event>,
+    ) {
+        if self.editor_paste_target().is_some()
+            && self.pending_editor_open.is_none()
+            && !self.editor_shortcuts_blocked()
+            && !self.editor_owns_paste(ctx)
+            && events.iter().any(|event| {
+                shortcuts::runtime_shortcut_action(event)
+                    == Some(RuntimeShortcutAction::PasteIntoEditor)
+            })
+        {
+            self.queue_editor_append(Self::take_paste_payloads(events));
+        }
+    }
+
+    /// Resolve the append target before staging or dispatching Shift+Paste.
+    ///
+    /// # Returns
+    /// The pending selection, current paste or first visible row, in that order.
+    /// Without a target the first clipboard payload creates a new editor.
+    pub(super) fn editor_paste_target(&self) -> Option<&str> {
+        // Appending to the outgoing paste would re-dirty it and stall the switch.
+        self.pending_selection_id
+            .as_deref()
+            .or(self.selected_id.as_deref())
+            .or_else(|| self.pastes.first().map(|paste| paste.id.as_str()))
     }
 
     /// Appends clipboard text to the end of the open paste.
@@ -201,117 +260,81 @@ impl LocalPasteApp {
     /// - `ctx`: Context used to apply the editor edit and request focus.
     /// - `texts`: Clipboard payloads of the `Ctrl/Cmd+Shift+V` presses in one
     ///   input batch, in press order.
-    pub(super) fn paste_into_editor(&mut self, ctx: &egui::Context, mut texts: Vec<String>) {
+    pub(super) fn paste_into_editor(&mut self, ctx: &egui::Context, texts: Vec<String>) {
+        if !texts.is_empty() {
+            self.queue_editor_append(texts);
+            self.replay_pending_editor_input(ctx);
+        }
+    }
+
+    /// Keep the payload with its target, ready for this UI pass or a later load.
+    fn queue_editor_append(&mut self, mut texts: Vec<String>) {
         texts.retain(|text| !text.is_empty());
         if texts.is_empty() {
             return;
         }
-        // A switch deferred behind a save already belongs to the paste the user
-        // chose; appending to the outgoing paste would re-dirty it and stall the switch.
-        let target = self
-            .pending_selection_id
-            .clone()
-            .or_else(|| self.selected_id.clone())
-            .or_else(|| self.pastes.first().map(|paste| paste.id.clone()));
-        let Some(id) = target else {
+        if let Some(opening) = self.pending_editor_open.as_mut() {
+            // A failed creation still owns the next editor even before it gets an id.
+            // A paste from a repair field must follow the queued edits and saves.
+            let events = texts.into_iter().map(egui::Event::Paste).collect();
+            opening
+                .input_batches
+                .push_back(EditorInputBatch::Append(events));
+            return;
+        }
+        let Some(id) = self.editor_paste_target().map(str::to_owned) else {
             self.create_new_paste_with_content(texts.concat());
             return;
         };
+        let events = texts.into_iter().map(egui::Event::Paste).collect();
+        self.pending_editor_open = Some(PendingEditorOpen::new(
+            EditorOpenTarget::Append(id.clone()),
+            events,
+        ));
+        // A fallback row can be busy too. Register the payload before taking
+        // its lock so the same explicit retry owns it as for a sidebar switch.
         if self.selected_id.as_deref() != Some(id.as_str())
             && self.pending_selection_id.as_deref() != Some(id.as_str())
             && !self.select_paste(id.clone())
         {
+            self.recover_queued_editor_input();
             return;
         }
-        match self.pending_editor_paste.as_mut() {
-            Some(pending) if pending.id == id => pending.texts.extend(texts),
-            _ => self.pending_editor_paste = Some(PendingEditorPaste { id, texts }),
+        if self
+            .selected_paste
+            .as_ref()
+            .is_some_and(|paste| paste.id == id)
+        {
+            self.finish_editor_open();
         }
-        // A loaded target takes the text now, so placement never depends on load timing.
-        self.maybe_apply_pending_editor_paste(ctx);
     }
 
-    /// Appends queued `Ctrl/Cmd+Shift+V` payloads once their target paste is loaded.
-    ///
-    /// Payloads apply in press order. The queue is dropped when selection
-    /// moves to a different paste first.
+    /// Moves the caret to the end and starts the first append payload on its own line.
     ///
     /// # Arguments
-    /// - `ctx`: Context used to apply the editor edit and request focus.
-    pub(super) fn maybe_apply_pending_editor_paste(&mut self, ctx: &egui::Context) {
-        if self.pending_editor_paste_target_loaded() && !self.editor_shortcuts_blocked() {
-            self.apply_pending_editor_paste(ctx);
-        }
-    }
-
-    /// Drops queued `Ctrl/Cmd+Shift+V` payloads whose target lost the selection.
-    ///
-    /// # Returns
-    /// `true` when payloads remain and their target paste is loaded in the editor.
-    pub(super) fn pending_editor_paste_target_loaded(&mut self) -> bool {
-        let Some(pending) = self.pending_editor_paste.as_ref() else {
-            return false;
-        };
-        let target = Some(pending.id.as_str());
-        if self.selected_id.as_deref() != target {
-            if self.pending_selection_id.as_deref() != target {
-                self.pending_editor_paste = None;
-            }
-            return false;
-        }
-        self.selected_paste.as_ref().map(|paste| paste.id.as_str()) == target
-    }
-
-    /// Appends the queued payloads to the end of the loaded target paste.
-    ///
-    /// # Arguments
-    /// - `ctx`: Context used to apply the editor edit and request focus.
-    pub(super) fn apply_pending_editor_paste(&mut self, ctx: &egui::Context) {
-        let Some(pending) = self.pending_editor_paste.take() else {
+    /// - `events`: First input slice, beginning with the clipboard payload to append.
+    pub(super) fn prepare_editor_append(&mut self, events: &mut [egui::Event]) {
+        let Some(egui::Event::Paste(text)) = events.first_mut() else {
             return;
         };
-        // A composition abandoned by clicking elsewhere would restore its old
-        // caret when the paste cancels it, so drop it before measuring the end.
+        // An abandoned composition can restore its old caret when canceled.
         if self.cancel_virtual_ime_preedit_if_active(Instant::now()) {
             self.mark_dirty();
         }
-        // An open Find bar selects its first hit in a newly loaded buffer when
-        // it next renders; settle that first so the append's caret placement wins.
         self.ensure_editor_find_matches_current();
-        let mut texts = pending.texts.into_iter();
-        let Some(mut text) = texts.next() else {
-            return;
-        };
-        let len = self.virtual_editor_buffer.len_chars();
-        if len > 0
+        self.editor_find.focus_requested = false;
+        let end = self.virtual_editor_buffer.len_chars();
+        self.virtual_editor_state.set_cursor(end, end);
+        if end > 0
             && !matches!(
                 self.virtual_editor_buffer
-                    .slice_chars(len - 1..len)
+                    .slice_chars(end - 1..end)
                     .as_str(),
                 "\n" | "\r"
             )
         {
-            // Appended text starts after the last line rather than extending it.
             text.insert(0, '\n');
         }
-        // Later payloads continue at the caret, like presses that arrive after
-        // the first has focused the editor, so each stays a separate undo step.
-        let commands: Vec<_> = [
-            VirtualInputCommand::MoveDocEnd { select: false },
-            VirtualInputCommand::Paste(text),
-        ]
-        .into_iter()
-        .chain(texts.map(VirtualInputCommand::Paste))
-        .collect();
-        self.apply_editor_paste(ctx, &commands);
-    }
-
-    fn apply_editor_paste(&mut self, ctx: &egui::Context, commands: &[VirtualInputCommand]) {
-        if self.apply_virtual_commands(ctx, commands).changed {
-            self.mark_dirty();
-        }
-        self.focus_editor_next = true;
-        ctx.request_repaint();
     }
 
     /// Returns whether a virtual paste command should be skipped due to explicit paste-as-new intent.
@@ -325,7 +348,8 @@ impl LocalPasteApp {
         &self,
         command: &VirtualInputCommand,
     ) -> bool {
-        self.paste_as_new_pending_frames > 0 && matches!(command, VirtualInputCommand::Paste(_))
+        matches!(self.paste_as_new_intent, PasteAsNewIntent::Requested(_))
+            && matches!(command, VirtualInputCommand::Paste(_))
     }
 
     /// Consumes a pending explicit paste-as-new intent and dispatches create when clipboard text exists.
@@ -338,12 +362,11 @@ impl LocalPasteApp {
         &mut self,
         pasted_text: &mut Option<String>,
     ) -> bool {
-        if self.paste_as_new_pending_frames == 0 {
-            self.paste_as_new_clipboard_requested_at = None;
+        let PasteAsNewIntent::Requested(requested_at) = self.paste_as_new_intent else {
             return false;
-        }
+        };
         if self.mutation_shortcut_block_reason().is_some() || self.keyboard_overlay_open() {
-            // Overlay ownership and reset fences also cancel older clipboard
+            // Overlay ownership and restore fences also cancel older clipboard
             // intents whose payload arrives after the overlay opens.
             self.cancel_paste_as_new_intent();
             return false;
@@ -351,8 +374,7 @@ impl LocalPasteApp {
         if let Some(text) = pasted_text.take() {
             // The reply has arrived; completing it must not leave a canceled
             // request marker that would discard the next independent paste.
-            self.paste_as_new_clipboard_requested_at = None;
-            self.cancel_paste_as_new_intent();
+            self.paste_as_new_intent = PasteAsNewIntent::Idle;
             if Self::should_create_paste_from_clipboard(
                 text.as_str(),
                 ClipboardCreatePolicy::ExplicitPasteAsNew,
@@ -360,20 +382,13 @@ impl LocalPasteApp {
                 self.create_new_paste_with_content(text);
                 return true;
             }
-            self.notify("Clipboard was empty.");
+            self.notify("Clipboard was empty.", None);
             return false;
         }
-        if let Some(request_started_at) = self.paste_as_new_clipboard_requested_at {
-            // Keep explicit intent armed while RequestPaste is in flight; otherwise a slow
-            // clipboard backend can expire intent before the payload arrives.
-            if request_started_at.elapsed() < PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT {
-                return false;
-            }
+        if requested_at.elapsed() >= PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT {
             self.cancel_paste_as_new_intent();
-            self.notify("Paste-as-new clipboard request timed out; try again.");
-            return false;
+            self.notify("Paste-as-new clipboard request timed out; try again.", None);
         }
-        self.paste_as_new_pending_frames = self.paste_as_new_pending_frames.saturating_sub(1);
         false
     }
 
@@ -429,32 +444,8 @@ impl LocalPasteApp {
             return true;
         }
         // A shortcut that does nothing visible would read as a broken paste.
-        self.notify("Clipboard holds only whitespace; no paste created.");
+        self.notify("Clipboard holds only whitespace; no paste created.", None);
         false
-    }
-
-    /// Routes plain paste shortcut behavior based on editor-focus state.
-    ///
-    /// # Arguments
-    /// - `focus_state`: Keyboard ownership state for this frame.
-    /// - `saw_virtual_paste`: Whether virtual command extraction already observed paste.
-    ///
-    /// # Returns
-    /// Tuple of `(request_virtual_paste, request_new_paste)`.
-    pub(super) fn route_plain_paste_shortcut(
-        &self,
-        focus_state: KeyboardFocusState,
-        saw_virtual_paste: bool,
-    ) -> (bool, bool) {
-        if self.keyboard_overlay_open() {
-            return (false, false);
-        }
-        match focus_state {
-            KeyboardFocusState::EditorFocused => (!saw_virtual_paste, false),
-            // Respect focused non-editor text inputs (search, palette query, metadata fields).
-            KeyboardFocusState::OtherInputFocused => (false, false),
-            KeyboardFocusState::Unfocused => (false, true),
-        }
     }
 
     /// Resolves plain paste shortcut requests from post-layout focus state.
@@ -472,10 +463,15 @@ impl LocalPasteApp {
         focus_state: KeyboardFocusState,
         saw_virtual_paste: bool,
     ) -> (bool, bool) {
-        if !shortcut_pressed {
+        if !shortcut_pressed || self.keyboard_overlay_open() {
             return (false, false);
         }
-        self.route_plain_paste_shortcut(focus_state, saw_virtual_paste)
+        match focus_state {
+            KeyboardFocusState::EditorFocused => (!saw_virtual_paste, false),
+            // Respect focused non-editor text inputs (search, palette query, metadata fields).
+            KeyboardFocusState::OtherInputFocused => (false, false),
+            KeyboardFocusState::Unfocused => (false, true),
+        }
     }
 
     /// Derives keyboard ownership state from editor and egui focus snapshots.

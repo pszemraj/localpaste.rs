@@ -4,14 +4,17 @@
 pub(super) mod filters;
 mod list_projection;
 mod search;
+pub(super) use search::SearchSurface;
+mod save;
 mod selection;
 mod selection_load;
 
-use super::util::parse_tags_csv;
+use super::delete_flow::SelectedDeleteOutcome;
+use super::util::{format_tags_csv, parse_tags_csv};
 use super::{
-    CursorReveal, ExportCompletion, LocalPasteApp, MetadataDraftSnapshot, SaveStatus,
-    SidebarCollection, BACKEND_EVENT_POLL_INTERVAL, BACKEND_EVENT_POLL_WINDOW,
-    PALETTE_SEARCH_LIMIT, SEARCH_DEBOUNCE,
+    EditorOpenPhase, EditorOpenTarget, LocalPasteApp, MetadataDraftSnapshot, PendingEditorOpen,
+    SaveStatus, SidebarCollection, ToastAction, BACKEND_EVENT_POLL_INTERVAL,
+    BACKEND_EVENT_POLL_WINDOW, PALETTE_SEARCH_LIMIT, SEARCH_DEBOUNCE,
 };
 use crate::backend::{CoreCmd, CoreErrorSource, CoreEvent, PasteSummary};
 use eframe::egui;
@@ -20,9 +23,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 use tracing::warn;
 
-use self::filters::{
-    language_extension, matches_active_filters, normalize_language_filter_value, sanitize_filename,
-};
+use self::filters::{matches_active_filters, normalize_language_filter_value};
 
 /// Observes native widget copies after egui's selectable-label end-pass writer.
 #[derive(Default)]
@@ -62,6 +63,7 @@ impl LocalPasteApp {
     /// - `ctx`: Context used only for clipboard observation and repaint scheduling.
     pub(super) fn poll_background_work(&mut self, ctx: &egui::Context) {
         self.reconcile_native_clipboard(ctx);
+        self.poll_api_refresh();
         let now = Instant::now();
         if self
             .status
@@ -71,6 +73,33 @@ impl LocalPasteApp {
             self.status = None;
         }
         self.prune_expired_toasts(now);
+        // A reply can release the restore fence or discard queued input. Arm
+        // the close first so a matching failure can cancel this request too.
+        self.defer_native_close(ctx);
+        let closing = self.deferred_close_started_at.is_some();
+        self.drain_backend_events();
+        if closing && self.deferred_close_started_at.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        self.poll_export_result();
+        while let Ok(reply) = self.highlight_worker.rx.try_recv() {
+            self.queue_highlight_reply(reply);
+        }
+        if ctx.input(|input| input.viewport().visible()) == Some(false) {
+            self.maybe_dispatch_search(SearchSurface::Picker);
+            self.maybe_dispatch_search(SearchSurface::Sidebar);
+            if let Some(delay) = self.search_repaint_after(Instant::now()) {
+                ctx.request_repaint_after(delay);
+            }
+            self.maybe_autosave_draft(ctx);
+        }
+        if let Some(delay) = self.backend_event_poll_repaint_after(Instant::now()) {
+            ctx.request_repaint_after(delay);
+        }
+    }
+
+    /// Preserve worker reply order whether a frame or a save deadline woke us.
+    fn drain_backend_events(&mut self) {
         loop {
             match self.backend.evt_rx.try_recv() {
                 Ok(event) => self.apply_event(event),
@@ -80,18 +109,6 @@ impl LocalPasteApp {
                     break;
                 }
             }
-        }
-        self.poll_export_result();
-        while let Ok(reply) = self.highlight_worker.rx.try_recv() {
-            self.queue_highlight_reply(reply);
-        }
-        if ctx.input(|input| input.viewport().visible()) == Some(false) {
-            self.maybe_dispatch_palette_search();
-            self.maybe_dispatch_search();
-            self.maybe_autosave();
-        }
-        if let Some(delay) = self.backend_event_poll_repaint_after(Instant::now()) {
-            ctx.request_repaint_after(delay);
         }
     }
 
@@ -121,6 +138,14 @@ impl LocalPasteApp {
             .as_ref()
             .map(|_| (self.palette_copy_request_id, command_start));
         let _ = ctx.with_plugin::<NativeClipboardObserver, _>(|observer| observer.pass = pass);
+    }
+
+    /// Copy the current paste link only when an API endpoint exists.
+    pub(super) fn copy_selected_link(&mut self) {
+        if let (Some(server), Some(id)) = (&self.server, &self.selected_id) {
+            self.queue_clipboard_text(super::util::api_paste_link_for_copy(server.addr(), id));
+            self.set_status("Copied API paste link.");
+        }
     }
 
     /// Queues clipboard text and supersedes any older detached copy request.
@@ -162,6 +187,9 @@ impl LocalPasteApp {
     /// # Returns
     /// `Some` with the remaining bounded polling delay, or `None` when no short polling window is active.
     pub(super) fn backend_event_poll_repaint_after(&mut self, now: Instant) -> Option<Duration> {
+        if self.backup_pending {
+            return Some(BACKEND_EVENT_POLL_INTERVAL);
+        }
         let until = self.backend_event_poll_until?;
         if until <= now {
             self.backend_event_poll_until = None;
@@ -186,16 +214,62 @@ impl LocalPasteApp {
         if self.dispatch_backend_cmd(command) {
             return true;
         }
-        self.notify(error_message);
+        self.notify(error_message, None);
         false
     }
 
     /// Clears UI state that can only complete via backend events after the event channel closes.
     pub(super) fn handle_backend_event_channel_disconnected(&mut self) {
-        self.pending_picker_open = None;
-        self.pending_picker_selection_pin = None;
-        let picker_delete_pending = self.picker_delete_transition_active();
-        self.clear_picker_delete_transition();
+        self.list_refresh_sent_at = None;
+        self.list_refresh_pending = false;
+        if self
+            .version_ui
+            .history_restore_in_flight_paste_id
+            .take()
+            .is_some()
+        {
+            self.deferred_close_started_at = None;
+            self.notify("Restore failed: backend unavailable.", None);
+        }
+        if self.backup_pending {
+            self.finish_database_backup(Err("backend unavailable".into()));
+        }
+        if self.save_in_flight || self.metadata_save_in_flight {
+            super::deferred_saves::rollback_deferred_save_dispatches(
+                self,
+                self.save_in_flight,
+                self.metadata_save_in_flight,
+            );
+            self.last_edit_at = None;
+            self.metadata_edit_at = None;
+            self.deferred_close_started_at = None;
+            self.save_failed = true;
+            self.notify("Save interrupted. Copy unsaved edits before closing.", None);
+        }
+        if self
+            .pending_editor_open
+            .as_ref()
+            .is_some_and(|opening| !opening.input_batches.is_empty())
+        {
+            self.deferred_close_started_at = None;
+            self.notify(
+                "Backend unavailable. Check unsaved input before closing.",
+                None,
+            );
+        }
+        // No more replies can dispatch a queued Save. Release the replay
+        // barrier so ready batches still reach the loaded draft in the UI.
+        self.queued_save = None;
+        if !self
+            .pending_editor_open
+            .as_ref()
+            .is_some_and(|opening| matches!(opening.phase, EditorOpenPhase::Ready(_)))
+        {
+            self.recover_queued_editor_input();
+            self.clear_pending_selection_request();
+        }
+        let selected_delete_pending = self.selected_delete_transition_active();
+        self.selected_delete_transition = None;
         self.cancel_pending_delete();
         let picker_search_pending = std::mem::take(&mut self.palette_search_pending);
         if picker_search_pending {
@@ -204,41 +278,14 @@ impl LocalPasteApp {
         let picker_copy_pending = self.pending_copy_action.take().is_some();
         if !self.pending_undo_restore_tokens.is_empty() {
             self.pending_undo_restore_tokens.clear();
-            self.notify("Undo delete canceled: backend unavailable.");
-        } else if picker_delete_pending {
-            self.notify("Delete canceled: backend unavailable.");
+            self.notify("Undo delete canceled: backend unavailable.", None);
+        } else if selected_delete_pending {
+            self.notify("Delete canceled: backend unavailable.", None);
         } else if picker_copy_pending {
-            self.notify("Paste copy canceled: backend unavailable.");
+            self.notify("Paste copy canceled: backend unavailable.", None);
         } else if picker_search_pending {
-            self.notify("Paste picker search canceled: backend unavailable.");
+            self.notify("Paste picker search canceled: backend unavailable.", None);
         }
-    }
-
-    fn send_update_paste_or_mark_failed(&mut self, command: CoreCmd, mode: &str) -> bool {
-        if self.dispatch_backend_cmd(command) {
-            return true;
-        }
-        self.save_in_flight = false;
-        self.save_status = SaveStatus::Dirty;
-        self.save_request_revision = None;
-        self.last_edit_at = Some(Instant::now());
-        self.notify(format!("{mode} failed: backend unavailable."));
-        false
-    }
-
-    fn dispatch_content_save(&mut self, id: String, mode: &str) -> bool {
-        self.save_request_revision = Some(self.active_revision());
-        self.save_in_flight = true;
-        self.save_status = SaveStatus::Saving;
-        let protected_version_id_ms = self.protected_history_reset_version_for(id.as_str());
-
-        let command = CoreCmd::UpdatePasteVirtual {
-            id,
-            content: self.virtual_editor_buffer.rope().clone(),
-            protected_version_id_ms,
-        };
-
-        self.send_update_paste_or_mark_failed(command, mode)
     }
 
     /// Applies a backend event and synchronizes app state, selection, and save flags.
@@ -246,32 +293,70 @@ impl LocalPasteApp {
         if !self.selection_load_is_current(&event) {
             return;
         }
+        if matches!(
+            event,
+            CoreEvent::PasteCreated { .. }
+                | CoreEvent::PasteSaved { .. }
+                | CoreEvent::PasteMetaSaved { .. }
+                | CoreEvent::PasteDeleted { .. }
+                | CoreEvent::PasteRestored { .. }
+                | CoreEvent::PasteVersionRestored { .. }
+                | CoreEvent::FolderDeleted { .. }
+        ) {
+            self.schedule_picker_refresh();
+        }
         self.on_version_event(&event);
         match event {
+            CoreEvent::QueryAt { generation, event } => {
+                if generation == self.backend.current_local_query_generation() {
+                    self.apply_event(*event);
+                } else if matches!(
+                    *event,
+                    CoreEvent::PasteList { .. }
+                        | CoreEvent::Error {
+                            source: CoreErrorSource::ListPastes,
+                            ..
+                        }
+                ) {
+                    // A local edit superseded this list before the GUI consumed it.
+                    self.list_refresh_pending = true;
+                    self.finish_list_refresh();
+                } else if self.refreshed_query_generation
+                    != Some(self.backend.current_query_generation())
+                {
+                    self.api_refresh.notify();
+                }
+            }
+            CoreEvent::DatabaseBackupFinished { result } => self.finish_database_backup(result),
             CoreEvent::PasteList { items } => {
                 self.query_perf.list_results_applied =
                     self.query_perf.list_results_applied.saturating_add(1);
-                if let Some(sent_at) = self.query_perf.list_last_sent_at.take() {
+                if let Some(sent_at) = self.list_refresh_sent_at {
                     self.query_perf.list_last_roundtrip_ms =
                         Some(sent_at.elapsed().as_secs_f32() * 1000.0);
                 }
                 self.all_pastes = items;
                 if self.search_query.trim().is_empty() {
+                    let retain_draft = self.keep_sidebar_draft_after_refresh();
                     self.recompute_visible_pastes();
-                    self.ensure_selection_after_list_update();
+                    if !retain_draft {
+                        self.ensure_selection_after_list_update();
+                    }
                 } else {
                     // External API/CLI writes arrive via list refresh, not local save events.
                     // Results also match bodies, which the list does not carry, so force one
                     // fresh backend search to keep active query results in sync.
-                    self.search_last_sent.clear();
-                    self.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+                    self.search_last_input_at
+                        .get_or_insert_with(|| Instant::now() - SEARCH_DEBOUNCE);
                 }
+                self.finish_list_refresh();
             }
             CoreEvent::PasteLoaded { paste, .. } => {
                 let paste_id = paste.id.clone();
                 self.restored_selection_id = None;
                 self.select_loaded_paste(paste);
-                self.clear_picker_delete_transition_for_replacement(paste_id.as_str());
+                let _ = self
+                    .take_selected_delete_transition(&paste_id, SelectedDeleteOutcome::Replacement);
             }
             CoreEvent::PasteCopyLoaded { paste, request_id } => {
                 self.apply_palette_copy_loaded(paste, request_id)
@@ -289,55 +374,15 @@ impl LocalPasteApp {
             CoreEvent::DiffPreviewComputed { request_id, diff } => {
                 self.apply_diff_preview_response(request_id, diff);
             }
-            CoreEvent::PasteCreated { paste } => {
-                let paste_id = paste.id.clone();
-                let search_active = !self.search_query.trim().is_empty();
-                // `all_pastes` is authoritative; `pastes` must stay a derived projection.
-                self.upsert_cached_paste_summary(&paste);
-                if search_active {
-                    self.search_last_sent.clear();
-                    self.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-                } else {
-                    self.recompute_visible_pastes();
-                }
-                // A created paste always opens. One the sidebar does not list is pinned,
-                // so refreshes and search replies keep it until the query or filters change.
-                let paste_listed =
-                    !search_active && self.pastes.iter().any(|item| item.id == paste_id);
-                let has_unsaved_edits =
-                    self.save_status == SaveStatus::Dirty || self.metadata_dirty;
-                let save_in_progress = self.save_in_flight
-                    || self.metadata_save_in_flight
-                    || self.save_status == SaveStatus::Saving;
-                if self.selection_transition_block_reason().is_some() {
-                    self.queue_pending_selection(paste_id.clone());
-                    if !paste_listed {
-                        self.pin_queued_selection(paste_id);
-                    }
-                    self.notify("Created new paste; it opens once you close History or Diff.");
-                    return;
-                }
-                if has_unsaved_edits || save_in_progress {
-                    // Keep current editor/save state untouched when switching is deferred.
-                    if self.select_paste(paste_id.clone()) && !paste_listed {
-                        self.pin_queued_selection(paste_id);
-                    }
-                    return;
-                }
-                self.select_loaded_paste(paste);
-                let len = self.virtual_editor_buffer.len_chars();
-                self.virtual_editor_state.set_cursor(len, len);
-                self.virtual_cursor_reveal = Some(CursorReveal::Minimal);
-                self.pending_selection_id = None;
-                self.picker_selection_pin = (!paste_listed).then_some(paste_id);
-                self.focus_editor_next = true;
-                self.set_status(if paste_listed {
-                    "Created new paste."
-                } else if search_active {
-                    "Created new paste; refreshing search results."
-                } else {
-                    "Created new paste; current filters hide it in the sidebar."
-                });
+            CoreEvent::PasteCreated { paste, request_id } => {
+                self.apply_created_paste(paste, request_id);
+            }
+            CoreEvent::PasteCreateFailed {
+                request_id,
+                content,
+                message,
+            } => {
+                self.handle_failed_creation(request_id, content, message);
             }
             CoreEvent::PasteSaved { paste } => {
                 let paste_id = paste.id.clone();
@@ -356,8 +401,12 @@ impl LocalPasteApp {
                     let has_newer_local_edits = requested_revision
                         .map(|revision| self.active_revision() != revision)
                         .unwrap_or_else(|| self.active_snapshot() != paste.content);
-                    if !self.metadata_dirty && !self.metadata_save_in_flight {
-                        self.sync_editor_metadata(&paste);
+                    if self.saving_metadata_with_content() {
+                        let request = self.metadata_save_request.take();
+                        self.metadata_save_in_flight = false;
+                        self.accept_metadata_reply(paste, request.as_ref());
+                    } else if !self.metadata_dirty && !self.metadata_save_in_flight {
+                        self.sync_editor_metadata(&paste, true);
                         self.selected_paste = Some(paste);
                     } else {
                         self.adopt_saved_language(paste);
@@ -377,27 +426,16 @@ impl LocalPasteApp {
                 if self.search_query.trim().is_empty() {
                     self.recompute_visible_pastes();
                 }
-                self.maybe_continue_queued_history_reset();
+                self.continue_queued_save();
                 self.maybe_continue_pending_delete();
                 self.try_apply_pending_selection();
-                if self.search_query.trim().is_empty() {
-                    self.ensure_selection_after_list_update();
-                }
             }
             CoreEvent::PasteMetaSaved { paste } => {
                 let requested_metadata = self.metadata_save_request.take();
                 self.metadata_save_in_flight = false;
                 self.upsert_cached_paste_summary(&paste);
                 if self.selected_id.as_deref() == Some(paste.id.as_str()) {
-                    let draft_saved = self.metadata_matches_request(requested_metadata.as_ref());
-                    self.selected_paste = Some(paste.clone());
-                    if draft_saved {
-                        self.sync_editor_metadata(&paste);
-                    } else {
-                        // Edits made after dispatch, or a language adopted from a content
-                        // ack, stay dirty only where the draft differs from the saved row.
-                        self.refresh_metadata_dirty();
-                    }
+                    self.accept_metadata_reply(paste, requested_metadata.as_ref());
                 }
                 if self.search_query.trim().is_empty() {
                     self.recompute_visible_pastes();
@@ -406,8 +444,7 @@ impl LocalPasteApp {
                     self.search_last_sent.clear();
                     self.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
                 }
-                self.ensure_selection_after_list_update();
-                self.maybe_continue_queued_history_reset();
+                self.continue_queued_save();
                 self.maybe_continue_pending_delete();
                 self.try_apply_pending_selection();
             }
@@ -439,9 +476,12 @@ impl LocalPasteApp {
                     self.query_perf.search_last_roundtrip_ms =
                         Some(sent_at.elapsed().as_secs_f32() * 1000.0);
                 }
+                let retain_draft = self.keep_sidebar_draft_after_refresh();
                 self.pastes = self.filter_by_collection(&items).into();
                 self.note_sidebar_rows_filter();
-                self.ensure_selection_after_list_update();
+                if !retain_draft {
+                    self.ensure_selection_after_list_update();
+                }
             }
             CoreEvent::SearchFailed {
                 collection,
@@ -467,7 +507,6 @@ impl LocalPasteApp {
                 self.palette_search_last_sent = query;
                 self.paste_picker_sent_scope = scope;
                 self.palette_search_results = items;
-                self.clamp_paste_picker_selection(self.palette_search_results.len());
             }
             CoreEvent::PaletteSearchFailed {
                 scope,
@@ -480,42 +519,46 @@ impl LocalPasteApp {
                 {
                     return;
                 }
-                self.fail_palette_search(message);
+                if self.palette_search_last_input_at.is_some() {
+                    // Keep a follow-up scan scheduled by a write.
+                    self.palette_search_pending = false;
+                } else {
+                    self.fail_palette_search(message);
+                }
             }
             CoreEvent::PasteDeleted { id, undo_token } => {
-                self.apply_paste_deleted(id, undo_token);
+                let name = self
+                    .all_pastes
+                    .iter()
+                    .find(|row| row.id == id)
+                    .map(|row| row.name.as_str())
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or(&id)
+                    .chars()
+                    .take(64)
+                    .collect::<String>();
+                let was_selected = self.apply_paste_deleted(&id);
+                let message = match (was_selected, undo_token.is_some()) {
+                    (true, true) => "Paste deleted.",
+                    (true, false) => "Paste deleted. Undo unavailable.",
+                    (false, true) => "Paste deleted; list refreshed.",
+                    (false, false) => "Paste deleted; list refreshed. Undo unavailable.",
+                };
+                self.notify(
+                    format!("{message} “{name}”"),
+                    undo_token.map(|undo_token| ToastAction::UndoDelete { undo_token }),
+                );
+                self.request_refresh();
             }
             CoreEvent::PasteDeleteFailed { id, message } => {
-                self.clear_picker_delete_transition_for_deleted(id.as_str());
+                let _ = self.take_selected_delete_transition(&id, SelectedDeleteOutcome::Delete);
                 if self.pending_delete_id.as_deref() == Some(id.as_str()) {
                     self.cancel_pending_delete();
                 }
-                self.notify(message);
+                self.notify(message, None);
             }
             CoreEvent::PasteRestored { paste, undo_token } => {
-                let paste_id = paste.id.clone();
-                self.pending_undo_restore_tokens.remove(&undo_token);
-                self.remove_undo_toast(&undo_token);
-                self.upsert_cached_paste_summary(&paste);
-                if !self.search_query.trim().is_empty() {
-                    self.search_last_sent.clear();
-                    self.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-                } else {
-                    self.recompute_visible_pastes();
-                }
-                let can_select_restored = self.selection_transition_block_reason().is_none()
-                    && !self.save_in_flight
-                    && !self.metadata_save_in_flight
-                    && self.save_status == SaveStatus::Saved
-                    && !self.metadata_dirty;
-                if can_select_restored {
-                    self.select_loaded_paste(paste);
-                    self.pending_selection_id = None;
-                } else {
-                    self.queue_pending_selection(paste_id);
-                }
-                self.set_status("Restored deleted paste.");
-                self.request_refresh();
+                self.apply_restored_paste(paste, &undo_token);
             }
             CoreEvent::PasteRestoreFailed {
                 undo_token,
@@ -526,21 +569,14 @@ impl LocalPasteApp {
                 if !retryable {
                     self.remove_undo_toast(&undo_token);
                 }
-                self.notify(message);
+                self.notify(message, None);
             }
             CoreEvent::PasteUndoEvicted { undo_token } => {
                 self.pending_undo_restore_tokens.remove(&undo_token);
                 self.remove_undo_toast(&undo_token);
             }
             CoreEvent::PasteMissing { id } | CoreEvent::PasteSelectionMissing { id, .. } => {
-                self.clear_picker_delete_transition_for_replacement(id.as_str());
-                if self
-                    .picker_delete_transition
-                    .as_ref()
-                    .is_some_and(|transition| transition.replacement_id.is_none())
-                {
-                    self.clear_picker_delete_transition_for_deleted(id.as_str());
-                }
+                let _ = self.take_selected_delete_transition(&id, SelectedDeleteOutcome::Missing);
                 self.all_pastes.retain(|paste| paste.id != id);
                 self.pastes.retain(|paste| paste.id != id);
                 self.clear_picker_selection_context_for(id.as_str());
@@ -548,10 +584,10 @@ impl LocalPasteApp {
                 if self.selected_id.as_deref() == Some(id.as_str()) {
                     self.clear_selection();
                     if !restored {
-                        self.notify("Selected paste was deleted; list refreshed.");
+                        self.notify("Selected paste was deleted; list refreshed.", None);
                     }
                 } else {
-                    self.notify("Paste was deleted; list refreshed.");
+                    self.notify("Paste was deleted; list refreshed.", None);
                 }
                 self.request_refresh();
             }
@@ -563,23 +599,23 @@ impl LocalPasteApp {
                 self.clear_picker_selection_context_for(id.as_str());
                 if self.selected_id.as_deref() == Some(id.as_str()) {
                     self.clear_selection();
-                    self.notify("Selected paste was deleted; list refreshed.");
+                    self.notify("Selected paste was deleted; list refreshed.", None);
                 } else if diff_target_was_active {
                     self.version_ui.clear_diff_target_state();
-                    self.notify("Comparison paste was deleted; list refreshed.");
+                    self.notify("Comparison paste was deleted; list refreshed.", None);
                 }
                 self.request_refresh();
             }
             CoreEvent::PasteLoadFailed { id, message, .. } => {
-                self.clear_picker_delete_transition_for_replacement(id.as_str());
-                self.clear_picker_selection_context_for(id.as_str());
-                self.clear_selection();
-                self.notify(message);
+                let _ =
+                    self.take_selected_delete_transition(&id, SelectedDeleteOutcome::Replacement);
+                self.handle_failed_selection_load(id, message);
             }
             CoreEvent::PasteVersionsLoaded { .. }
             | CoreEvent::PasteVersionLoaded { .. }
             | CoreEvent::PasteVersionLoadFailed { .. }
-            | CoreEvent::PasteResetToVersion { .. }
+            | CoreEvent::PasteVersionRestored { .. }
+            | CoreEvent::PasteVersionRestoreFailed { .. }
             | CoreEvent::DiffTargetLoaded { .. }
             | CoreEvent::DiffTargetLoadFailed { .. }
             | CoreEvent::FoldersLoaded { items: _ }
@@ -593,37 +629,70 @@ impl LocalPasteApp {
                 // Generic backend errors (search/list/folder ops) should not cancel
                 // unrelated metadata/content saves that are still awaiting an ack.
                 match source {
+                    CoreErrorSource::ListPastes => {
+                        self.finish_list_refresh();
+                        self.notify(message, None);
+                    }
                     CoreErrorSource::SaveMetadata if self.metadata_save_in_flight => {
                         if let Some(id) = self.pending_delete_id.clone() {
-                            self.clear_picker_delete_transition_for_deleted(id.as_str());
+                            let _ = self.take_selected_delete_transition(
+                                &id,
+                                SelectedDeleteOutcome::Delete,
+                            );
                         }
-                        self.cancel_queued_history_reset();
                         self.cancel_pending_delete();
                         self.metadata_dirty = true;
+                        self.save_failed = true;
+                        if !self.metadata_request_changed() {
+                            self.metadata_edit_at = None;
+                        }
                         self.metadata_save_in_flight = false;
                         self.metadata_save_request = None;
-                        self.clear_pending_selection_request();
                         if message.to_ascii_lowercase().contains("metadata") {
-                            self.notify(message);
+                            self.handle_failed_switch_save(message);
                         } else {
-                            self.notify(format!("Metadata save failed: {}", message));
+                            self.handle_failed_switch_save(format!(
+                                "Metadata save failed: {}",
+                                message
+                            ));
                         }
+                        self.continue_queued_save();
                     }
                     CoreErrorSource::SaveContent if self.save_in_flight => {
                         if let Some(id) = self.pending_delete_id.clone() {
-                            self.clear_picker_delete_transition_for_deleted(id.as_str());
+                            let _ = self.take_selected_delete_transition(
+                                &id,
+                                SelectedDeleteOutcome::Delete,
+                            );
                         }
-                        self.cancel_queued_history_reset();
                         self.cancel_pending_delete();
                         if self.save_status == SaveStatus::Saving {
                             self.save_status = SaveStatus::Dirty;
                         }
+                        if self.saving_metadata_with_content() {
+                            self.metadata_save_in_flight = false;
+                            // A partial autosave left the provisional name's
+                            // timer running. Blur alone must not retry this body.
+                            if self
+                                .metadata_save_request
+                                .take()
+                                .is_some_and(|sent| self.metadata_edit_at == sent.edit_at)
+                            {
+                                self.metadata_edit_at = None;
+                            }
+                            self.refresh_metadata_dirty();
+                        }
                         self.save_in_flight = false;
+                        self.save_failed = true;
+                        // Only disarm the timer for the revision that actually failed.
+                        if self.save_request_revision == Some(self.active_revision()) {
+                            self.last_edit_at = None;
+                        }
                         self.save_request_revision = None;
-                        self.clear_pending_selection_request();
-                        self.notify(message);
+                        self.handle_failed_switch_save(message);
+                        self.continue_queued_save();
                     }
-                    _ => self.notify(message),
+                    _ => self.notify(message, None),
                 }
             }
         }
@@ -632,190 +701,69 @@ impl LocalPasteApp {
     /// Requests a fresh paste list from the backend and updates query perf counters.
     pub(super) fn request_refresh(&mut self) {
         let sent_at = Instant::now();
+        if self.list_refresh_sent_at.is_some() {
+            self.list_refresh_pending = true;
+            self.last_refresh_at = sent_at;
+            return;
+        }
         if !self.dispatch_backend_cmd(CoreCmd::ListPastes { folder_id: None }) {
-            self.notify("List failed: backend unavailable.");
+            self.notify("List failed: backend unavailable.", None);
             return;
         }
         self.query_perf.list_requests_sent = self.query_perf.list_requests_sent.saturating_add(1);
-        self.query_perf.list_last_sent_at = Some(sent_at);
+        self.list_refresh_sent_at = Some(sent_at);
         self.last_refresh_at = sent_at;
     }
 
-    /// Creates a new empty paste.
-    pub(super) fn create_new_paste(&mut self) {
-        self.create_new_paste_with_content(String::new());
-    }
-
-    /// Creates a new paste pre-populated with `content`.
-    pub(super) fn create_new_paste_with_content(&mut self, content: String) {
-        if self.mutation_shortcut_block_reason().is_some() {
-            self.set_mutation_shortcut_blocked_status();
-            return;
-        }
-        let _sent = self.send_backend_cmd_or_status(
-            CoreCmd::CreatePaste { content },
-            "Create failed: backend unavailable.",
-        );
-    }
-
-    /// Marks current editor content dirty and arms autosave timing.
-    pub(super) fn mark_dirty(&mut self) {
-        // Reset is authoritative once queued; the selected paste must stop accepting
-        // local dirty-state transitions until the backend replies.
-        if self.reset_transition_active() || self.history_reset_flush_active() {
-            return;
-        }
-        if self.selected_id.is_some() {
-            self.save_status = SaveStatus::Dirty;
-            self.last_edit_at = Some(Instant::now());
+    /// Release the outstanding request and send at most one accumulated refresh.
+    fn finish_list_refresh(&mut self) {
+        self.list_refresh_sent_at = None;
+        if std::mem::take(&mut self.list_refresh_pending) {
+            self.request_refresh();
         }
     }
 
-    /// Dispatches autosave once dirty content has been idle past the autosave delay.
-    pub(super) fn maybe_autosave(&mut self) {
-        if self.nav_probe_seed_active() {
-            return;
-        }
-        if self.save_block_reason().is_some() {
-            return;
-        }
-        if self.save_in_flight || self.save_status != SaveStatus::Dirty {
-            return;
-        }
-        let Some(last_edit) = self.last_edit_at else {
-            return;
-        };
-        if last_edit.elapsed() < self.autosave_delay {
-            return;
-        }
-        let Some(id) = self.selected_id.clone() else {
-            return;
-        };
-        let _sent = self.dispatch_content_save(id, "Autosave");
-    }
-
-    /// Forces immediate content save dispatch when the current paste is dirty.
-    pub(super) fn save_now(&mut self) {
-        if self.nav_probe_seed_active() {
-            return;
-        }
-        if self.save_block_reason().is_some() {
-            self.set_save_blocked_status();
-            return;
-        }
-        if self.save_in_flight || self.save_status != SaveStatus::Dirty {
-            return;
-        }
-        let Some(id) = self.selected_id.clone() else {
-            return;
-        };
-        let _sent = self.dispatch_content_save(id, "Save");
-    }
-
-    /// Dispatches metadata save for the current editor metadata draft when needed.
-    pub(super) fn save_metadata_now(&mut self) {
-        if self.save_block_reason().is_some() {
-            self.set_save_blocked_status();
-            return;
-        }
-        if !self.metadata_dirty || self.metadata_save_in_flight {
-            return;
-        }
-        let Some(id) = self.selected_id.clone() else {
-            return;
-        };
-        let request = self.metadata_draft_snapshot();
-        // Only a staged language change is sent. The backend reads
-        // `language_is_manual: false` on a locked row as a switch back to auto and
-        // clears the language, which would discard one detected since this paste loaded.
-        let language_changed = self
+    /// Compare tag values so a focused field's trailing delimiter is not a pending edit.
+    ///
+    /// # Returns
+    /// Replacement tags, including an empty list for an explicit clear.
+    pub(super) fn edited_tags(&self) -> Option<Vec<String>> {
+        let tags = parse_tags_csv(&self.edit_tags);
+        let changed = self
             .selected_paste
             .as_ref()
-            .is_none_or(|loaded| !self.draft_language_matches(loaded));
-        let (language, language_is_manual) = if language_changed {
-            let language = self
-                .edit_language
-                .clone()
-                .filter(|_| self.edit_language_is_manual);
-            (language, Some(self.edit_language_is_manual))
-        } else {
-            (None, None)
-        };
-        let tags = Some(parse_tags_csv(self.edit_tags.as_str()));
-        self.metadata_save_request = None;
-        if !self.dispatch_backend_cmd(CoreCmd::UpdatePasteMeta {
-            id,
-            name: Some(self.edit_name.clone()),
-            language,
-            language_is_manual,
-            folder_id: None,
-            tags,
-        }) {
-            self.notify("Metadata save failed: backend unavailable.");
-            return;
-        }
-        self.metadata_save_in_flight = true;
-        self.metadata_save_request = Some(request);
-    }
-
-    /// Starts asynchronous export of the selected paste to a user-chosen file path.
-    pub(super) fn export_selected_paste(&mut self) {
-        let Some(paste_id) = self.selected_paste.as_ref().map(|paste| paste.id.clone()) else {
-            self.notify("Nothing selected to export.");
-            return;
-        };
-        if self.export_result_rx.is_some() {
-            self.notify("Export already in progress.");
-            return;
-        }
-        let extension = language_extension(self.edit_language.as_deref());
-        let default_name = format!("{}.{}", sanitize_filename(&self.edit_name), extension);
-        let dialog = rfd::FileDialog::new()
-            .set_file_name(default_name.as_str())
-            .add_filter("Text", &[extension]);
-        let Some(path) = dialog.save_file() else {
-            return;
-        };
-
-        let content = self.active_snapshot();
-        let path_for_write = path.clone();
-        let completion = ExportCompletion {
-            paste_id,
-            path: path.to_string_lossy().to_string(),
-            result: Ok(()),
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.export_result_rx = Some(rx);
-        std::thread::spawn(move || {
-            let mut completion = completion;
-            completion.result =
-                std::fs::write(&path_for_write, content).map_err(|err| err.to_string());
-            let _ = tx.send(completion);
-        });
-        self.set_status("Export started...");
-    }
-
-    fn metadata_draft_snapshot(&self) -> MetadataDraftSnapshot {
-        MetadataDraftSnapshot {
-            name: self.edit_name.clone(),
-            language: self.edit_language.clone(),
-            language_is_manual: self.edit_language_is_manual,
-            tags_csv: self.edit_tags.clone(),
-        }
-    }
-
-    fn metadata_matches_request(&self, request: Option<&MetadataDraftSnapshot>) -> bool {
-        request
-            .map(|snapshot| self.metadata_draft_snapshot() == *snapshot)
-            .unwrap_or(!self.metadata_dirty)
+            .is_none_or(|paste| tags != paste.tags);
+        // A final shutdown write can follow a still-unacknowledged tag change.
+        // Reverting to the loaded values must explicitly undo that write.
+        let supersedes = self
+            .metadata_save_request
+            .as_ref()
+            .is_some_and(|sent| tags != parse_tags_csv(&sent.tags_csv));
+        (changed || supersedes).then_some(tags)
     }
 
     /// Copies persisted paste metadata into editable metadata fields.
-    pub(super) fn sync_editor_metadata(&mut self, paste: &Paste) {
-        self.edit_name = paste.name.clone();
+    ///
+    /// # Arguments
+    /// - `paste`: Loaded row or saved draft.
+    /// - `keep_blank_title`: Keep a cleared title field during a save acknowledgment.
+    pub(super) fn sync_editor_metadata(&mut self, paste: &Paste, keep_blank_title: bool) {
+        if !keep_blank_title || self.draft_title().is_some() {
+            self.edit_name.clone_from(&paste.name);
+        }
         self.edit_language = paste.language.clone();
         self.edit_language_is_manual = paste.language_is_manual;
-        self.edit_tags = paste.tags.join(", ");
+        // Reformatting a live field can remove a separator or escape an
+        // unfinished quote under the caret. Keep the text this save confirmed.
+        let keep_tag_text = self.focused_tags_epoch == Some(self.active_buffer_epoch)
+            && self
+                .selected_paste
+                .as_ref()
+                .is_some_and(|loaded| loaded.id == paste.id)
+            && parse_tags_csv(&self.edit_tags) == paste.tags;
+        if !keep_tag_text {
+            self.edit_tags = format_tags_csv(&paste.tags);
+        }
         self.metadata_dirty = false;
     }
 

@@ -73,47 +73,87 @@ pub fn ensure_diff_input_within_limit(
     Ok(())
 }
 
-/// Build a compact unified line diff.
-///
-/// Computing the diff is bounded by a wall-clock budget of about one second.
-/// Inputs that are very large and very different may get a correct but
-/// non-minimal diff.
-///
-/// # Arguments
-/// - `left`: Left-hand content.
-/// - `right`: Right-hand content.
-///
-/// # Returns
-/// A vector of rendered diff lines prefixed with `+`, `-`, ` `, or `@@`.
-pub fn unified_diff_lines(left: &str, right: &str) -> Vec<String> {
-    let diff = TextDiff::configure()
-        .timeout(DIFF_TIME_BUDGET)
-        .diff_lines(left, right);
-    let mut lines = Vec::new();
-
-    for (group_index, group) in diff.grouped_ops(DIFF_CONTEXT_LINES).iter().enumerate() {
-        if group_index > 0 {
-            lines.push("@@".to_string());
-        }
-
-        for op in group {
-            for change in diff.iter_changes(op) {
-                let prefix = match change.tag() {
-                    ChangeTag::Delete => '-',
-                    ChangeTag::Insert => '+',
-                    ChangeTag::Equal => ' ',
-                };
-                lines.push(format!("{prefix}{change}"));
+impl DiffResponse {
+    /// Prepare one display row per diff line, preserving the distinction
+    /// between changed lines ending in LF, CRLF, CR or no terminator.
+    ///
+    /// # Returns
+    /// Lines without their original terminators. Only non-LF additions and
+    /// removals carry a marker. Use `unified` directly for JSON output.
+    pub fn into_display_lines(mut self) -> Vec<String> {
+        for line in &mut self.unified {
+            let marker = if line.ends_with("\r\n") {
+                "  [CRLF]"
+            } else if line.ends_with('\r') {
+                "  [CR]"
+            } else if line.ends_with('\n') {
+                ""
+            } else {
+                "  [no newline]"
+            };
+            line.truncate(line.trim_end_matches(['\r', '\n']).len());
+            if line.starts_with(['+', '-']) {
+                line.push_str(marker);
             }
         }
+        self.unified
     }
 
-    lines
+    /// Build a compact unified line diff.
+    ///
+    /// Computing the diff is bounded by a wall-clock budget of about one second.
+    /// Inputs that are very large and very different may get a correct but
+    /// non-minimal diff.
+    ///
+    /// # Arguments
+    /// - `left`: Left-hand content.
+    /// - `right`: Right-hand content.
+    ///
+    /// # Returns
+    /// Equality and the unified changes, rendered as lines prefixed with `+`,
+    /// `-`, ` `, or `@@`. Identical texts return no diff lines.
+    pub fn from_text(left: &str, right: &str) -> Self {
+        if left == right {
+            return Self {
+                equal: true,
+                unified: Vec::new(),
+            };
+        }
+
+        let diff = TextDiff::configure()
+            .timeout(DIFF_TIME_BUDGET)
+            .diff_lines(left, right);
+        let mut lines = Vec::new();
+
+        for (group_index, group) in diff.grouped_ops(DIFF_CONTEXT_LINES).iter().enumerate() {
+            if group_index > 0 {
+                lines.push("@@".to_string());
+            }
+
+            for op in group {
+                for change in diff.iter_changes(op) {
+                    let prefix = match change.tag() {
+                        ChangeTag::Delete => '-',
+                        ChangeTag::Insert => '+',
+                        ChangeTag::Equal => ' ',
+                    };
+                    // Display adds a newline to unterminated lines, hiding
+                    // changes to the final line ending from diff consumers.
+                    lines.push(format!("{prefix}{}", change.value()));
+                }
+            }
+        }
+
+        Self {
+            equal: false,
+            unified: lines,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ensure_diff_input_within_limit, unified_diff_lines};
+    use super::{ensure_diff_input_within_limit, DiffResponse};
     use crate::{AppError, MAX_DIFF_INPUT_BYTES};
 
     #[test]
@@ -137,7 +177,7 @@ mod tests {
         ]
         .join("\n");
 
-        let lines = unified_diff_lines(left.as_str(), right.as_str());
+        let lines = DiffResponse::from_text(left.as_str(), right.as_str()).unified;
 
         assert!(
             !lines.iter().any(|line| line == " line-1\n"),
@@ -153,10 +193,11 @@ mod tests {
 
     #[test]
     fn unified_diff_lines_marks_separate_hunks() {
+        assert_eq!(DiffResponse::from_text("a", "a\n").unified, ["-a", "+a\n"]);
         let left = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n";
         let right = "a\nb changed\nc\nd\ne\nf\ng\nh\ni\nj\nk changed\nl\nm\n";
 
-        let lines = unified_diff_lines(left, right);
+        let lines = DiffResponse::from_text(left, right).unified;
 
         assert!(
             lines.iter().any(|line| line == "@@"),
@@ -171,7 +212,8 @@ mod tests {
         let left: Vec<String> = (1..=30_000).map(|n| format!("alpha line {n}\n")).collect();
         let right: Vec<String> = (1..=30_000).map(|n| format!("beta row {n}\n")).collect();
 
-        let lines = unified_diff_lines(left.concat().as_str(), right.concat().as_str());
+        let lines =
+            DiffResponse::from_text(left.concat().as_str(), right.concat().as_str()).unified;
 
         let removed: Vec<&str> = lines
             .iter()

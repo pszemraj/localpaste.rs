@@ -87,6 +87,24 @@ fn canceling_then_pasting_inserts_into_editor(shift: bool) {
         harness.app.command_palette_query,
         harness.app.paste_picker_query
     );
+
+    // A dismissal returns Save to the editor before later typing in this batch.
+    frame(&mut harness.app, &ctx, vec![discovery_chord(shift)]);
+    frame(&mut harness.app, &ctx, vec![]);
+    frame(
+        &mut harness.app,
+        &ctx,
+        vec![
+            key_event(egui::Key::Escape, egui::Modifiers::NONE),
+            command_key_event(egui::Key::S),
+            egui::Event::Text(" tail".into()),
+        ],
+    );
+    assert_eq!(harness.app.active_snapshot(), "contentinserted tail");
+    assert!(harness.cmd_rx.try_iter().any(|command| matches!(command,
+        CoreCmd::UpdatePasteVirtual { content, .. } if content == "contentinserted"
+    )));
+    assert_eq!(harness.app.save_status, SaveStatus::Dirty);
 }
 
 #[test]
@@ -375,8 +393,8 @@ fn queued_dismissal_preserves_paste_before_native_deactivation_and_finishes_blur
         &ctx,
         vec![egui::Event::WindowFocused(true)],
     );
-    assert!(!harness.app.virtual_editor_state.has_focus);
-    assert!(!ctx.memory(|memory| memory.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID))));
+    assert!(harness.app.virtual_editor_state.has_focus);
+    assert!(ctx.memory(|memory| memory.has_focus(egui::Id::new(VIRTUAL_EDITOR_ID))));
 }
 
 #[test]
@@ -600,6 +618,13 @@ fn canceling_selected_text_ime_on_discovery_preserves_original_text() {
         key_event(egui::Key::F1, egui::Modifiers::NONE),
         discovery_chord(false),
         discovery_chord(true),
+        egui::Event::Ime(egui::ImeEvent::Commit(String::new())),
+        egui::Event::PointerButton {
+            pos: egui::pos2(12.0, 12.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
         egui::Event::WindowFocused(false),
     ] {
         let (mut harness, _events) = make_app_with_event_tx();
@@ -750,6 +775,7 @@ fn picker_enter_suffix_waits_for_delayed_selection_load() {
             _ => "pasted content",
         };
         let expected = if focus_tail.is_empty() {
+            frame(&mut harness.app, &ctx, vec![]);
             format!("{prefix}tail")
         } else {
             prefix.to_owned()
@@ -775,7 +801,7 @@ fn picker_enter_suffix_waits_for_delayed_selection_load() {
 }
 
 #[test]
-fn pending_picker_input_is_discarded_on_failure_reselection_or_workflow_cancel() {
+fn pending_editor_input_is_discarded_on_failure_reselection_or_workflow_cancel() {
     for outcome in [
         "failed",
         "missing",
@@ -799,10 +825,10 @@ fn pending_picker_input_is_discarded_on_failure_reselection_or_workflow_cancel()
         );
         assert!(!harness
             .app
-            .pending_picker_open
+            .pending_editor_open
             .as_ref()
             .unwrap()
-            .input_events
+            .input_batches
             .is_empty());
         match outcome {
             "failed" => harness.app.apply_event(CoreEvent::PasteLoadFailed {
@@ -828,7 +854,7 @@ fn pending_picker_input_is_discarded_on_failure_reselection_or_workflow_cancel()
             ),
             _ => frame(&mut harness.app, &ctx, vec![discovery_chord(false)]),
         }
-        assert!(harness.app.pending_picker_open.is_none(), "{outcome}");
+        assert!(harness.app.pending_editor_open.is_none(), "{outcome}");
         if outcome == "save failed" {
             let mut saved = Paste::new("content".into(), "Alpha".into());
             saved.id = "alpha".into();

@@ -29,10 +29,7 @@ const CHIP_ROW_MIN_SLACK: f32 = 8.0;
 /// Raw input for one frame of a `size` window at `pixels_per_point` display scale.
 fn window_input(size: [f32; 2], pixels_per_point: f32) -> egui::RawInput {
     let mut input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(size[0], size[1]),
-        )),
+        screen_rect: Some(viewport_rect(size)),
         ..Default::default()
     };
     input
@@ -54,8 +51,9 @@ fn settled_frame(
 ) -> egui::FullOutput {
     app.style_applied = false;
     let ctx = egui::Context::default();
-    let _ = run_full_update_with_input(app, &ctx, window_input(size, pixels_per_point));
-    run_full_update_with_input(app, &ctx, window_input(size, pixels_per_point))
+    run_frames(2, || {
+        run_full_update_with_input(app, &ctx, window_input(size, pixels_per_point))
+    })
 }
 
 fn sidebar_input() -> egui::RawInput {
@@ -206,9 +204,7 @@ fn the_open_language_filter_lists_each_canonical_language_once() {
         "popup closed"
     );
     let combo = sidebar_text_rects(&output, "All languages")[0].center();
-    for pressed in [true, false] {
-        let _ = frame(&mut harness.app, primary_pointer_events(combo, pressed));
-    }
+    click_primary(combo, None, |events| frame(&mut harness.app, events));
 
     let output = frame(&mut harness.app, Vec::new());
     assert_eq!(sidebar_text_rects(&output, "All languages").len(), 2);
@@ -219,7 +215,7 @@ fn the_open_language_filter_lists_each_canonical_language_once() {
 #[test]
 fn the_minimum_window_shows_six_sidebar_rows() {
     let mut harness = make_app();
-    let mut rows = long_sidebar_list(60);
+    let mut rows = sidebar_rows(60, None);
     // Detected languages bring up the language filter, as in a real store.
     for row in &mut rows {
         row.language = Some("rust".to_string());
@@ -234,19 +230,25 @@ fn the_minimum_window_shows_six_sidebar_rows() {
     assert!(visible >= 6, "visible rows: {visible}");
 }
 
-/// Sidebar list of `count` pastes named `Sidebar row N`, newest first.
-///
-/// Update times step back one second per row, so a recomputed list keeps this order.
-fn long_sidebar_list(count: usize) -> Vec<PasteSummary> {
+/// Numbered sidebar rows, newest first. A cluster size makes groups of minute-spaced
+/// rows under the Earlier heading. Without clusters, every adjacent row is a second apart.
+fn sidebar_rows(count: usize, cluster_size: Option<usize>) -> Vec<PasteSummary> {
     let newest = Utc::now();
     (0..count)
         .map(|index| {
+            let age = if let Some(size) = cluster_size {
+                let cluster = (index / size) as u32;
+                chrono::Duration::days(10 * 2_i64.pow(cluster))
+                    + chrono::Duration::minutes((index % size) as i64)
+            } else {
+                chrono::Duration::seconds(index as i64)
+            };
             test_summary_at(
                 &format!("paste-{index}"),
                 &format!("Sidebar row {index}"),
                 None,
                 1,
-                newest - chrono::Duration::seconds(index as i64),
+                newest - age,
             )
         })
         .collect()
@@ -311,7 +313,7 @@ impl SidebarFrames {
 #[test]
 fn a_new_selection_scrolls_its_sidebar_row_into_view_once() {
     let mut harness = make_app();
-    let rows = long_sidebar_list(60);
+    let rows = sidebar_rows(60, None);
     harness.app.all_pastes = rows.clone();
     harness.app.pastes = rows.into();
     let mut frames = SidebarFrames::new();
@@ -346,7 +348,7 @@ fn a_new_selection_scrolls_its_sidebar_row_into_view_once() {
 /// Builds a 60-row sidebar, selects its last row, and wheels the list to the bottom.
 fn sidebar_wheeled_to_bottom() -> (TestHarness, SidebarFrames) {
     let mut harness = make_app();
-    let rows = long_sidebar_list(60);
+    let rows = sidebar_rows(60, None);
     harness.app.all_pastes = rows.clone();
     harness.app.pastes = rows.into();
     let mut frames = SidebarFrames::new();
@@ -376,9 +378,10 @@ fn a_new_paste_scrolls_a_wheel_scrolled_list_back_to_the_top() {
     // Cmd+N: the created paste lands under the first date header and is selected.
     let mut created = Paste::new(String::new(), "Brand new paste".to_string());
     created.id = "new-id".to_string();
-    harness
-        .app
-        .apply_event(CoreEvent::PasteCreated { paste: created });
+    harness.app.apply_event(CoreEvent::PasteCreated {
+        request_id: None,
+        paste: created,
+    });
     assert_eq!(harness.app.selected_id.as_deref(), Some("new-id"));
     let output = frames.render(&mut harness.app, vec![]);
     assert!(sidebar_label_is_visible(&output, "Brand new paste"));
@@ -469,7 +472,7 @@ fn sidebar_from_backend(
 
 #[test]
 fn clearing_a_search_reveals_the_selected_row_in_the_full_list() {
-    let rows = long_sidebar_list(60);
+    let rows = sidebar_rows(60, None);
     let (mut harness, events, mut frames) = sidebar_from_backend(rows.clone());
 
     // Cmd+F, "row 5": rows 5 and 50-59 remain, and the user picks row 50.
@@ -500,7 +503,7 @@ fn clearing_a_search_reveals_the_selected_row_in_the_full_list() {
 
 /// Sidebar rows where rows 50-59 are code, so the Code smart filter keeps only those.
 fn sidebar_list_with_code_tail() -> Vec<PasteSummary> {
-    let mut rows = long_sidebar_list(60);
+    let mut rows = sidebar_rows(60, None);
     for row in &mut rows[50..] {
         row.derived.kind = localpaste_core::semantic::PasteKind::Code;
     }
@@ -591,7 +594,7 @@ fn externally_updated(rows: &[PasteSummary]) -> Vec<PasteSummary> {
 
 #[test]
 fn a_background_refresh_leaves_a_manually_scrolled_list_in_place() {
-    let rows = long_sidebar_list(60);
+    let rows = sidebar_rows(60, None);
     let (mut harness, events, mut frames) = sidebar_from_backend(rows.clone());
     let before = wheel_away_from_row_50(&mut harness, &mut frames);
 
@@ -607,7 +610,7 @@ fn a_background_refresh_leaves_a_manually_scrolled_list_in_place() {
 
 #[test]
 fn a_background_refresh_under_a_search_leaves_a_manually_scrolled_list_in_place() {
-    let rows = long_sidebar_list(60);
+    let rows = sidebar_rows(60, None);
     let (mut harness, events, mut frames) = sidebar_from_backend(rows.clone());
     search_sidebar(&mut harness.app, "Sidebar row");
     frames.render(&mut harness.app, vec![]);
@@ -631,7 +634,7 @@ fn a_background_refresh_under_a_search_leaves_a_manually_scrolled_list_in_place(
 
 #[test]
 fn a_selection_outside_the_search_results_is_revealed_when_the_search_is_cleared() {
-    let rows = long_sidebar_list(60);
+    let rows = sidebar_rows(60, None);
     let (mut harness, events, mut frames) = sidebar_from_backend(rows.clone());
     search_sidebar(&mut harness.app, "Sidebar row");
     frames.render(&mut harness.app, vec![]);
@@ -664,7 +667,7 @@ fn a_selection_outside_the_search_results_is_revealed_when_the_search_is_cleared
 #[test]
 fn sidebar_row_hover_is_neutral_and_weaker_than_the_selected_row() {
     let mut harness = make_app();
-    let rows = long_sidebar_list(10);
+    let rows = sidebar_rows(10, None);
     harness.app.all_pastes = rows.clone();
     harness.app.pastes = rows.into();
     assert!(harness.app.select_paste("paste-0".to_string()));

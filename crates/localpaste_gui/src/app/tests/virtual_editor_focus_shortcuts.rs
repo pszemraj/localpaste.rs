@@ -7,7 +7,7 @@ use crate::app::virtual_editor::PlatformFlavor;
 #[test]
 fn native_paste_only_chords_route_without_a_v_key_event() {
     for (explicit, include_key) in [(false, false), (true, false), (false, true), (true, true)] {
-        let mut harness = make_app();
+        let (mut harness, _tx) = make_app_with_event_tx();
         harness.app.reset_virtual_editor("original");
         let ctx = egui::Context::default();
         configure_virtual_editor_test_ctx(&ctx);
@@ -95,9 +95,9 @@ fn native_plain_paste_supersedes_a_canceled_clipboard_request() {
 }
 
 #[test]
-fn native_shift_paste_respects_version_and_reset_fences() {
-    for fence in ["history", "diff", "reset"] {
-        let mut harness = make_app();
+fn native_shift_paste_respects_version_and_restore_fences() {
+    for fence in ["history", "diff", "restore"] {
+        let (mut harness, _tx) = make_app_with_event_tx();
         harness.app.reset_virtual_editor("original");
         let ctx = egui::Context::default();
         harness.app.focus_editor_next = true;
@@ -106,7 +106,7 @@ fn native_shift_paste_respects_version_and_reset_fences() {
             "history" => harness.app.version_ui.history_modal_open = true,
             "diff" => harness.app.version_ui.diff_modal_open = true,
             _ => {
-                harness.app.version_ui.history_reset_in_flight_paste_id =
+                harness.app.version_ui.history_restore_in_flight_paste_id =
                     harness.app.selected_id.clone();
             }
         }
@@ -117,7 +117,11 @@ fn native_shift_paste_respects_version_and_reset_fences() {
             primary_command_modifiers() | egui::Modifiers::SHIFT,
         );
         assert_eq!(harness.app.active_snapshot(), "original", "{fence}");
-        assert_eq!(harness.app.paste_as_new_pending_frames, 0, "{fence}");
+        assert_eq!(
+            harness.app.paste_as_new_intent,
+            PasteAsNewIntent::Idle,
+            "{fence}"
+        );
         assert!(!harness.cmd_rx.try_iter().any(|command| matches!(
             command,
             CoreCmd::CreatePaste { .. } | CoreCmd::UpdatePasteVirtual { .. }

@@ -25,14 +25,6 @@ pub(crate) enum InlineDiffPreview {
     Lines(Arc<[String]>),
 }
 
-fn normalize_gui_diff_lines(mut lines: Vec<String>) -> Vec<String> {
-    for line in &mut lines {
-        let trimmed_len = line.trim_end_matches(['\r', '\n']).len();
-        line.truncate(trimmed_len);
-    }
-    lines
-}
-
 /// Builds an inline diff preview classification from a worker-produced diff response.
 ///
 /// # Arguments
@@ -46,14 +38,13 @@ pub(crate) fn inline_diff_preview_from_response(diff: DiffResponse) -> InlineDif
         return InlineDiffPreview::NoChanges;
     }
 
-    let lines = normalize_gui_diff_lines(diff.unified);
-    if lines.len() > MAX_INLINE_DIFF_LINES {
+    if diff.unified.len() > MAX_INLINE_DIFF_LINES {
         return InlineDiffPreview::TooManyLines {
-            line_count: lines.len(),
+            line_count: diff.unified.len(),
         };
     }
 
-    InlineDiffPreview::Lines(lines.into())
+    InlineDiffPreview::Lines(diff.into_display_lines().into())
 }
 
 impl LocalPasteApp {
@@ -114,13 +105,19 @@ impl LocalPasteApp {
                         .id_salt("diff_candidates")
                         .auto_shrink([false, false])
                         .show(left, |ui| {
-                            for item in self.diff_candidates() {
+                            let candidates = self.diff_candidates();
+                            let half_gap = ui.spacing().item_spacing.y / 2.0;
+                            for (index, item) in candidates.iter().enumerate() {
                                 let selected_row = self.version_ui.diff_target_id.as_deref()
                                     == Some(item.id.as_str());
-                                let language = paste_list_language_label(&item);
-                                if super::list_row(ui, selected_row, &item.name, &language)
-                                    .clicked()
-                                {
+                                let language = paste_list_language_label(item);
+                                let row_id = ui.make_persistent_id(&item.id);
+                                let row = ui.scope_builder(egui::UiBuilder::new().id(row_id), |ui| {
+                                    super::list_row(ui, selected_row, &item.name, &language)
+                                });
+                                let above = if index > 0 { half_gap } else { 0.0 };
+                                let below = if index + 1 < candidates.len() { half_gap } else { 0.0 };
+                                if super::clicked_with_row_spacing(row.inner, ui, (above, below)) {
                                     pending_target = Some(item.id.clone());
                                 }
                             }
@@ -129,7 +126,7 @@ impl LocalPasteApp {
                     right.label(RichText::new("Line diff").small().color(COLOR_TEXT_MUTED));
                     right.add_space(4.0);
 
-                    match self.version_ui.diff_target_paste.as_ref() {
+                    match self.version_ui.diff_target_paste() {
                         None => {
                             if self.version_ui.diff_loading_target {
                                 right.label(
@@ -158,7 +155,7 @@ impl LocalPasteApp {
 
                             // Preview generation is cached by active buffer revision + diff target.
                             // Repaints should not reclone large buffers or rerun the diff engine.
-                            match self.version_ui.diff_preview.as_ref() {
+                            match self.version_ui.diff.preview.as_ref() {
                                 None => {
                                     right.label(
                                         RichText::new("Preparing diff preview...")
@@ -273,11 +270,8 @@ impl LocalPasteApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        inline_diff_preview_from_response, InlineDiffPreview, MAX_INLINE_DIFF_BYTES,
-        MAX_INLINE_DIFF_LINES,
-    };
-    use localpaste_core::diff::{unified_diff_lines, DiffResponse};
+    use super::{inline_diff_preview_from_response, InlineDiffPreview, MAX_INLINE_DIFF_LINES};
+    use localpaste_core::diff::DiffResponse;
 
     #[test]
     fn inline_diff_preview_from_response_classifies_changes_and_identity() {
@@ -289,36 +283,26 @@ mod tests {
             InlineDiffPreview::NoChanges
         );
 
-        let changed = inline_diff_preview_from_response(DiffResponse {
-            equal: false,
-            unified: unified_diff_lines("alpha", "beta"),
-        });
+        let changed = inline_diff_preview_from_response(DiffResponse::from_text("alpha", "beta"));
         assert!(
             matches!(changed, InlineDiffPreview::Lines(lines) if !lines.is_empty()),
             "changed content should produce inline diff lines"
-        );
-
-        assert_eq!(
-            InlineDiffPreview::TooLarge {
-                lhs_bytes: MAX_INLINE_DIFF_BYTES,
-                rhs_bytes: 1,
-            },
-            InlineDiffPreview::TooLarge {
-                lhs_bytes: MAX_INLINE_DIFF_BYTES,
-                rhs_bytes: 1,
-            }
         );
     }
 
     #[test]
     fn inline_diff_preview_from_response_trims_line_endings_for_gui_rows() {
-        let preview = inline_diff_preview_from_response(DiffResponse {
-            equal: false,
-            unified: unified_diff_lines("old\n", "new\n"),
-        });
+        let preview =
+            inline_diff_preview_from_response(DiffResponse::from_text("old\r\n", "old\n"));
         let InlineDiffPreview::Lines(lines) = preview else {
             panic!("changed content should produce diff lines");
         };
+        assert_eq!(&*lines, ["-old  [CRLF]", "+old"]);
+        let unterminated =
+            inline_diff_preview_from_response(DiffResponse::from_text("old", "old\n"));
+        assert!(
+            matches!(unterminated, InlineDiffPreview::Lines(rows) if *rows == ["-old  [no newline]", "+old"])
+        );
         assert!(
             lines
                 .iter()
@@ -340,20 +324,6 @@ mod tests {
             preview,
             InlineDiffPreview::TooManyLines {
                 line_count: MAX_INLINE_DIFF_LINES + 1,
-            }
-        );
-    }
-
-    #[test]
-    fn too_large_preview_state_is_reserved_for_pre_dispatch_size_gates() {
-        assert_eq!(
-            InlineDiffPreview::TooLarge {
-                lhs_bytes: MAX_INLINE_DIFF_BYTES,
-                rhs_bytes: 1,
-            },
-            InlineDiffPreview::TooLarge {
-                lhs_bytes: MAX_INLINE_DIFF_BYTES,
-                rhs_bytes: 1,
             }
         );
     }

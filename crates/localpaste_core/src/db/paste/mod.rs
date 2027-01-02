@@ -6,39 +6,31 @@ mod search;
 mod version_reset;
 
 use crate::{
-    config::{
-        paste_version_interval_secs_from_env_or_default,
-        paste_version_retention_limit_from_env_or_default,
-    },
+    config::{paste_version_interval_secs_from_env, paste_version_retention_limit_from_env},
     db::{
+        folder::read_assignable_folder,
         tables::*,
-        versioning::{
-            decode_version_meta_list, next_version_meta_for_content, should_record_version,
-        },
+        transactions::{apply_folder_count_transition, FolderTxnGuard},
+        versioning::decode_version_meta_list,
+        Connection,
     },
     error::AppError,
     models::paste::*,
     naming,
     validation::ensure_paste_content_size,
 };
-use redb::{ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use redb::{ReadableTable, ReadableTableMetadata, TableHandle};
 use std::sync::Arc;
 
-use self::helpers::{
-    deserialize_meta, finalize_meta_search_results, folder_matches_expected, meta_matches_filters,
-    push_ranked_meta_top_k, score_meta_match, score_paste_match,
-};
+use self::helpers::{apply_update_request, deserialize_meta, PasteVersionHistory};
 
-pub(crate) use self::helpers::discard_paste_versions_for_delete;
-pub(crate) use self::helpers::prune_and_persist_version_meta;
-#[cfg(test)]
-pub(crate) use self::helpers::remove_paste_versions_for_delete_capped;
-pub(crate) use self::helpers::{apply_update_request, deserialize_paste, reverse_timestamp_key};
+pub(crate) use self::helpers::{deserialize_paste, reverse_timestamp_key, write_paste_rows};
 
 /// Accessor for paste-related redb tables.
+#[derive(Clone)]
 pub struct PasteDb {
-    db: Arc<redb::Database>,
-    version_interval_secs: u64,
+    db: Arc<Connection>,
+    version_interval_secs: Option<u64>,
     version_retention_limit: usize,
 }
 
@@ -50,19 +42,40 @@ pub(crate) const META_SCHEMA_VERSION_KEY: &str = "__schema_version";
 ///
 /// Bump this whenever the persisted `PasteMeta` projection contract changes,
 /// including semantic-derived fields produced by [`PasteMeta::from`].
-pub(crate) const CURRENT_PASTES_META_SCHEMA_VERSION: u64 = 31;
+pub(crate) const CURRENT_PASTES_META_SCHEMA_VERSION: u64 = 43;
+
+/// Remove the live row and its projections while the caller holds the folder guard.
+///
+/// # Arguments
+/// - `txn` owns all changes to the folder count and paste indexes.
+/// - `pastes` is the live table opened in `txn`.
+/// - `id` is the storage key being removed.
+/// - `paste` supplies the previous folder and timestamp for that key.
+///
+/// # Returns
+/// Success once the removal is staged in the caller's transaction.
+///
+/// # Errors
+/// Returns any failure to write the paste indexes or folder count.
+pub(super) fn remove_active_paste(
+    txn: &redb::WriteTransaction,
+    pastes: &mut redb::Table<&str, &[u8]>,
+    id: &str,
+    paste: &Paste,
+) -> Result<(), AppError> {
+    if let Some(folder_id) = paste.folder_id.as_deref() {
+        apply_folder_count_transition(&mut txn.open_table(FOLDERS)?, Some(folder_id), None)?;
+    }
+    write_paste_rows(
+        txn,
+        pastes,
+        id,
+        Some(reverse_timestamp_key(paste.updated_at)),
+        None,
+    )
+}
 
 impl PasteDb {
-    fn reject_direct_folder_operation(
-        violates: bool,
-        message: &'static str,
-    ) -> Result<(), AppError> {
-        if violates {
-            return Err(AppError::BadRequest(message.to_string()));
-        }
-        Ok(())
-    }
-
     /// Initialize paste tables if they do not exist yet.
     ///
     /// # Returns
@@ -70,13 +83,29 @@ impl PasteDb {
     ///
     /// # Errors
     /// Returns an error when redb transaction/table initialization fails.
-    pub fn new(db: Arc<redb::Database>) -> Result<Self, AppError> {
-        // Strict startup paths validate interval envs before reaching storage
-        // init. GUI/tool callers intentionally use permissive config loading, so
-        // PasteDb follows the same fallback-to-default behavior here.
-        let version_interval_secs = paste_version_interval_secs_from_env_or_default();
-        let version_retention_limit = paste_version_retention_limit_from_env_or_default();
+    pub fn new(db: Arc<Connection>) -> Result<Self, AppError> {
+        // Retention must be valid because an incorrect limit could permanently prune data.
+        let version_interval_secs =
+            paste_version_interval_secs_from_env().unwrap_or_else(|error| {
+                tracing::warn!("{error}. Using the default version history policy");
+                None
+            });
+        let version_retention_limit =
+            paste_version_retention_limit_from_env().map_err(AppError::StorageMessage)?;
         let write_txn = db.begin_write()?;
+        // Opening an absent table creates it empty. Invalidate the projection
+        // in the same commit so even an interrupted startup must rebuild it.
+        let indexes = [PASTES_META.name(), PASTES_BY_UPDATED.name()];
+        if write_txn
+            .list_tables()?
+            .filter(|t| indexes.contains(&t.name()))
+            .count()
+            != indexes.len()
+        {
+            write_txn
+                .open_table(PASTES_META_STATE)?
+                .remove(META_SCHEMA_VERSION_KEY)?;
+        }
         write_txn.open_table(PASTES)?;
         write_txn.open_table(PASTES_META)?;
         write_txn.open_table(PASTES_META_STATE)?;
@@ -94,12 +123,14 @@ impl PasteDb {
         })
     }
 
-    /// Effective minimum interval between recorded version snapshots.
+    /// Minimum interval for a regular save. Explicit intervals cover every
+    /// edit. The default allows immediate archival unless the save is an insertion.
     ///
     /// # Returns
     /// Minimum elapsed seconds required between persisted snapshots.
     pub(crate) fn version_interval_secs(&self) -> u64 {
         self.version_interval_secs
+            .unwrap_or(crate::constants::DEFAULT_PASTE_VERSION_INTERVAL_SECS)
     }
 
     /// Effective maximum number of historical snapshots retained per paste.
@@ -119,34 +150,62 @@ impl PasteDb {
     /// `Ok(())` when the derived metadata projection is fully rewritten.
     ///
     /// # Errors
-    /// Returns an error when any read, decode, write, or commit step fails.
+    /// Returns an error when storage access, encoding, or commit fails.
     pub fn rebuild_meta_index(&self) -> Result<(), AppError> {
+        Self::rebuild_meta_index_for(&self.db)
+    }
+
+    /// Rebuild only derived tables before opening accessors for existing tables.
+    ///
+    /// # Returns
+    /// Success when the indexes and schema marker have committed together.
+    ///
+    /// # Errors
+    /// Returns an error when the transaction or projection rebuild fails.
+    pub(super) fn rebuild_meta_index_for(db: &Connection) -> Result<(), AppError> {
+        let write_txn = db.begin_write()?;
         let rebuilt = {
-            let read_txn = self.db.begin_read()?;
-            let pastes = read_txn.open_table(PASTES)?;
+            let pastes = write_txn.open_table(PASTES)?;
+            let previous = write_txn.open_table(PASTES_META)?;
             let mut metas = Vec::new();
             for item in pastes.iter()? {
-                let (_, value) = item?;
-                let paste = deserialize_paste(value.value())?;
-                metas.push(PasteMeta::from(&paste));
+                let (key, value) = item?;
+                match deserialize_paste(value.value()) {
+                    Ok(paste) => metas.push(PasteMeta::from(&paste)),
+                    Err(error) => {
+                        let id = key.value();
+                        tracing::warn!(
+                            paste_id = id,
+                            "Could not rebuild metadata for unreadable paste: {error}"
+                        );
+                        if let Some(prior) = previous.get(id)? {
+                            if let Ok(mut meta) = deserialize_meta(prior.value()) {
+                                if meta.id == id {
+                                    // Old derived fields may contain body text and cannot be recomputed.
+                                    meta.derived = Default::default();
+                                    metas.push(meta);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             metas
         };
 
-        let write_txn = self.db.begin_write()?;
         {
             let mut metas = write_txn.open_table(PASTES_META)?;
+            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
             let mut meta_state = write_txn.open_table(PASTES_META_STATE)?;
-            let existing_ids = metas
-                .iter()?
-                .map(|item| item.map(|(key, _)| key.value().to_string()))
-                .collect::<Result<Vec<_>, _>>()?;
-            for id in existing_ids {
-                let _ = metas.remove(id.as_str())?;
-            }
+            metas.retain(|_, _| false)?;
+            updated.retain(|_, _| false)?;
             for meta in rebuilt {
                 let encoded = bincode::serialize(&meta)?;
                 metas.insert(meta.id.as_str(), encoded.as_slice())?;
+                updated.insert(
+                    (reverse_timestamp_key(meta.updated_at), meta.id.as_str()),
+                    (),
+                )?;
             }
             let encoded_version = bincode::serialize(&CURRENT_PASTES_META_SCHEMA_VERSION)?;
             meta_state.insert(META_SCHEMA_VERSION_KEY, encoded_version.as_slice())?;
@@ -170,7 +229,7 @@ impl PasteDb {
     pub fn ensure_meta_index_current(&self) -> Result<(), AppError> {
         {
             let read_txn = self.db.begin_read()?;
-            if super::meta_index_schema_current(&read_txn)? {
+            if super::startup_schema::meta_index_schema_current(&read_txn)? {
                 return Ok(());
             }
         }
@@ -192,31 +251,19 @@ impl PasteDb {
     /// Returns an error when serialization fails, id already exists, or storage
     /// operations fail.
     pub fn create(&self, paste: &Paste) -> Result<(), AppError> {
-        Self::reject_direct_folder_operation(
-            paste.folder_id.is_some(),
-            "Direct folder assignment via PasteDb::create is not allowed; use TransactionOps::create_paste_with_folder",
-        )?;
-        let encoded_paste = bincode::serialize(paste)?;
-        let meta = PasteMeta::from(paste);
-        let encoded_meta = bincode::serialize(&meta)?;
-        let recency_key = reverse_timestamp_key(paste.updated_at);
-        let write_txn = self.db.begin_write()?;
-        {
-            let mut pastes = write_txn.open_table(PASTES)?;
-            let mut metas = write_txn.open_table(PASTES_META)?;
-            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
-
-            if pastes.get(paste.id.as_str())?.is_some() {
-                return Err(AppError::StorageMessage(format!(
-                    "Paste id '{}' already exists",
-                    paste.id
-                )));
-            }
-
-            pastes.insert(paste.id.as_str(), encoded_paste.as_slice())?;
-            metas.insert(paste.id.as_str(), encoded_meta.as_slice())?;
-            updated.insert((recency_key, paste.id.as_str()), ())?;
+        if paste.folder_id.is_some() {
+            return Err(AppError::BadRequest(
+                "Direct folder assignment via PasteDb::create is not allowed; use TransactionOps::create_paste_with_folder".into(),
+            ));
         }
+        let write_txn = self.db.begin_write()?;
+        write_paste_rows(
+            &write_txn,
+            &mut write_txn.open_table(PASTES)?,
+            &paste.id,
+            None,
+            Some(paste),
+        )?;
         write_txn.commit()?;
         Ok(())
     }
@@ -237,190 +284,151 @@ impl PasteDb {
         }
     }
 
-    /// Update a paste by id.
-    ///
-    /// This API only supports non-folder metadata/content updates. Use
-    /// [`crate::db::TransactionOps::move_paste_between_folders`] for folder moves.
+    /// Update a paste and any affected folder counts in one transaction.
     ///
     /// # Arguments
     /// - `id`: Paste id to update.
-    /// - `update`: Update payload.
+    /// - `update`: Patch fields. An explicit folder must agree with the move.
+    /// - `folder_move`: Guard and destination for a move, with `None` as the
+    ///   destination for Unfiled. Omit the move to keep the current folder.
     ///
     /// # Returns
     /// `Ok(Some(paste))` when updated, `Ok(None)` when missing.
     ///
     /// # Errors
-    /// Returns an error when storage access or serialization fails.
-    pub fn update(&self, id: &str, update: UpdatePasteRequest) -> Result<Option<Paste>, AppError> {
-        self.update_inner(id, None, update, None)
-    }
-
-    /// Update a paste while preserving one historical version during retention pruning.
-    ///
-    /// Normal updates should call [`Self::update`]. This opt-in path exists for
-    /// save-before-reset workflows where the user already confirmed a reset
-    /// target and the current save may otherwise prune that target first.
-    ///
-    /// # Arguments
-    /// - `id`: Paste id to update.
-    /// - `update`: Update payload.
-    /// - `protected_version_id_ms`: Historical version id that must survive this update.
-    ///
-    /// # Returns
-    /// `Ok(Some(paste))` when updated, `Ok(None)` when missing.
-    ///
-    /// # Errors
-    /// Returns an error when storage access or serialization fails.
-    pub fn update_preserving_version(
+    /// Returns an error for invalid folder assignments or storage failures.
+    pub fn update(
         &self,
         id: &str,
-        update: UpdatePasteRequest,
-        protected_version_id_ms: u64,
+        mut update: UpdatePasteRequest,
+        folder_move: Option<(&FolderTxnGuard<'_>, Option<&str>)>,
     ) -> Result<Option<Paste>, AppError> {
-        self.update_inner(id, None, update, Some(protected_version_id_ms))
-    }
-
-    fn update_inner(
-        &self,
-        id: &str,
-        expected_folder: Option<Option<&str>>,
-        update: UpdatePasteRequest,
-        protected_version_id_ms: Option<u64>,
-    ) -> Result<Option<Paste>, AppError> {
-        Self::reject_direct_folder_operation(
-            update.folder_id.is_some(),
-            "Direct folder updates via PasteDb::update are not allowed; use TransactionOps::move_paste_between_folders",
-        )?;
-        let version_interval_secs = self.version_interval_secs();
+        if let Some(requested) = update.folder_id.take() {
+            let Some((_, destination)) = folder_move else {
+                return Err(AppError::BadRequest(
+                    "Folder updates require a folder transaction guard".into(),
+                ));
+            };
+            let requested = (!requested.is_empty()).then_some(requested.as_str());
+            if requested != destination {
+                return Err(AppError::BadRequest(format!(
+                    "Move new_folder_id {destination:?} does not match update_req.folder_id {requested:?}"
+                )));
+            }
+        }
         let write_txn = self.db.begin_write()?;
-        let updated_paste = {
+        let paste = {
             let mut pastes = write_txn.open_table(PASTES)?;
-            let mut metas = write_txn.open_table(PASTES_META)?;
-            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
-            let mut versions_meta = write_txn.open_table(PASTE_VERSIONS_META)?;
-            let mut versions_content = write_txn.open_table(PASTE_VERSIONS_CONTENT)?;
-
             let Some(old_guard) = pastes.get(id)? else {
                 return Ok(None);
             };
             let mut paste = deserialize_paste(old_guard.value())?;
-            let old_folder = paste.folder_id.clone();
             let old_recency_key = reverse_timestamp_key(paste.updated_at);
             drop(old_guard);
 
-            if let Some(expected) = expected_folder {
-                if !folder_matches_expected(old_folder.as_deref(), expected) {
-                    return Ok(None);
-                }
+            if let Some((_, destination)) =
+                folder_move.filter(|(_, id)| paste.folder_id.as_deref() != *id)
+            {
+                let mut folders = write_txn.open_table(FOLDERS)?;
+                let deleting = write_txn.open_table(FOLDERS_DELETING)?;
+                let target = destination
+                    .map(|id| read_assignable_folder(&folders, &deleting, id).map(|row| (id, row)))
+                    .transpose()?;
+                apply_folder_count_transition(&mut folders, paste.folder_id.as_deref(), target)?;
+                paste.folder_id = destination.map(str::to_owned);
             }
-
-            let old_content = paste.content.clone();
-            let old_language = paste.language.clone();
-            let old_language_is_manual = paste.language_is_manual;
-            let mut version_items = decode_version_meta_list(
-                versions_meta.get(id)?.as_ref().map(|value| value.value()),
+            self.apply_patch_and_archive(&write_txn, id, &mut paste, update)?;
+            write_paste_rows(
+                &write_txn,
+                &mut pastes,
+                id,
+                Some(old_recency_key),
+                Some(&paste),
             )?;
-            let mut version_meta_dirty = false;
-            apply_update_request(&mut paste, &update);
-            let content_changed = paste.content != old_content;
-
-            if content_changed {
-                let latest = version_items.first();
-                // `apply_update_request` already advanced `paste.updated_at` to
-                // the archival moment for the outgoing head snapshot.
-                let next = next_version_meta_for_content(
-                    old_content.as_str(),
-                    old_language.as_deref(),
-                    old_language_is_manual,
-                    paste.updated_at,
-                    latest,
-                );
-                if should_record_version(latest, &next, version_interval_secs) {
-                    let encoded_content = bincode::serialize(&old_content)?;
-                    versions_content
-                        .insert((id, next.version_id_ms), encoded_content.as_slice())?;
-                    version_items.insert(0, next);
-                    version_meta_dirty = true;
-                }
-            }
-            if version_items.len() > self.version_retention_limit() {
-                version_meta_dirty = true;
-            }
-            if version_meta_dirty {
-                prune_and_persist_version_meta(
-                    &mut versions_meta,
-                    &mut versions_content,
-                    id,
-                    &mut version_items,
-                    self.version_retention_limit(),
-                    protected_version_id_ms,
-                )?;
-            }
-
-            let encoded_paste = bincode::serialize(&paste)?;
-            let meta = PasteMeta::from(&paste);
-            let encoded_meta = bincode::serialize(&meta)?;
-            let new_recency_key = reverse_timestamp_key(paste.updated_at);
-
-            pastes.insert(id, encoded_paste.as_slice())?;
-            metas.insert(id, encoded_meta.as_slice())?;
-            if old_recency_key != new_recency_key {
-                let _ = updated.remove((old_recency_key, id))?;
-            }
-            updated.insert((new_recency_key, id), ())?;
-
-            Some(paste)
+            paste
         };
-
         write_txn.commit()?;
-        Ok(updated_paste)
+        Ok(Some(paste))
+    }
+
+    /// Apply a patch and retain any new historical snapshot in the same write transaction.
+    ///
+    /// # Arguments
+    /// - `txn`: Open write transaction.
+    /// - `id`: Canonical paste id.
+    /// - `paste`: Mutable working copy of the stored paste.
+    /// - `update`: Patch to apply.
+    ///
+    /// # Returns
+    /// `Ok(())` after applying the patch and retaining history.
+    ///
+    /// # Errors
+    /// Returns an error when version rows cannot be opened, decoded or written.
+    fn apply_patch_and_archive(
+        &self,
+        txn: &redb::WriteTransaction,
+        id: &str,
+        paste: &mut Paste,
+        update: UpdatePasteRequest,
+    ) -> Result<(), AppError> {
+        let mut history = PasteVersionHistory::open(txn, id)?;
+        let mut dirty = false;
+        if let Some((content, language, manual)) = apply_update_request(paste, update) {
+            let interval = if self.version_interval_secs.is_none()
+                && super::versioning::is_insertion(&content, &paste.content)
+            {
+                5 * 60
+            } else {
+                self.version_interval_secs()
+            };
+            dirty = history.archive(
+                &content,
+                language.as_deref(),
+                manual,
+                paste.updated_at,
+                Some(interval),
+            )?;
+        }
+        if dirty || history.versions.len() > self.version_retention_limit() {
+            history.persist(self.version_retention_limit())?;
+        }
+        Ok(())
     }
 
     /// Delete a paste by id.
+    ///
+    /// # Arguments
+    /// - `id`: Canonical paste id.
+    /// - `folder_guard`: Required for deletion of a foldered paste.
     ///
     /// # Returns
     /// `true` when a row was deleted, otherwise `false`.
     ///
     /// # Errors
-    /// Returns an error when storage or deserialization fails.
-    pub fn delete(&self, id: &str) -> Result<bool, AppError> {
+    /// Returns an error when a foldered paste lacks a guard or storage fails.
+    pub fn delete(
+        &self,
+        id: &str,
+        folder_guard: Option<&FolderTxnGuard<'_>>,
+    ) -> Result<bool, AppError> {
         let write_txn = self.db.begin_write()?;
-        let deleted = {
+        {
             let mut pastes = write_txn.open_table(PASTES)?;
-            let mut metas = write_txn.open_table(PASTES_META)?;
-            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
-            let mut versions_meta = write_txn.open_table(PASTE_VERSIONS_META)?;
-            let mut versions_content = write_txn.open_table(PASTE_VERSIONS_CONTENT)?;
-
-            let Some(old_guard) = pastes.get(id)? else {
+            let Some(guard) = pastes.get(id)? else {
                 return Ok(false);
             };
-            let paste = deserialize_paste(old_guard.value())?;
-            Self::reject_direct_folder_operation(
-                paste.folder_id.is_some(),
-                "Direct deletion of foldered pastes via PasteDb::delete is not allowed; \
-                 use TransactionOps::delete_paste_with_folder",
-            )?;
-            let recency_key = reverse_timestamp_key(paste.updated_at);
-            drop(old_guard);
-
-            let _ = updated.remove((recency_key, id))?;
-            let _ = pastes.remove(id)?;
-            let _ = metas.remove(id)?;
-            discard_paste_versions_for_delete(&mut versions_meta, &mut versions_content, id)?;
-            true
-        };
-
-        write_txn.commit()?;
-        Ok(deleted)
-    }
-
-    fn normalized_version_limit(limit: Option<usize>) -> usize {
-        match limit {
-            Some(0) => 0,
-            Some(value) => value.min(MAX_VERSION_LIST_LIMIT),
-            None => DEFAULT_VERSION_LIST_LIMIT,
+            let paste = deserialize_paste(guard.value())?;
+            drop(guard);
+            if paste.folder_id.is_some() && folder_guard.is_none() {
+                return Err(AppError::BadRequest(
+                    "Deleting a foldered paste requires a folder transaction guard".to_owned(),
+                ));
+            }
+            remove_active_paste(&write_txn, &mut pastes, id, &paste)?;
+            PasteVersionHistory::open(&write_txn, id)?.persist(0)?;
         }
+        write_txn.commit()?;
+        Ok(true)
     }
 
     /// List persisted historical versions for a paste, newest first.
@@ -439,7 +447,9 @@ impl PasteDb {
         paste_id: &str,
         limit: Option<usize>,
     ) -> Result<Option<Vec<VersionMeta>>, AppError> {
-        let limit = Self::normalized_version_limit(limit);
+        let limit = limit
+            .unwrap_or(DEFAULT_VERSION_LIST_LIMIT)
+            .min(MAX_VERSION_LIST_LIMIT);
 
         let read_txn = self.db.begin_read()?;
         let pastes = read_txn.open_table(PASTES)?;
@@ -449,13 +459,8 @@ impl PasteDb {
         if limit == 0 {
             return Ok(Some(Vec::new()));
         }
-        let versions_meta = read_txn.open_table(PASTE_VERSIONS_META)?;
-        let items = decode_version_meta_list(
-            versions_meta
-                .get(paste_id)?
-                .as_ref()
-                .map(|value| value.value()),
-        )?;
+        let items =
+            decode_version_meta_list(read_txn.open_table(PASTE_VERSIONS_META)?.get(paste_id)?)?;
         Ok(Some(items.into_iter().take(limit).collect()))
     }
 
@@ -476,39 +481,27 @@ impl PasteDb {
         version_id_ms: u64,
     ) -> Result<Option<VersionSnapshot>, AppError> {
         let read_txn = self.db.begin_read()?;
-        self.get_version_in_txn(&read_txn, paste_id, version_id_ms)
-    }
-
-    fn get_version_in_txn(
-        &self,
-        read_txn: &ReadTransaction,
-        paste_id: &str,
-        version_id_ms: u64,
-    ) -> Result<Option<VersionSnapshot>, AppError> {
         let pastes = read_txn.open_table(PASTES)?;
         if pastes.get(paste_id)?.is_none() {
             return Ok(None);
         }
 
-        let versions_meta = read_txn.open_table(PASTE_VERSIONS_META)?;
-        let version_items = decode_version_meta_list(
-            versions_meta
-                .get(paste_id)?
-                .as_ref()
-                .map(|value| value.value()),
-        )?;
-        let Some(meta) = version_items
-            .into_iter()
-            .find(|item| item.version_id_ms == version_id_ms)
+        let Some(meta) =
+            decode_version_meta_list(read_txn.open_table(PASTE_VERSIONS_META)?.get(paste_id)?)?
+                .into_iter()
+                .find(|item| item.version_id_ms == version_id_ms)
         else {
             return Ok(None);
         };
 
-        let versions_content = read_txn.open_table(PASTE_VERSIONS_CONTENT)?;
-        let Some(content_guard) = versions_content.get((paste_id, version_id_ms))? else {
+        let Some(content) = read_version_content(
+            &read_txn.open_table(PASTE_VERSIONS_CONTENT)?,
+            paste_id,
+            version_id_ms,
+        )?
+        else {
             return Ok(None);
         };
-        let content: String = bincode::deserialize(content_guard.value())?;
         Ok(Some(VersionSnapshot {
             paste_id: paste_id.to_string(),
             version_id_ms: meta.version_id_ms,
@@ -561,48 +554,6 @@ impl PasteDb {
         Ok(Some(duplicate))
     }
 
-    /// List canonical paste rows sorted by `updated_at` descending.
-    ///
-    /// # Arguments
-    /// - `limit`: Maximum rows to return.
-    /// - `folder_id`: Optional folder filter.
-    ///
-    /// # Returns
-    /// Up to `limit` canonical rows in descending recency order.
-    ///
-    /// # Errors
-    /// Returns an error when storage access or deserialization fails.
-    pub fn list(&self, limit: usize, folder_id: Option<String>) -> Result<Vec<Paste>, AppError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-
-        let read_txn = self.db.begin_read()?;
-        let updated_table = read_txn.open_table(PASTES_BY_UPDATED)?;
-        let pastes_table = read_txn.open_table(PASTES)?;
-        let mut pastes = Vec::new();
-
-        for item in updated_table.iter()? {
-            let (key, _) = item?;
-            let (_, paste_id) = key.value();
-            let Some(paste_guard) = pastes_table.get(paste_id)? else {
-                continue;
-            };
-            let paste = deserialize_paste(paste_guard.value())?;
-            if let Some(ref fid) = folder_id {
-                if paste.folder_id.as_ref() != Some(fid) {
-                    continue;
-                }
-            }
-            pastes.push(paste);
-            if pastes.len() >= limit {
-                break;
-            }
-        }
-
-        Ok(pastes)
-    }
-
     /// Return up to `limit` canonical paste ids, optionally filtered by folder.
     ///
     /// # Arguments
@@ -648,23 +599,54 @@ impl PasteDb {
         Ok(ids)
     }
 
-    /// Scan canonical paste rows and invoke `on_meta` for each derived [`PasteMeta`].
+    /// Scan canonical paste ids and folder assignments without deriving metadata.
+    ///
+    /// # Arguments
+    /// - `trust_unreadable_metadata`: Use a matching persisted folder assignment when the body cannot be decoded.
+    /// - `on_paste`: Visit each paste id and its known assignment.
     ///
     /// # Returns
     /// `Ok(())` when scan completes.
     ///
     /// # Errors
     /// Returns an error when storage access, deserialization, or callback execution fails.
-    pub fn scan_canonical_meta<F>(&self, mut on_meta: F) -> Result<(), AppError>
+    pub(crate) fn scan_canonical_paste_folders<F>(
+        &self,
+        trust_unreadable_metadata: bool,
+        mut on_paste: F,
+    ) -> Result<(), AppError>
     where
-        F: FnMut(PasteMeta) -> Result<(), AppError>,
+        F: FnMut(&str, Option<&str>) -> Result<(), AppError>,
     {
         let read_txn = self.db.begin_read()?;
         let pastes_table = read_txn.open_table(PASTES)?;
         for item in pastes_table.iter()? {
-            let (_, value) = item?;
-            let paste = deserialize_paste(value.value())?;
-            on_meta(PasteMeta::from(&paste))?;
+            let (key, value) = item?;
+            let id = key.value();
+            let folder_id = match helpers::folder_assignment(value.value()) {
+                Ok(folder) => {
+                    on_paste(id, folder)?;
+                    continue;
+                }
+                Err(error) if trust_unreadable_metadata => {
+                    let meta_table = read_txn.open_table(PASTES_META)?;
+                    let meta = meta_table.get(id)?.and_then(|row| {
+                        deserialize_meta(row.value())
+                            .ok()
+                            .filter(|meta| meta.id == id)
+                    });
+                    let Some(meta) = meta else {
+                        return Err(error.into());
+                    };
+                    tracing::warn!(
+                        paste_id = id,
+                        "Using last indexed assignment for unreadable paste: {error}"
+                    );
+                    meta.folder_id
+                }
+                Err(error) => return Err(error.into()),
+            };
+            on_paste(id, folder_id.as_deref())?;
         }
         Ok(())
     }
@@ -685,6 +667,32 @@ impl PasteDb {
         limit: usize,
         folder_id: Option<String>,
     ) -> Result<Vec<PasteMeta>, AppError> {
+        self.list_meta_after(limit, folder_id, None)
+    }
+
+    /// List metadata after an exclusive cursor in newest-first index order.
+    ///
+    /// The cursor is the last visible row's nonnegative update time in milliseconds
+    /// and its ID. The ID breaks ties when multiple rows share one timestamp.
+    ///
+    /// # Arguments
+    /// - `limit`: Maximum rows to return.
+    /// - `folder_id`: Optional folder filter.
+    /// - `cursor`: Last visible row from the previous page, if any.
+    ///
+    /// # Returns
+    /// Up to `limit` matching metadata rows.
+    ///
+    /// # Errors
+    /// Returns an error when storage access or deserialization fails.
+    pub fn list_meta_after(
+        &self,
+        limit: usize,
+        folder_id: Option<String>,
+        cursor: Option<(u64, &str)>,
+    ) -> Result<Vec<PasteMeta>, AppError> {
+        use std::ops::Bound::{Excluded, Unbounded};
+
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -696,7 +704,8 @@ impl PasteDb {
         // The index length bounds the allocation, so an unbounded `limit` is safe.
         let indexed = usize::try_from(updated_table.len()?).unwrap_or(usize::MAX);
         let mut metas = Vec::with_capacity(limit.min(indexed));
-        for item in updated_table.iter()? {
+        let start = cursor.map_or(Unbounded, |(millis, id)| Excluded((u64::MAX - millis, id)));
+        for item in updated_table.range((start, Unbounded))? {
             let (key, _) = item?;
             let (_, paste_id) = key.value();
             let Some(meta_guard) = meta_table.get(paste_id)? else {
@@ -716,6 +725,17 @@ impl PasteDb {
 
         Ok(metas)
     }
+}
+
+fn read_version_content(
+    contents: &impl ReadableTable<(&'static str, u64), &'static [u8]>,
+    paste_id: &str,
+    version_id_ms: u64,
+) -> Result<Option<String>, AppError> {
+    contents
+        .get((paste_id, version_id_ms))?
+        .map(|value| bincode::deserialize(value.value()).map_err(AppError::from))
+        .transpose()
 }
 
 #[cfg(test)]

@@ -5,8 +5,8 @@ use crossbeam_channel::TryRecvError;
 
 const REENTRY_STATUS: &str = "Close History or Diff before opening another one.";
 const MUTATION_STATUS: &str = "Close History or Diff to create, edit, or delete pastes.";
-const CREATE_DEFERRED_STATUS: &str = "Created new paste; it opens once you close History or Diff.";
-const RESET_STATUS: &str = "Reset in progress; editor is temporarily read-only.";
+const CREATE_DEFERRED_STATUS: &str = "Created a copy. Close History or Diff to open it.";
+const RESTORE_STATUS: &str = "Restore in progress. The editor is temporarily read-only.";
 
 #[test]
 fn history_modal_rejects_opening_diff_modal_while_it_owns_version_workflow() {
@@ -96,7 +96,7 @@ fn version_overlays_block_virtual_editor_fallback_shortcuts() {
 }
 
 #[test]
-fn closing_version_overlays_reconciles_hidden_selection_back_to_visible_projection() {
+fn closing_version_overlays_keeps_the_open_paste_when_search_hides_it() {
     enum OverlayCase {
         History,
         Diff,
@@ -119,13 +119,10 @@ fn closing_version_overlays_reconciles_hidden_selection_back_to_visible_projecti
 
         assert_eq!(
             harness.app.selected_id.as_deref(),
-            Some("beta"),
-            "closing a detached version workflow should restore a visible main-view selection"
+            Some("alpha"),
+            "closing a detached version workflow keeps the current paste"
         );
-        match recv_cmd(&harness.cmd_rx) {
-            CoreCmd::GetPaste { id, .. } => assert_eq!(id, "beta"),
-            other => panic!("expected GetPaste command, got {:?}", other),
-        }
+        assert!(harness.cmd_rx.is_empty());
     }
 }
 
@@ -138,14 +135,15 @@ fn refused_version_overlay_selection_preserves_picker_pin_and_queued_state() {
         harness.app.version_ui.history_modal_open = history;
         harness.app.version_ui.diff_modal_open = !history;
         harness.app.pending_selection_id = Some("queued".into());
-        harness.app.pending_picker_open = Some(PendingPickerOpen {
-            id: "queued".into(),
-            query: "needle".into(),
-            scope: SearchScope::Body,
-            case_sensitive: true,
-            input_events: vec![egui::Event::Text("retained input".into())],
-            input_ready: false,
-        });
+        harness.app.pending_editor_open = Some(PendingEditorOpen::new(
+            EditorOpenTarget::Picker {
+                id: "queued".into(),
+                query: "needle".into(),
+                scope: SearchScope::Body,
+                case_sensitive: true,
+            },
+            vec![egui::Event::Text("retained input".into())],
+        ));
         harness.app.pending_delete_id = Some("alpha".into());
 
         for target in ["beta", "alpha"] {
@@ -154,16 +152,23 @@ fn refused_version_overlay_selection_preserves_picker_pin_and_queued_state() {
             assert_eq!(harness.app.picker_selection_pin.as_deref(), Some("alpha"));
             assert_eq!(harness.app.pending_selection_id.as_deref(), Some("queued"));
             assert_eq!(harness.app.pending_delete_id.as_deref(), Some("alpha"));
-            let opening = harness.app.pending_picker_open.as_ref().unwrap();
-            assert_eq!(opening.id, "queued");
-            assert_eq!(opening.query, "needle");
-            assert_eq!(opening.scope, SearchScope::Body);
-            assert!(opening.case_sensitive);
+            let opening = harness.app.pending_editor_open.as_ref().unwrap();
             assert_eq!(
-                opening.input_events,
-                vec![egui::Event::Text("retained input".into())]
+                opening.target,
+                EditorOpenTarget::Picker {
+                    id: "queued".into(),
+                    query: "needle".into(),
+                    scope: SearchScope::Body,
+                    case_sensitive: true
+                }
             );
-            assert!(!opening.input_ready);
+            assert_eq!(
+                opening.input_batches,
+                VecDeque::from([EditorInputBatch::Native(vec![egui::Event::Text(
+                    "retained input".into()
+                )])])
+            );
+            assert_eq!(opening.phase, EditorOpenPhase::Opening);
             assert!(harness.cmd_rx.try_recv().is_err());
         }
 
@@ -216,23 +221,23 @@ fn diff_modal_rejects_opening_history_modal_while_it_owns_version_workflow() {
 }
 
 #[test]
-fn history_reset_confirm_rejects_opening_diff_modal() {
+fn history_restore_confirm_rejects_opening_diff_modal() {
     let mut harness = make_app();
     harness.app.version_ui.history_modal_open = true;
-    harness.app.version_ui.history_reset_confirm_open = true;
-    harness.app.version_ui.history_reset_confirm_target = Some(42);
+    harness.app.version_ui.history_restore_confirm_open = true;
+    harness.app.version_ui.history_restore_confirm_target = Some(42);
 
     harness.app.open_diff_modal();
 
     assert!(harness.app.version_ui.history_modal_open);
-    assert!(harness.app.version_ui.history_reset_confirm_open);
+    assert!(harness.app.version_ui.history_restore_confirm_open);
     assert_eq!(
-        harness.app.version_ui.history_reset_confirm_target,
+        harness.app.version_ui.history_restore_confirm_target,
         Some(42)
     );
     assert!(
         !harness.app.version_ui.diff_modal_open,
-        "history reset confirm should keep exclusive modal ownership"
+        "history restore confirm should keep exclusive modal ownership"
     );
     assert_eq!(
         harness
@@ -257,9 +262,10 @@ fn paste_created_during_version_overlay_defers_selection_until_overlay_closes() 
 
     let mut created = Paste::new("new-content".to_string(), "new-note".to_string());
     created.id = "new-id".to_string();
-    harness
-        .app
-        .apply_event(CoreEvent::PasteCreated { paste: created });
+    harness.app.apply_event(CoreEvent::PasteCreated {
+        request_id: None,
+        paste: created,
+    });
 
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     assert!(harness.app.version_ui.history_modal_open);
@@ -289,16 +295,16 @@ fn paste_created_during_version_overlay_defers_selection_until_overlay_closes() 
 }
 
 #[test]
-fn reset_in_flight_rejects_opening_version_overlays_after_history_closes() {
+fn restore_in_flight_rejects_opening_version_overlays_after_history_closes() {
     let mut harness = make_app();
     harness.app.version_ui.history_modal_open = true;
-    harness.app.version_ui.history_reset_in_flight_paste_id = Some("alpha".to_string());
+    harness.app.version_ui.history_restore_in_flight_paste_id = Some("alpha".to_string());
 
     harness.app.close_history_modal();
     assert!(harness
         .app
         .version_ui
-        .history_reset_in_flight_paste_id
+        .history_restore_in_flight_paste_id
         .is_some());
 
     harness.app.open_diff_modal();
@@ -309,7 +315,7 @@ fn reset_in_flight_rejects_opening_version_overlays_after_history_closes() {
             .status
             .as_ref()
             .map(|status| status.text.as_str()),
-        Some(RESET_STATUS)
+        Some(RESTORE_STATUS)
     );
 
     harness.app.open_history_modal();
@@ -320,7 +326,7 @@ fn reset_in_flight_rejects_opening_version_overlays_after_history_closes() {
             .status
             .as_ref()
             .map(|status| status.text.as_str()),
-        Some(RESET_STATUS)
+        Some(RESTORE_STATUS)
     );
     assert!(matches!(
         harness.cmd_rx.try_recv(),
@@ -502,13 +508,9 @@ fn diff_focuses_its_query_on_every_toolbar_open() {
     for open in 1..=3 {
         let output = run_discovery_frame_once(&mut harness.app, &ctx, Vec::new());
         let diff_button = rendered_label_center(&output, "Diff");
-        for pressed in [true, false] {
-            assert_accessible_focus(&run_discovery_frame_once(
-                &mut harness.app,
-                &ctx,
-                primary_pointer_events(diff_button, pressed),
-            ));
-        }
+        click_primary(diff_button, None, |events| {
+            assert_accessible_focus(&run_discovery_frame_once(&mut harness.app, &ctx, events));
+        });
         for _ in 0..3 {
             assert_accessible_focus(&run_discovery_frame_once(
                 &mut harness.app,

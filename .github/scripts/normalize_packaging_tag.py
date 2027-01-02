@@ -5,22 +5,20 @@ from __future__ import annotations
 
 import sys
 
-from release_versioning import VersionValidationError, normalize_packaging_tag
+from release_versioning import VersionValidationError, fail, parse_packaging_version
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = argv if argv is not None else sys.argv[1:]
+def main() -> int:
+    args = sys.argv[1:]
     if len(args) != 1:
-        print("usage: normalize_packaging_tag.py <tag-or-version>", file=sys.stderr)
-        return 1
+        fail("usage: normalize_packaging_tag.py <tag-or-version>")
 
     try:
-        normalized = normalize_packaging_tag(args[0])
+        version, _ = parse_packaging_version(args[0])
     except VersionValidationError as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
+        fail(str(exc))
 
-    print(normalized)
+    print(f"v{version}")
     return 0
 
 

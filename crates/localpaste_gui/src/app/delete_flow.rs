@@ -1,41 +1,41 @@
 //! Delete workflows that must coordinate with local editor save state.
 
-use super::deferred_saves::rollback_deferred_save_dispatches;
-use super::{LocalPasteApp, PickerDeleteTransition, SaveStatus, ToastAction, SEARCH_DEBOUNCE};
+use super::{DraftAction, LocalPasteApp, SaveStatus, SelectedDeleteTransition};
 use crate::backend::CoreCmd;
-use std::time::Instant;
 
 /// Status explaining why discovery retains input during a selected-paste delete.
-pub(super) const PICKER_DELETE_TRANSITION_BLOCKED_STATUS: &str =
+pub(super) const SELECTED_DELETE_TRANSITION_BLOCKED_STATUS: &str =
     "Finishing deletion before returning to the editor...";
+
+/// Backend result that can complete a pending deletion of the selected paste.
+pub(super) enum SelectedDeleteOutcome {
+    Delete,
+    Replacement,
+    Missing,
+}
 
 impl LocalPasteApp {
     /// Applies a delete acknowledgement and retains picker ownership through replacement loading.
     ///
     /// # Arguments
     /// - `id`: Paste whose deletion has completed.
-    /// - `undo_token`: Recovery action available for this acknowledged deletion.
-    pub(super) fn apply_paste_deleted(&mut self, id: String, undo_token: Option<String>) {
+    ///
+    /// # Returns
+    /// Whether the deleted paste was selected.
+    pub(super) fn apply_paste_deleted(&mut self, id: &str) -> bool {
         let deleted_index = self.pastes.iter().position(|paste| paste.id == id);
-        let was_selected = self.selected_id.as_deref() == Some(id.as_str());
-        let picker_delete_transition = if self.picker_delete_matches_deleted(id.as_str()) {
-            self.picker_delete_transition.take()
-        } else {
-            None
-        };
+        let was_selected = self.selected_id.as_deref() == Some(id);
+        let selected_delete_transition =
+            self.take_selected_delete_transition(id, SelectedDeleteOutcome::Delete);
         let requested_replacement_id = self
             .pending_selection_id
             .clone()
-            .filter(|pending_id| pending_id != &id);
+            .filter(|pending_id| pending_id != id);
         self.all_pastes.retain(|paste| paste.id != id);
         self.pastes.retain(|paste| paste.id != id);
         self.palette_search_results.retain(|paste| paste.id != id);
-        if self.paste_picker_open {
-            self.palette_search_last_sent.clear();
-            self.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-        }
-        self.clear_pending_palette_copy_for(id.as_str());
-        self.clear_picker_selection_context_for(id.as_str());
+        self.clear_pending_palette_copy_for(id);
+        self.clear_picker_selection_context_for(id);
         if was_selected {
             let replacement_id = requested_replacement_id.or_else(|| {
                 deleted_index.and_then(|index| {
@@ -46,100 +46,71 @@ impl LocalPasteApp {
                 })
             });
             self.clear_selection();
-            if let Some(replacement_id) = replacement_id {
-                if let Some(transition) = picker_delete_transition {
-                    self.select_picker_delete_replacement(transition, replacement_id);
-                } else {
-                    let _ = self.select_paste(replacement_id);
+            if let Some(replacement_id) = replacement_id.filter(|_| !self.creating_editor()) {
+                let transition = selected_delete_transition.map(|mut transition| {
+                    transition.replacement_id = Some(replacement_id.clone());
+                    transition
+                });
+                if self.select_paste(replacement_id) && transition.is_some() {
+                    self.selected_delete_transition = transition;
                 }
             }
-            if let Some(undo_token) = undo_token {
-                self.notify_with_action("Paste deleted.", ToastAction::UndoDelete { undo_token });
-            } else {
-                self.notify("Paste deleted. Undo unavailable.");
-            }
-        } else if let Some(undo_token) = undo_token {
-            self.notify_with_action(
-                "Paste deleted; list refreshed.",
-                ToastAction::UndoDelete { undo_token },
-            );
-        } else {
-            self.notify("Paste deleted; list refreshed. Undo unavailable.");
         }
-        self.request_refresh();
+        self.closed_histories.retain(|(key, _, _)| key != id);
+        was_selected
     }
 
-    /// Whether a selected-picker delete still owns keyboard and selection state.
+    /// Whether a selected-paste delete still owns keyboard and selection state.
     ///
     /// # Returns
     /// `true` until the accepted delete and replacement load have settled.
-    pub(super) fn picker_delete_transition_active(&self) -> bool {
-        self.picker_delete_transition.is_some()
+    pub(super) fn selected_delete_transition_active(&self) -> bool {
+        self.selected_delete_transition.is_some()
     }
 
-    /// Starts the ownership fence for a selected paste deleted from the picker.
-    pub(super) fn begin_picker_delete_transition(&mut self, deleted_id: String) {
-        self.picker_delete_transition = Some(PickerDeleteTransition {
+    /// Starts the ownership fence for a selected paste deleted by any surface.
+    fn begin_selected_delete_transition(&mut self, deleted_id: String) {
+        self.selected_delete_transition = Some(SelectedDeleteTransition {
             deleted_id,
             replacement_id: None,
         });
     }
 
-    /// Reports the shared status while the selected-picker delete is settling.
-    pub(super) fn set_picker_delete_transition_blocked_status(&mut self) {
-        self.notify(PICKER_DELETE_TRANSITION_BLOCKED_STATUS);
+    /// Reports the shared status while the selected-paste delete is settling.
+    pub(super) fn set_selected_delete_transition_blocked_status(&mut self) {
+        self.notify(SELECTED_DELETE_TRANSITION_BLOCKED_STATUS, None);
     }
 
-    /// Clears a transition when `id` is its successfully loaded or failed replacement paste.
-    pub(super) fn clear_picker_delete_transition_for_replacement(&mut self, id: &str) {
-        let matches = self
-            .picker_delete_transition
-            .as_ref()
-            .is_some_and(|transition| transition.replacement_id.as_deref() == Some(id));
-        if matches {
-            self.picker_delete_transition = None;
-        }
-    }
-
-    /// Clears a transition when `id` is the delete request that reached a terminal outcome.
-    pub(super) fn clear_picker_delete_transition_for_deleted(&mut self, id: &str) {
-        let matches = self
-            .picker_delete_transition
-            .as_ref()
-            .is_some_and(|transition| transition.deleted_id == id);
-        if matches {
-            self.picker_delete_transition = None;
-        }
-    }
-
-    /// Clears any selected-picker delete that can no longer receive backend replies.
-    pub(super) fn clear_picker_delete_transition(&mut self) {
-        self.picker_delete_transition = None;
-    }
-
-    /// Whether `id` is the paste whose selected-picker delete is awaiting acknowledgement.
-    ///
-    /// # Returns
-    /// `true` when the active transition belongs to this deleted paste.
-    pub(super) fn picker_delete_matches_deleted(&self, id: &str) -> bool {
-        self.picker_delete_transition
-            .as_ref()
-            .is_some_and(|transition| transition.deleted_id == id)
-    }
-
-    /// Selects the adjacent paste without releasing picker ownership until its load settles.
+    /// Ends a selected-paste delete transition when the outcome matches its target.
     ///
     /// # Arguments
-    /// - `transition`: Matching delete transition removed while selection is dispatched.
-    /// - `replacement_id`: Adjacent paste to load before releasing ownership.
-    fn select_picker_delete_replacement(
+    /// - `id`: Paste named in the result.
+    /// - `outcome`: Stage to match against the pending transition.
+    ///
+    /// # Returns
+    /// The completed transition so a successful delete can hand off to a replacement.
+    pub(super) fn take_selected_delete_transition(
         &mut self,
-        mut transition: PickerDeleteTransition,
-        replacement_id: String,
-    ) {
-        transition.replacement_id = Some(replacement_id.clone());
-        if self.select_paste(replacement_id) {
-            self.picker_delete_transition = Some(transition);
+        id: &str,
+        outcome: SelectedDeleteOutcome,
+    ) -> Option<SelectedDeleteTransition> {
+        let matches = self
+            .selected_delete_transition
+            .as_ref()
+            .is_some_and(|transition| {
+                let replacement = transition.replacement_id.as_deref();
+                match outcome {
+                    SelectedDeleteOutcome::Delete => transition.deleted_id == id,
+                    SelectedDeleteOutcome::Replacement => replacement == Some(id),
+                    SelectedDeleteOutcome::Missing => {
+                        replacement.unwrap_or(&transition.deleted_id) == id
+                    }
+                }
+            });
+        if matches {
+            self.selected_delete_transition.take()
+        } else {
+            None
         }
     }
 
@@ -147,18 +118,32 @@ impl LocalPasteApp {
     /// # Returns
     /// `true` when the backend command was queued or accepted for deferred dispatch, otherwise `false`.
     pub(super) fn send_delete_paste(&mut self, id: String) -> bool {
+        if (self.selected_id.as_deref() == Some(&id)
+            || self.pending_selection_id.as_deref() == Some(&id))
+            && self.block_discarding_queued_input()
+        {
+            return false;
+        }
         if self.mutation_shortcut_block_reason().is_some() {
             self.set_mutation_shortcut_blocked_status();
             return false;
         }
-        if self.history_reset_pending_for(id.as_str()) {
-            self.set_reset_transition_blocked_status();
+        if self.history_restore_pending_for(id.as_str()) {
+            self.set_restore_transition_blocked_status();
             return false;
         }
-        if self.delete_requires_selected_flush(id.as_str()) {
-            return self.queue_delete_after_selected_flush(id);
+        let selected = self.selected_id.as_deref() == Some(&id);
+        let accepted = if self.delete_requires_selected_flush(&id) {
+            self.queue_delete_after_selected_flush(id.clone())
+        } else {
+            self.dispatch_delete_paste(id.clone())
+        };
+        // The delete can commit before the next frame. A later edit could
+        // reach neither the deleted row nor its already staged Undo snapshot.
+        if accepted && selected {
+            self.begin_selected_delete_transition(id);
         }
-        self.dispatch_delete_paste(id)
+        accepted
     }
 
     /// Dispatches a delete whose user intent and prerequisite saves were already accepted.
@@ -169,7 +154,16 @@ impl LocalPasteApp {
         )
     }
 
-    /// Deletes the currently selected paste, if any.
+    /// Asks for confirmation on the currently loaded paste.
+    pub(super) fn request_selected_delete(&mut self) {
+        if self.mutation_shortcut_block_reason().is_some() {
+            self.set_mutation_shortcut_blocked_status();
+        } else if self.selected_paste_loaded() {
+            self.confirmation = Some((self.active_buffer_epoch, DraftAction::Delete));
+        }
+    }
+
+    /// Deletes the currently selected paste after confirmation.
     pub(super) fn delete_selected(&mut self) {
         if let Some(id) = self.selected_id.clone() {
             let _sent = self.send_delete_paste(id);
@@ -186,27 +180,17 @@ impl LocalPasteApp {
 
     fn queue_delete_after_selected_flush(&mut self, id: String) -> bool {
         self.pending_delete_id = Some(id.clone());
-        let content_save_needed = self.save_status == SaveStatus::Dirty;
-        let metadata_save_needed = self.metadata_dirty;
-        if content_save_needed {
-            self.save_now();
-        }
-        if metadata_save_needed {
-            self.save_metadata_now();
-        }
-
-        let content_save_dispatched = !content_save_needed || self.save_in_flight;
-        let metadata_save_dispatched = !metadata_save_needed || self.metadata_save_in_flight;
-        if !content_save_dispatched || !metadata_save_dispatched {
-            rollback_deferred_save_dispatches(self, content_save_needed, metadata_save_needed);
+        if !self.dispatch_deferred_saves() {
             self.pending_delete_id = None;
-            self.clear_picker_delete_transition_for_deleted(id.as_str());
-            self.notify("Delete canceled because current paste could not be saved.");
+            let _ = self.take_selected_delete_transition(&id, SelectedDeleteOutcome::Delete);
+            self.notify(
+                "Delete canceled because current paste could not be saved.",
+                None,
+            );
             return false;
         }
 
         self.set_status("Saving current paste before deleting...");
-        self.maybe_continue_pending_delete();
         true
     }
 
@@ -224,8 +208,8 @@ impl LocalPasteApp {
         // every GUI-owned selected-paste buffer has been persisted.
         if self.selected_id.as_deref() != Some(paste_id.as_str()) {
             self.pending_delete_id = None;
-            self.clear_picker_delete_transition_for_deleted(paste_id.as_str());
-            self.notify("Delete canceled because the selected paste changed.");
+            let _ = self.take_selected_delete_transition(&paste_id, SelectedDeleteOutcome::Delete);
+            self.notify("Delete canceled because the selected paste changed.", None);
             return;
         }
         if self.delete_requires_selected_flush(paste_id.as_str()) {
@@ -238,7 +222,7 @@ impl LocalPasteApp {
         }
         self.pending_delete_id = None;
         if !self.dispatch_delete_paste(paste_id.clone()) {
-            self.clear_picker_delete_transition_for_deleted(paste_id.as_str());
+            let _ = self.take_selected_delete_transition(&paste_id, SelectedDeleteOutcome::Delete);
         }
     }
 }

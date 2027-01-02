@@ -2,25 +2,21 @@
 
 LocalPaste stores technical text locally for editing, search, diff, and version recovery.
 
-> [!TIP]
-> The recommended way to get LocalPaste is to download the latest release for your operating system from [GitHub Releases](https://github.com/pszemraj/localpaste.rs/releases).
+![LocalPaste editing a Rust snippet beside pastes grouped by date, with Auto language detection and sidebar filters](assets/ui.jpg)
 
-![LocalPaste Screenshot](assets/ui.jpg)
+Save snippets, logs, stack traces, config fragments, prompts, queries, links or notes. The GUI [detects the language](docs/language-detection.md) and highlights supported formats. Search titles, metadata or body text, then narrow the list by language or a smart filter such as Today, Code or Logs.
 
-Pastes can be code snippets, logs, stack traces, config fragments, prompts, queries, links, or notes. The GUI detects each paste's language and highlights it. Sidebar search can be limited to titles, metadata, or body text, and smart filters (Today, Code, Config, Logs, and others) with a language filter narrow the list.
+Use the [command palette](docs/dev/gui-notes.md#discovery-overlays-and-help) for actions and the [paste picker](docs/dev/gui-notes.md#search-and-paste-picker) to open, copy or delete a paste across collections. Compare pastes in [Diff](docs/dev/gui-notes.md#diff) or recover a version in [History](docs/dev/gui-notes.md#history). Only GUI deletions offer [Undo](docs/storage.md#delete-undo-staging).
 
-`Ctrl/Cmd+K` opens a command palette, and `Ctrl/Cmd+Shift+K` opens a picker that finds a paste by name or content and opens, copies, or deletes it. Each paste keeps earlier versions that can be browsed in History, compared in Diff, and restored, and a deletion can be undone for a few seconds.
+The desktop app exposes a [localhost API](docs/architecture.md#paste-routes) for terminal capture and scripts. Other local processes can [read and change pastes without signing in](docs/security.md). Use `lpaste` with an open GUI or run the standalone server when working without the desktop app.
 
-It is local-first by design. The desktop app is the main workspace, backed by an embedded database on your machine. A localhost API and the `lpaste` CLI can use the same store, so terminal capture, scripts, and the GUI can fit into one workflow without sending sensitive material to a cloud pastebin.
+## Quick start
 
-> [!WARNING]
-> Follow the [storage operational expectations](docs/storage.md#operational-expectations) when combining GUI, server, and CLI workflows.
+Download LocalPaste from [GitHub Releases](https://github.com/pszemraj/localpaste.rs/releases) and follow the [installation steps for your platform](docs/release-gui.md).
 
-## Quick Start
+Upgrade the GUI, standalone server and `lpaste` together. Check your [backup location](docs/deployment.md#backups) before the [first launch on Linux or macOS](docs/storage.md#choosing-a-database).
 
-Download the latest binary for your system from [GitHub Releases](https://github.com/pszemraj/localpaste.rs/releases), then install and run LocalPaste; [GUI releases](docs/release-gui.md) lists artifact names and platform installation details.
-
-Source builds need Git, Rust with Cargo (with rustup, the checkout's `rust-toolchain.toml` selects and installs 1.95.0), and a native C/C++ build toolchain. Linux builds also need `pkg-config` and OpenSSL development headers (`libssl-dev` on Debian and Ubuntu, `openssl-devel` on Fedora).
+Source builds need Git, Rust with Cargo, and a native C/C++ build toolchain. With rustup, [rust-toolchain.toml](rust-toolchain.toml) selects Rust 1.95.0. Linux builds also need `pkg-config` and OpenSSL development headers (`libssl-dev` on Debian and Ubuntu, `openssl-devel` on Fedora).
 
 ```bash
 git clone https://github.com/pszemraj/localpaste.rs.git
@@ -30,38 +26,56 @@ cargo --version
 cargo run
 ```
 
-In the GUI, the quickest way to keep something is to paste it: copy text anywhere, switch to LocalPaste, and press `Ctrl/Cmd+V`. Unless the editor or another text field has focus, the clipboard becomes a new paste in the sidebar. `Ctrl/Cmd+Shift+V` adds the clipboard to the open paste instead. `Ctrl/Cmd+N` starts an empty paste, and `F1` lists every shortcut.
+Press `Ctrl/Cmd+N` to start a new paste, then type or paste text into the editor. Press `F1` for shortcuts. You can also [create or append from the clipboard](docs/dev/gui-notes.md#clipboard-shortcuts).
+
+Press `Ctrl/Cmd+S` or wait for autosave. Look for **Saved** in the status bar. If a save fails, keep the draft open and [retry or copy the text](docs/dev/gui-notes.md#status-and-notifications) before closing.
 
 For a double-clickable macOS app that you can keep in the Dock, see [Build a local Mac app](docs/release-gui.md#build-a-local-mac-app).
 
-Default GUI/server builds use Magika; see [detection build options](docs/language-detection.md#feature-topology) if ONNX Runtime is unavailable on your platform.
+For builds without ONNX Runtime, see [detection build options](docs/language-detection.md#feature-topology).
 
-## Server And CLI
+## Server and CLI
 
-`lpaste` and the standalone server are not part of the release downloads. From a source checkout, install both into Cargo's binary directory (`~/.cargo/bin` by default):
+Release downloads contain the GUI only. On Linux and Windows, the downloaded `localpaste` executable opens the GUI. The following commands install a **standalone server** with the same name and a separate `lpaste` CLI. Run them from the [source checkout](#quick-start) with Cargo's binary directory (`~/.cargo/bin` by default) on `PATH`.
 
 ```bash
 cargo install --locked --path crates/localpaste_server --bin localpaste
 cargo install --locked --path crates/localpaste_cli --bin lpaste
+localpaste --help
+lpaste --version
 ```
 
-With no GUI open on the same database, run the server in one terminal and use the CLI from another:
+Skip terminal A if the GUI is running. Otherwise, start the [standalone server](docs/architecture.md#headless-topology) and leave it running.
 
 ```bash
 # Terminal A: serve on the default local endpoint, 127.0.0.1:38411
 localpaste
+```
 
+In terminal B, use the standalone server's [listening address](docs/cli-gui-workflows.md#connect-to-the-running-gui). For the GUI, leave `LP_SERVER` unset and skip this command.
+
+```bash
+export LP_SERVER=http://127.0.0.1:38411
+```
+
+```bash
 # Terminal B: create and list pastes
 echo "hello from quickstart" | lpaste new --name "quickstart"
 lpaste list --limit 5
 ```
 
-An open GUI serves the same API itself, so run only `lpaste`. See [CLI workflows](docs/cli-gui-workflows.md) for how `lpaste` finds the GUI and for more examples, and [deployment](docs/deployment.md) to run the server as a background service.
+The list should show `quickstart` and its paste ID. Use the ID to [retrieve a paste](docs/cli-gui-workflows.md#search-and-retrieve-pastes) or [restore a version](docs/cli-gui-workflows.md#restore-or-duplicate). See also [running the server as a service](docs/deployment.md) and the [documentation map](docs/README.md).
 
-## Documentation
+## Configuration
 
-The [documentation map](docs/README.md) links the guides for CLI workflows, storage, security, deployment, and development.
+Defaults work without a config file. LocalPaste reads [environment variables](docs/config_reference.env) and does not load `.env` automatically. To try the GUI with a separate database under `./data/localpaste`, close the first instance and run this from the checkout in Bash or Zsh.
+
+```bash
+(set -a; . ./.env.example && cargo run)
+```
+
+The [example](.env.example) applies only to that launch. The data stays in the checkout. From a second terminal in the same directory, check the example store with `(unset LP_SERVER; DB_PATH=./data/localpaste lpaste list)`.
 
 ## License
 
-MIT
+[MIT](LICENSE)

@@ -341,19 +341,14 @@ impl AstCollector {
         }
     }
 
-    fn enter_test_context(&mut self, attrs: &[Attribute]) -> bool {
-        let previous = self.test_context;
-        self.test_context |= has_cfg_attr(attrs);
-        previous
-    }
-
     fn visit_in_test_context<'node, T>(
         &mut self,
         attrs: &[Attribute],
         node: &'node T,
         visit: impl FnOnce(&mut Self, &'node T),
     ) {
-        let previous = self.enter_test_context(attrs);
+        let previous = self.test_context;
+        self.test_context |= has_cfg_attr(attrs);
         if !self.test_context || self.include_tests {
             visit(self, node);
         }
@@ -373,9 +368,8 @@ impl AstCollector {
         body: &syn::Block,
         span: proc_macro2::Span,
     ) {
-        let has_cfg = self.test_context || has_cfg_attr(attrs);
         let is_test = has_test_attr(attrs);
-        if !self.include_tests && (has_cfg || is_test) {
+        if !self.include_tests && is_test {
             return;
         }
         for attr in attrs {
@@ -408,7 +402,7 @@ impl AstCollector {
             vis,
             is_method,
             is_trait_impl_method,
-            has_cfg,
+            has_cfg: self.test_context,
             is_test,
             allow_dead_code: allows_dead_code(attrs),
             normalized_nodes,
@@ -420,75 +414,61 @@ impl AstCollector {
 
 impl<'ast> Visit<'ast> for AstCollector {
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
-        let previous = self.enter_test_context(&node.attrs);
-        if self.test_context && !self.include_tests {
-            self.test_context = previous;
-            return;
-        }
-        if let Some((_, items)) = node.content.as_ref() {
-            self.module_path.push(node.ident.to_string());
-            for item in items {
-                self.visit_item(item);
+        self.visit_in_test_context(&node.attrs, node, |collector, node| {
+            if let Some((_, items)) = &node.content {
+                collector.module_path.push(node.ident.to_string());
+                for item in items {
+                    collector.visit_item(item);
+                }
+                collector.module_path.pop();
             }
-            self.module_path.pop();
-        }
-        self.test_context = previous;
+        });
     }
 
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
-        let previous = self.enter_test_context(&node.attrs);
-        let vis = classify_visibility(&node.vis);
-        self.push_function(
-            node.sig.ident.to_string(),
-            None,
-            vis,
-            false,
-            false,
-            node.attrs.as_slice(),
-            node.block.as_ref(),
-            node.sig.ident.span(),
-        );
-        self.test_context = previous;
+        self.visit_in_test_context(&node.attrs, node, |collector, node| {
+            collector.push_function(
+                node.sig.ident.to_string(),
+                None,
+                classify_visibility(&node.vis),
+                false,
+                false,
+                &node.attrs,
+                &node.block,
+                node.sig.ident.span(),
+            );
+        });
     }
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
-        let previous = self.enter_test_context(&node.attrs);
-        if self.test_context && !self.include_tests {
-            self.test_context = previous;
-            return;
-        }
-        let owner = normalize_type_name(node.self_ty.as_ref());
-        let trait_impl = node.trait_.is_some();
-        for item in &node.items {
-            if let ImplItem::Fn(method) = item {
-                let previous = self.enter_test_context(&method.attrs);
-                let vis = classify_visibility(&method.vis);
-                self.push_function(
-                    method.sig.ident.to_string(),
-                    Some(owner.clone()),
-                    vis,
-                    true,
-                    trait_impl,
-                    method.attrs.as_slice(),
-                    &method.block,
-                    method.sig.ident.span(),
-                );
-                self.test_context = previous;
+        self.visit_in_test_context(&node.attrs, node, |collector, node| {
+            let owner = normalize_type_name(&node.self_ty);
+            let trait_impl = node.trait_.is_some();
+            for item in &node.items {
+                if let ImplItem::Fn(method) = item {
+                    collector.visit_in_test_context(&method.attrs, method, |collector, method| {
+                        collector.push_function(
+                            method.sig.ident.to_string(),
+                            Some(owner.clone()),
+                            classify_visibility(&method.vis),
+                            true,
+                            trait_impl,
+                            &method.attrs,
+                            &method.block,
+                            method.sig.ident.span(),
+                        );
+                    });
+                }
             }
-        }
-        self.test_context = previous;
+        });
     }
 
     fn visit_file(&mut self, node: &'ast File) {
-        let previous = self.enter_test_context(&node.attrs);
-        if self.test_context && !self.include_tests {
-            self.test_context = previous;
-            return;
-        }
-        for item in &node.items {
-            self.visit_item(item);
-        }
-        self.test_context = previous;
+        self.visit_in_test_context(&node.attrs, node, |collector, node| {
+            for item in &node.items {
+                collector.visit_item(item);
+            }
+        });
     }
 
     fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
@@ -508,19 +488,8 @@ impl<'ast> Visit<'ast> for AstCollector {
     }
 
     fn visit_attribute(&mut self, node: &'ast Attribute) {
-        if self.test_context {
-            return;
-        }
-        let Meta::List(meta) = &node.meta else {
-            return;
-        };
-        let Ok(items) = meta
-            .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
-        else {
-            return;
-        };
-        for item in items {
-            collect_attribute_callback_refs(&item, &mut self.attribute_refs);
+        if !self.test_context && matches!(node.meta, Meta::List(_)) {
+            collect_attribute_callback_refs(&node.meta, &mut self.attribute_refs);
         }
     }
 }

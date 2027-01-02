@@ -42,8 +42,10 @@ def discover_workflow_paths(inputs: list[str]) -> list[Path]:
     for raw in inputs:
         candidate = Path(raw)
         if candidate.is_dir():
-            paths.extend(sorted(candidate.glob("*.yml")))
-            paths.extend(sorted(candidate.glob("*.yaml")))
+            files = sorted(candidate.glob("*.yml")) + sorted(candidate.glob("*.yaml"))
+            if not files:
+                raise ValueError(f"no workflow files found in {candidate}")
+            paths.extend(files)
         else:
             paths.append(candidate)
 
@@ -302,16 +304,12 @@ def is_pwsh_shell(shell: str) -> bool:
     return normalize_shell_name(shell) == "pwsh"
 
 
-def sanitize_for_bash(script: str) -> str:
-    return GHA_EXPR_RE.sub("GHA_EXPR", script)
-
-
 def check_bash_syntax(script: str, path: str) -> list[str]:
     if not can_run_bash():
-        return []
+        return [f"{path}: bash is required to check shell syntax"]
     result = subprocess.run(
         ["bash", "-n"],
-        input=sanitize_for_bash(script),
+        input=GHA_EXPR_RE.sub("GHA_EXPR", script),
         capture_output=True,
         text=True,
         check=False,
@@ -419,7 +417,7 @@ def validate_release_job_shape(path: Path, data: dict[str, Any]) -> list[str]:
         expected_matrix = {
             ("windows-2022", "x86_64-pc-windows-msvc"),
             ("ubuntu-22.04", "x86_64-unknown-linux-gnu"),
-            ("macos-14", "aarch64-apple-darwin"),
+            ("macos-15", "aarch64-apple-darwin"),
         }
         actual_matrix: set[tuple[str, str]] = set()
         if isinstance(include, list):
@@ -464,14 +462,8 @@ def validate_release_trigger_rules(path: Path, data: dict[str, Any]) -> list[str
         return errors
 
     for trigger in on_section:
-        if trigger not in {"release", "workflow_dispatch"}:
+        if trigger != "workflow_dispatch":
             errors.append(f"{path}: release workflow must not define {trigger} trigger")
-
-    release_section = on_section.get("release")
-    if not isinstance(release_section, dict) or release_section.get("types") != ["published"]:
-        errors.append(
-            f"{path}: release workflow must trigger only on release.types: [published]"
-        )
 
     if "workflow_dispatch" not in on_section:
         errors.append(f"{path}: release workflow must define workflow_dispatch")
@@ -578,7 +570,8 @@ def validate_release_packaging_helpers(path: Path, data: dict[str, Any]) -> list
         return errors
 
     loader = find_step(build_job, step_name="Load packaging helpers from workflow commit")
-    if loader is None or loader.get("env", {}).get("WORKFLOW_SHA") != "${{ github.workflow_sha }}":
+    loader_env = loader.get("env") if loader else None
+    if not isinstance(loader_env, dict) or loader_env.get("WORKFLOW_SHA") != "${{ github.workflow_sha }}":
         errors.append(
             f"{path}: build_package must load packaging helpers from github.workflow_sha"
         )
@@ -596,24 +589,49 @@ def validate_release_packaging_helpers(path: Path, data: dict[str, Any]) -> list
 
 
 def validate_release_note_rules(path: Path, data: dict[str, Any]) -> list[str]:
-    """Keep release-note errors optional while requiring successful asset uploads."""
+    """Require asset uploads to a draft before it becomes public."""
     if path.name != "release-gui.yml":
         return []
-    publish = data.get("jobs", {}).get("publish")
+    jobs = data.get("jobs")
+    if not isinstance(jobs, dict):
+        return []
+    publish = jobs.get("publish")
     if not isinstance(publish, dict):
         return []
     errors: list[str] = []
+    draft_check = find_step(publish, step_name="Require a draft release")
+    download = find_step(publish, step_name="Download packaged assets")
+    verify = find_step(publish, step_id="verify_release_assets")
     upload = find_step(publish, step_id="publish_release")
     note = find_step(publish, step_id="mac_gatekeeper")
+    finish = find_step(publish, step_id="publish_draft")
     if publish.get("continue-on-error") not in (None, False):
         errors.append(f"{path}: publish job must fail when required publishing fails")
+    downloaded = download.get("with") if download else None
+    if not isinstance(downloaded, dict) or downloaded.get("merge-multiple") is not False:
+        errors.append(f"{path}: downloaded release artifacts must keep separate platform directories")
+    if (
+        verify is None
+        or verify.get("if") is not None
+        or verify.get("continue-on-error") not in (None, False)
+        or "release_gui_assets.py" not in str(verify.get("run", ""))
+        or upload is None
+        or publish["steps"].index(verify) >= publish["steps"].index(upload)
+    ):
+        errors.append(f"{path}: release asset verification must run before and gate draft upload")
     if upload is None or upload.get("continue-on-error") not in (None, False):
         errors.append(f"{path}: release asset upload must remain required")
+    settings = upload.get("with") if upload else None
+    if not isinstance(settings, dict) or settings.get("draft") is not True:
+        errors.append(f"{path}: upload must keep the release in draft")
     if note is None or note.get("continue-on-error") is not True:
         errors.append(f"{path}: macOS release-note update must use continue-on-error: true")
-    if note is not None and upload is not None:
-        if publish["steps"].index(note) <= publish["steps"].index(upload):
-            errors.append(f"{path}: macOS release-note update must follow asset upload")
+    if None in (draft_check, upload, note, finish) or [
+        publish["steps"].index(step) for step in (draft_check, upload, note, finish)
+    ] != sorted(publish["steps"].index(step) for step in (draft_check, upload, note, finish)):
+        errors.append(f"{path}: draft checks, upload, notes, and publication are required in order")
+    if finish is None or finish.get("continue-on-error") not in (None, False):
+        errors.append(f"{path}: publication must remain required")
     return errors
 
 
@@ -663,16 +681,14 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    workflow_paths = discover_workflow_paths(args.paths)
+    try:
+        workflow_paths = discover_workflow_paths(args.paths)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
     if not workflow_paths:
         print("No workflow files found to validate.", file=sys.stderr)
         return 2
-
-    if not can_run_bash():
-        print(
-            "Warning: bash is unavailable; skipping bash syntax checks.",
-            file=sys.stderr,
-        )
 
     failures: list[str] = []
     failures.extend(run_yamllint(workflow_paths))

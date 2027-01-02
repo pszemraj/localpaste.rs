@@ -75,17 +75,20 @@ pub(crate) fn next_version_meta_for_content(
 /// Decode serialized version metadata list bytes.
 ///
 /// # Arguments
-/// - `bytes`: Serialized `Vec<VersionMeta>` bytes, or `None` when absent.
+/// - `row`: Stored metadata for a paste or an undo token.
 ///
 /// # Returns
-/// Decoded metadata rows, or an empty vector when `bytes` is `None`.
+/// Decoded metadata rows, or an empty vector when the row is absent.
 ///
 /// # Errors
 /// Returns an error when bytes are malformed/incompatible.
-pub(crate) fn decode_version_meta_list(bytes: Option<&[u8]>) -> Result<Vec<VersionMeta>, AppError> {
-    let Some(bytes) = bytes else {
+pub(crate) fn decode_version_meta_list(
+    row: Option<redb::AccessGuard<'_, &'static [u8]>>,
+) -> Result<Vec<VersionMeta>, AppError> {
+    let Some(row) = row else {
         return Ok(Vec::new());
     };
+    let bytes = row.value();
     if let Ok(items) = bincode::deserialize::<Vec<VersionMeta>>(bytes) {
         return Ok(items);
     }
@@ -107,89 +110,69 @@ pub(crate) fn encode_version_meta_list(items: &[VersionMeta]) -> Result<Vec<u8>,
     Ok(bincode::serialize(items)?)
 }
 
-/// Keep the newest `limit` metadata rows and return pruned older rows.
+/// Check whether an edit consists of one contiguous insertion.
 ///
-/// Version metadata is stored newest-first, so pruning is a tail split. Callers
-/// must remove matching rows from `PASTE_VERSIONS_CONTENT` in the same write
-/// transaction before persisting the truncated metadata list.
-///
-/// # Arguments
-/// - `items`: Newest-first version metadata list to truncate in place.
-/// - `limit`: Maximum number of rows to retain.
-///
-/// # Returns
-/// Metadata rows removed from the retained list.
-fn prune_version_meta_to_limit(items: &mut Vec<VersionMeta>, limit: usize) -> Vec<VersionMeta> {
-    if items.len() <= limit {
-        Vec::new()
-    } else {
-        items.split_off(limit)
-    }
-}
-
-/// Keep the newest `limit` metadata rows while preserving one explicit row.
-///
-/// This is used by save-before-reset flows where the reset target must survive
-/// a content save that can otherwise push it past the retention tail.
+/// Group insertions because every previous character stays recoverable in the
+/// current body. A deletion or replacement must preserve the outgoing text
+/// even when it removes one character.
 ///
 /// # Arguments
-/// - `items`: Newest-first version metadata list to truncate in place.
-/// - `limit`: Maximum number of newest rows to retain under normal retention.
-/// - `protected_version_id_ms`: Version id that must remain available.
+/// - `old`: Persisted body.
+/// - `new`: Incoming body.
 ///
 /// # Returns
-/// Metadata rows removed from the retained list.
-pub(crate) fn prune_version_meta_to_limit_preserving(
-    items: &mut Vec<VersionMeta>,
-    limit: usize,
-    protected_version_id_ms: Option<u64>,
-) -> Vec<VersionMeta> {
-    let Some(protected_version_id_ms) = protected_version_id_ms else {
-        return prune_version_meta_to_limit(items, limit);
-    };
-    if items.len() <= limit {
-        return Vec::new();
+/// Whether the edit can share the default snapshot interval.
+///
+/// # Panics
+/// The suffix slices require a common UTF-8 boundary. The prefix counts
+/// only entire matching characters, so both slices start on that boundary.
+pub(super) fn is_insertion(old: &str, new: &str) -> bool {
+    if new.len() <= old.len() {
+        return false;
     }
-
-    let mut retained = Vec::with_capacity(items.len().min(limit.saturating_add(1)));
-    let mut pruned = Vec::new();
-    for (index, item) in items.drain(..).enumerate() {
-        if index < limit || item.version_id_ms == protected_version_id_ms {
-            retained.push(item);
-        } else {
-            pruned.push(item);
-        }
+    if new.starts_with(old) || new.ends_with(old) {
+        return true;
     }
-    *items = retained;
-    pruned
+    // Find an offset valid in both bodies. Shared leading UTF-8 bytes
+    // within different characters cannot serve as an insertion boundary.
+    let prefix = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum::<usize>();
+    new[prefix..].ends_with(&old[prefix..])
 }
 
 /// Returns whether a new version should be persisted.
 ///
 /// # Arguments
-/// - `latest`: Most recent persisted version metadata.
+/// - `history`: Persisted versions in newest-first order.
 /// - `next`: Candidate next metadata row.
 /// - `min_interval_secs`: Minimum elapsed seconds required between snapshots.
 ///
 /// # Returns
 /// `true` when `next` should be persisted.
 pub(crate) fn should_record_version(
-    latest: Option<&VersionMeta>,
+    history: &[VersionMeta],
     next: &VersionMeta,
     min_interval_secs: u64,
 ) -> bool {
-    let Some(latest) = latest else {
-        return true;
-    };
-    if latest.content_hash == next.content_hash {
+    // An empty recovery snapshot counts as a distinct revision for retention,
+    // but it must not consume the interval for archiving a nonempty body.
+    if history
+        .first()
+        .is_some_and(|last| last.content_hash == next.content_hash)
+    {
         return false;
     }
+    let Some(latest) = history.iter().find(|version| version.len != 0) else {
+        return true;
+    };
 
-    let elapsed_secs = next
-        .created_at
-        .signed_duration_since(latest.created_at)
-        .num_seconds();
-    elapsed_secs >= min_interval_secs as i64
+    // Check the sign before rounding a subsecond clock correction to zero.
+    let elapsed = next.created_at.signed_duration_since(latest.created_at);
+    elapsed < chrono::Duration::zero() || elapsed.num_seconds() as u64 >= min_interval_secs
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -210,5 +193,26 @@ impl From<LegacyVersionMeta> for VersionMeta {
             language: None,
             language_is_manual: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clock_correction_keeps_archives_distinct_and_ids_ordered() {
+        let future = DateTime::from_timestamp(3_600, 0).unwrap();
+        let corrected = DateTime::from_timestamp(42, 0).unwrap();
+        let last = next_version_meta_for_content("one", None, false, future, None);
+        let subsecond = future - chrono::Duration::milliseconds(500);
+        let earlier = next_version_meta_for_content("two", None, false, subsecond, Some(&last));
+        let history = std::slice::from_ref(&last);
+        assert!(should_record_version(history, &earlier, 300));
+        let next = next_version_meta_for_content("two", None, false, corrected, Some(&last));
+        assert!(should_record_version(history, &next, 300));
+        assert!(next.version_id_ms > last.version_id_ms);
+        let identical = next_version_meta_for_content("one", None, false, corrected, Some(&last));
+        assert!(!should_record_version(history, &identical, 300));
     }
 }

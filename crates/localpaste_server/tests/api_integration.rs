@@ -4,7 +4,10 @@
 pub mod support;
 
 use axum::http::StatusCode;
-use localpaste_server::{Config, LockOwnerId};
+use localpaste_core::constants::{
+    PASTE_LIST_NEXT_CURSOR_HEADER, PASTE_LIST_PAGINATION_HEADER, PASTE_LIST_PAGINATION_VERSION,
+};
+use localpaste_server::LockOwnerId;
 use serde_json::json;
 use support::{
     setup_test_server, test_config_for_db_path, test_server_for_config, TestResponse, TestServer,
@@ -18,6 +21,14 @@ fn assert_meta_only_shape_header(response: &TestResponse) {
 #[tokio::test]
 async fn test_paste_lifecycle() {
     let (server, _locks) = setup_test_server();
+
+    let rejected = server
+        .post("/api/paste")
+        .json(&json!({"content": "must not create a paste", "nmae": "misspelled"}))
+        .await;
+    assert_eq!(rejected.status_code(), StatusCode::UNPROCESSABLE_ENTITY);
+    let rows: serde_json::Value = server.get("/api/pastes").await.json();
+    assert_eq!(rows, json!([]));
 
     // Create a paste
     let create_response = server
@@ -44,6 +55,18 @@ async fn test_paste_lifecycle() {
     assert_eq!(retrieved["content"], "Hello, World!");
     assert_eq!(retrieved["name"], "test-paste");
 
+    let rejected_update = server
+        .put(&format!("/api/paste/{paste_id}"))
+        .json(&json!({"content": "must remain unchanged", "nmae": "misspelled"}))
+        .await;
+    assert_eq!(
+        rejected_update.status_code(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let unchanged: serde_json::Value = server.get(&format!("/api/paste/{paste_id}")).await.json();
+    assert_eq!(unchanged["content"], "Hello, World!");
+    assert_eq!(unchanged["name"], "test-paste");
+
     // Update the paste
     let update_response = server
         .put(&format!("/api/paste/{}", paste_id))
@@ -58,6 +81,20 @@ async fn test_paste_lifecycle() {
     assert_eq!(updated["content"], "Updated content");
     assert_eq!(updated["name"], "updated-paste");
 
+    let overlong_name = "é".repeat(513);
+    let rejected_create = server
+        .post("/api/paste")
+        .json(&json!({"content": "must not create a paste", "name": overlong_name}))
+        .await;
+    assert_eq!(rejected_create.status_code(), StatusCode::BAD_REQUEST);
+    let rejected_update = server
+        .put(&format!("/api/paste/{paste_id}"))
+        .json(&json!({"name": overlong_name}))
+        .await;
+    assert_eq!(rejected_update.status_code(), StatusCode::BAD_REQUEST);
+    let unchanged: serde_json::Value = server.get(&format!("/api/paste/{paste_id}")).await.json();
+    assert_eq!(unchanged["name"], "updated-paste");
+
     // Delete the paste
     let delete_response = server.delete(&format!("/api/paste/{}", paste_id)).await;
 
@@ -67,6 +104,82 @@ async fn test_paste_lifecycle() {
     let get_deleted = server.get(&format!("/api/paste/{}", paste_id)).await;
 
     assert_eq!(get_deleted.status_code(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_paste_list_continues_beyond_the_metadata_page_cap() {
+    let (server, _locks) = setup_test_server();
+    let mut ids = std::collections::HashSet::new();
+    for i in 0..102 {
+        let response = server
+            .post("/api/paste")
+            .json(&json!({"content": "page item", "name": format!("paste {i}")}))
+            .await;
+        assert_eq!(response.status_code(), StatusCode::OK);
+        let paste: serde_json::Value = response.json();
+        ids.insert(paste["id"].as_str().unwrap().to_owned());
+    }
+
+    let response = server.get("/api/pastes?limit=101").await;
+    assert_eq!(response.status_code(), StatusCode::OK);
+    let page: Vec<localpaste_core::models::paste::PasteMeta> = response.json();
+    assert_eq!(page.len(), 100);
+    let last = page.last().unwrap();
+    let cursor = format!("{}:{}", last.updated_at.timestamp_millis(), last.id);
+    response.assert_header(PASTE_LIST_NEXT_CURSOR_HEADER, &cursor);
+    response.assert_header(PASTE_LIST_PAGINATION_HEADER, PASTE_LIST_PAGINATION_VERSION);
+    for row in page {
+        assert!(ids.remove(&row.id), "repeated ID: {}", row.id);
+    }
+
+    let response = server
+        .get(&format!("/api/pastes/meta?limit=2&cursor={cursor}"))
+        .await;
+    assert_eq!(response.status_code(), StatusCode::OK);
+    assert!(!response.contains_header(PASTE_LIST_NEXT_CURSOR_HEADER));
+    response.assert_header(PASTE_LIST_PAGINATION_HEADER, PASTE_LIST_PAGINATION_VERSION);
+    let page: Vec<localpaste_core::models::paste::PasteMeta> = response.json();
+    assert_eq!(page.len(), 2);
+    for row in page {
+        assert!(ids.remove(&row.id), "repeated ID: {}", row.id);
+    }
+    assert!(ids.is_empty(), "omitted IDs: {ids:?}");
+
+    let invalid = server.get("/api/pastes/meta?cursor=invalid").await;
+    assert_eq!(invalid.status_code(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_shutdown_closes_a_stalled_request_body() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::time::{timeout, Duration};
+
+    let (server, _locks) = setup_test_server();
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", server.port()))
+        .await
+        .expect("connect stalled client");
+    stream.write_all(b"POST /api/paste HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 40\r\nExpect: 100-continue\r\n\r\n")
+        .await
+        .expect("send incomplete request");
+    let expected = b"HTTP/1.1 100 Continue\r\n\r\n";
+    let mut interim = [0; 25];
+    timeout(Duration::from_secs(5), stream.read_exact(&mut interim))
+        .await
+        .expect("server began reading the incomplete body")
+        .expect("read continue response");
+    assert_eq!(&interim, expected);
+
+    timeout(Duration::from_secs(5), server.shutdown())
+        .await
+        .expect("shutdown completed without waiting for the client");
+    let result = timeout(Duration::from_secs(1), stream.read(&mut interim))
+        .await
+        .expect("the server closed the stalled connection");
+    match result {
+        Ok(0) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("expected socket closure after shutdown, got {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -279,86 +392,60 @@ async fn test_metadata_endpoints_return_meta_and_preserve_search_semantics() {
 
 #[tokio::test]
 async fn test_max_paste_size_enforcement() {
-    let (server, _locks) = setup_test_server();
+    {
+        let (server, _locks) = setup_test_server();
+        let response = server
+            .post("/api/paste")
+            .json(&json!({
+                "content": "x".repeat(11_000_000),
+                "name": "too-large"
+            }))
+            .await;
+        assert!(
+            matches!(
+                response.status_code(),
+                StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE
+            ),
+            "expected BAD_REQUEST or PAYLOAD_TOO_LARGE, got {}",
+            response.status_code()
+        );
+    }
 
-    // Create a very large content string (11MB, exceeding the 10MB limit)
-    let large_content = "x".repeat(11_000_000);
-
-    let response = server
-        .post("/api/paste")
-        .json(&json!({
-            "content": large_content,
-            "name": "too-large"
-        }))
-        .await;
-
-    // Oversized decoded content must be rejected by either middleware (413) or
-    // handler validation (400), depending on configured transport headroom.
-    assert!(
-        matches!(
-            response.status_code(),
-            StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE
-        ),
-        "expected BAD_REQUEST or PAYLOAD_TOO_LARGE, got {}",
-        response.status_code()
-    );
-}
-
-#[tokio::test]
-async fn test_max_paste_size_allows_exact_content_limit_with_json_overhead() {
     let temp_dir = TempDir::new().unwrap();
-    let db_path = temp_dir.path().join("body-limit-overhead.db");
-    let config = Config {
-        port: 0,
-        db_path: db_path.to_str().unwrap().to_string(),
-        max_paste_size: 20_000,
-        auto_save_interval: 2000,
-        auto_backup: false,
-        search_case_sensitive: false,
-    };
+    let mut config = test_config_for_db_path(&temp_dir.path().join("body-limit-overhead.db"));
+    config.max_paste_size = 20_000;
     let (server, _locks) = test_server_for_config(config);
 
-    // Quote-heavy content expands close to 2x in JSON (`\"` per decoded byte).
-    let at_limit = "\"".repeat(20_000);
-    let at_limit_response = server
+    let seed = server
         .post("/api/paste")
-        .json(&json!({
-            "content": at_limit.clone(),
-            "name": "at-limit"
-        }))
+        .json(&json!({"content": "original"}))
         .await;
-    assert_eq!(at_limit_response.status_code(), StatusCode::OK);
-    let created: serde_json::Value = at_limit_response.json();
+    assert_eq!(seed.status_code(), StatusCode::OK);
+    let created: serde_json::Value = seed.json();
     let paste_id = created["id"].as_str().unwrap();
 
-    let update_at_limit_response = server
-        .put(&format!("/api/paste/{}", paste_id))
-        .json(&json!({
-            "content": at_limit
-        }))
-        .await;
-    assert_eq!(update_at_limit_response.status_code(), StatusCode::OK);
-
-    let above_limit = "\"".repeat(20_001);
-    let above_limit_response = server
-        .post("/api/paste")
-        .json(&json!({
-            "content": above_limit.clone(),
-            "name": "above-limit"
-        }))
-        .await;
-    assert_eq!(above_limit_response.status_code(), StatusCode::BAD_REQUEST);
-
-    let update_above_limit_response = server
-        .put(&format!("/api/paste/{}", paste_id))
-        .json(&json!({
-            "content": above_limit
-        }))
-        .await;
-    assert_eq!(
-        update_above_limit_response.status_code(),
-        StatusCode::BAD_REQUEST
-    );
+    // Quote-heavy content expands close to 2x in JSON.
+    for (decoded_len, expected) in [(20_000, StatusCode::OK), (20_001, StatusCode::BAD_REQUEST)] {
+        let content = "\"".repeat(decoded_len);
+        let create = server
+            .post("/api/paste")
+            .json(&json!({"content": content, "name": "quote-heavy"}))
+            .await;
+        assert_eq!(
+            create.status_code(),
+            expected,
+            "create with {decoded_len} decoded bytes"
+        );
+        let update = server
+            .put(&format!("/api/paste/{paste_id}"))
+            .json(&json!({"content": content}))
+            .await;
+        assert_eq!(
+            update.status_code(),
+            expected,
+            "update with {decoded_len} decoded bytes"
+        );
+    }
 }
 
 #[tokio::test]

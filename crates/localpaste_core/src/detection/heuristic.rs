@@ -6,21 +6,33 @@ use crate::text::{utf8_prefix_by_bytes, TEXT_SAMPLE_MAX_BYTES};
 
 /// Best-effort language detection based on simple heuristics.
 ///
+/// # Arguments
+/// - `content`: Paste body to inspect.
+/// - `overrides_checked`: Whether the direct detector already ran its structural overrides.
+///
 /// # Returns
 /// Canonical-friendly language label when a strong pattern is found, otherwise
 /// `None`.
-pub(crate) fn detect(content: &str) -> Option<String> {
+pub(crate) fn detect(content: &str, overrides_checked: bool) -> Option<String> {
     const SAMPLE_MAX_LINES: usize = 512;
 
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if crate::semantic::logs::looks_like_runtime_log(trimmed) {
-        return Some("log".to_string());
-    }
-    if crate::semantic::commands::looks_like_shell_command_sequence(trimmed) {
-        return Some("shell".to_string());
+    if !overrides_checked {
+        if let Some(language) = super::commented_source_language(trimmed) {
+            return Some(language);
+        }
+        if let Some(language) = crate::semantic::structured_format(trimmed) {
+            return Some(language.to_string());
+        }
+        if crate::semantic::logs::looks_like_runtime_log(trimmed) {
+            return Some("log".to_string());
+        }
+        if crate::semantic::commands::ShellCheck::Either.matches(trimmed) {
+            return Some("shell".to_string());
+        }
     }
     let sample = utf8_prefix_by_bytes(trimmed, TEXT_SAMPLE_MAX_BYTES);
     let lower = sample.to_ascii_lowercase();
@@ -36,11 +48,13 @@ pub(crate) fn detect(content: &str) -> Option<String> {
     if matches!(shebang.as_deref(), Some("node" | "nodejs" | "deno" | "bun")) {
         return Some("javascript".to_string());
     }
-    if super::python::compound_body(trimmed) && looks_like_python_source(trimmed) {
+    if (!overrides_checked || trimmed.len() != content.len())
+        && looks_like_python_source(trimmed, true)
+    {
         return Some("python".to_string());
     }
     // A lone Rust function has too few keywords for the scores below.
-    if super::rust::leading_item(trimmed) {
+    if !overrides_checked && super::rust::leading_item(trimmed) {
         return Some("rust".to_string());
     }
 
@@ -147,7 +161,7 @@ pub(crate) fn detect(content: &str) -> Option<String> {
         return Some("toml".to_string());
     }
 
-    if looks_like_python_from_import(sample) && looks_like_python_source(sample) {
+    if looks_like_python_from_import(sample) && looks_like_python_source(sample, false) {
         return Some("python".to_string());
     }
 
@@ -160,7 +174,9 @@ pub(crate) fn detect(content: &str) -> Option<String> {
     let yaml_like = looks_like_yaml(sample) || looks_like_flat_config_yaml(sample);
 
     if is_markdown_content(sample) && !yaml_like {
-        if let Some(language) = crate::semantic::markdown_technical_language(trimmed) {
+        if let Some(language) =
+            crate::semantic::markdown_technical_language(crate::semantic::sample_prefix(trimmed))
+        {
             return Some(language.to_string());
         }
         return Some("markdown".to_string());
@@ -201,8 +217,12 @@ pub(crate) fn detect(content: &str) -> Option<String> {
         }
     }
 
-    let keyword_hits =
-        |keywords: &[&str]| -> usize { keywords.iter().filter(|kw| lower.contains(*kw)).count() };
+    let keyword_hits = |keywords: &[&str]| -> usize {
+        keywords
+            .iter()
+            .filter(|keyword| keyword_occurs(&lower, keyword))
+            .count()
+    };
 
     // Specialized checks for languages with distinctive constructs.
     let cs_has_using_system = lower.contains("using system");
@@ -433,11 +453,22 @@ pub(crate) fn detect(content: &str) -> Option<String> {
         return Some(lang.to_string());
     }
 
-    if looks_like_python_source(sample) {
+    if looks_like_python_source(sample, false) {
         return Some("python".to_string());
     }
 
     None
+}
+
+/// Match an identifier-like keyword at token boundaries, while retaining the
+/// punctuation and spaces that are part of distinctive constructs.
+fn keyword_occurs(sample: &str, keyword: &str) -> bool {
+    let is_identifier_char = |ch: char| ch.is_alphanumeric() || ch == '_';
+    sample.match_indices(keyword).any(|(start, text)| {
+        (!text.starts_with(is_identifier_char) || !sample[..start].ends_with(is_identifier_char))
+            && (!text.ends_with(is_identifier_char)
+                || !sample[start + text.len()..].starts_with(is_identifier_char))
+    })
 }
 
 /// Accept JSON Lines only with at least two valid object/array records in the
@@ -445,8 +476,11 @@ pub(crate) fn detect(content: &str) -> Option<String> {
 ///
 /// # Returns
 /// Whether the sample consists of multiple independently valid JSON records.
-pub(super) fn looks_like_json_lines(content: &str) -> bool {
+pub(crate) fn looks_like_json_lines(content: &str) -> bool {
     let trimmed = content.trim();
+    if !trimmed.starts_with(['{', '[']) {
+        return false;
+    }
     let prefix = utf8_prefix_by_bytes(trimmed, TEXT_SAMPLE_MAX_BYTES);
     // Validate every record that begins inside the bounded prefix. When the
     // boundary cuts that final record, finish it only if the record itself also
@@ -538,11 +572,15 @@ fn path_basename(path: &str) -> &str {
 
 /// Keep Python source anchors unless surrounding Markdown or prose supplies stronger evidence.
 ///
+/// # Arguments
+/// - `sample`: Paste body or prefix to inspect.
+/// - `require_compound`: Whether a qualifying Python compound statement is required.
+///
 /// # Returns
 /// Whether a shebang, imports, definitions, or compound statements anchor source.
-pub(crate) fn looks_like_python_source(sample: &str) -> bool {
+pub(crate) fn looks_like_python_source(sample: &str, require_compound: bool) -> bool {
     matches!(
-        python_body_evidence(sample),
+        python_body_evidence(sample, require_compound),
         PythonBodyEvidence::AnchoredSource
     )
 }
@@ -551,9 +589,11 @@ pub(crate) fn looks_like_python_source(sample: &str) -> bool {
 ///
 /// # Returns
 /// Whether positive prose or Markdown evidence wraps the apparent Python body.
-#[cfg(any(feature = "magika", test))]
 pub(super) fn has_python_document_wrapper(sample: &str) -> bool {
-    matches!(python_body_evidence(sample), PythonBodyEvidence::Document)
+    matches!(
+        python_body_evidence(sample, false),
+        PythonBodyEvidence::Document
+    )
 }
 
 enum PythonBodyEvidence {
@@ -562,10 +602,13 @@ enum PythonBodyEvidence {
     Document,
 }
 
-fn python_body_evidence(sample: &str) -> PythonBodyEvidence {
+fn python_body_evidence(sample: &str, require_compound: bool) -> PythonBodyEvidence {
     let sample = utf8_prefix_by_bytes(sample, TEXT_SAMPLE_MAX_BYTES);
-    let mut anchored =
-        shebang_language(sample) == Some("python") || super::python::compound_body(sample);
+    let mut anchored = (!require_compound && shebang_language(sample) == Some("python"))
+        || super::python::compound_body(sample);
+    if require_compound && !anchored {
+        return PythonBodyEvidence::Unanchored;
+    }
     let mut string_block: Option<&str> = None;
     for raw_line in sample.lines().take(512) {
         let mut line = raw_line.trim();

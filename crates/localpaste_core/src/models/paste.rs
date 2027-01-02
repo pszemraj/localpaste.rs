@@ -17,8 +17,8 @@ pub struct Paste {
     /// Language lock flag.
     ///
     /// `true` means the stored language is locked against automatic
-    /// re-detection. This can come from explicit user choice or from
-    /// create-time detection resolving a concrete language.
+    /// re-detection. New automatic guesses stay revisable. Older persisted
+    /// locks remain indistinguishable from an explicit user choice.
     #[serde(default)]
     pub language_is_manual: bool,
     pub folder_id: Option<String>,
@@ -43,8 +43,20 @@ pub struct PasteMeta {
     pub derived: DerivedMeta,
 }
 
+/// Unsaved editor state to preserve when restoring a historical snapshot.
+/// Names and tags belong to the paste itself, not to historical versions.
+#[derive(Debug)]
+pub struct RestoreDraft {
+    pub content: String,
+    pub language: Option<String>,
+    pub language_is_manual: bool,
+    pub name: Option<String>,
+    pub tags: Option<Vec<String>>,
+}
+
 /// Request payload for creating a paste.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CreatePasteRequest {
     pub content: String,
     pub language: Option<String>,
@@ -56,6 +68,7 @@ pub struct CreatePasteRequest {
 
 /// Request payload for updating a paste.
 #[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct UpdatePasteRequest {
     pub content: Option<String>,
     pub name: Option<String>,
@@ -99,11 +112,26 @@ pub struct SearchOptions {
 ///
 /// The predicate runs before canonical bodies are loaded, scored, or included
 /// in the result limit.
-pub struct ScopedSearchFilter<'a> {
+pub struct ScopedSearchFilter<'a, T> {
     /// Fields eligible to match the query.
     pub scope: SearchScope,
     /// Additional metadata constraint applied before body reads and ranking.
     pub predicate: &'a dyn Fn(&PasteMeta) -> bool,
+    /// Stop scanning at the next row and discard partial matches when true.
+    pub canceled: &'a dyn Fn() -> bool,
+    /// Build a result from metadata and the body, when the scope already loaded it.
+    pub project: &'a dyn Fn(PasteMeta, Option<&str>) -> T,
+}
+
+impl From<SearchScope> for ScopedSearchFilter<'_, PasteMeta> {
+    fn from(scope: SearchScope) -> Self {
+        Self {
+            scope,
+            predicate: &|_| true,
+            canceled: &|| false,
+            project: &|meta, _| meta,
+        }
+    }
 }
 
 /// Query parameters for listing pastes.
@@ -111,6 +139,8 @@ pub struct ScopedSearchFilter<'a> {
 pub struct ListQuery {
     pub limit: Option<usize>,
     pub folder_id: Option<String>,
+    /// Continue after a cursor from a previous page of the same list.
+    pub cursor: Option<String>,
 }
 
 /// Metadata row for a persisted historical version of a paste.
@@ -137,20 +167,6 @@ pub struct VersionSnapshot {
     #[serde(default)]
     pub language_is_manual: bool,
     pub content: String,
-}
-
-/// One historical snapshot captured as part of a reversible paste delete.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeletedPasteVersion {
-    pub meta: VersionMeta,
-    pub content: String,
-}
-
-/// Canonical paste row and historical snapshots needed to undo a delete.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeletedPasteBundle {
-    pub paste: Paste,
-    pub versions: Vec<DeletedPasteVersion>,
 }
 
 /// Persisted tombstone for a deleted paste undo token.
@@ -221,10 +237,7 @@ impl Paste {
     /// A new [`Paste`] instance.
     pub fn new(content: String, name: String) -> Self {
         let language = auto_detect_language(&content);
-        // When creation-time detection resolves a concrete language, persist it
-        // as a locked choice to avoid repeated re-detect churn on subsequent edits.
-        let language_is_manual = language.is_some();
-        Self::new_with_language(content, name, language, language_is_manual)
+        Self::new_with_language(content, name, language, false)
     }
 }
 

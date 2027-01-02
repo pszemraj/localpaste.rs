@@ -64,6 +64,7 @@ fn a_short_url_or_strict_log_line_keeps_its_certain_kind() {
 fn a_short_paste_with_a_language_keeps_the_kind_its_language_gives() {
     for (content, language, kind) in [
         ("fn main() {}", "rust", PasteKind::Code),
+        ("void main() { print('Hello'); }", "dart", PasteKind::Code),
         ("def main():\n\tpass", "python", PasteKind::Code),
         ("debug: True\ntrace: False", "yaml", PasteKind::Config),
         ("hello new paste", "markdown", PasteKind::Document),
@@ -92,8 +93,8 @@ fn short_uses_the_auto_detection_minimum() {
     for (content, short) in [
         (prose(63), true),
         (format!("\n  {}\t\n", prose(63)), true),
-        (prose(64), true),
-        (format!("{}\n\n  \ncall the bank", prose(64)), true),
+        (prose(64), false),
+        (format!("{}\n\n  \ncall the bank", prose(64)), false),
         ("buy milk today\n\n  \ncall the bank".to_owned(), true),
         (
             "buy milk today\ncall the bank\nwalk the dog".to_owned(),

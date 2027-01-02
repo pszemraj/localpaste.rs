@@ -3,7 +3,6 @@
 use super::*;
 use crate::db::tables::{FOLDERS, PASTES, PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META};
 use crate::env::{env_lock, EnvGuard};
-use redb::ReadableDatabase;
 use std::time::Duration;
 
 fn create_source_with_manual_language_snapshot(
@@ -38,6 +37,45 @@ fn create_source_with_manual_language_snapshot(
 }
 
 #[test]
+fn clearing_an_automatic_markdown_paste_resets_derived_fields_and_archives_the_body() {
+    let (_dir, path) = crate::test_support::setup_temp_db_path("store");
+    let db = open_test_database(&path);
+    let source = Paste::new_with_language(
+        "# Heading\n\nAn old document".into(),
+        "example".into(),
+        Some("markdown".into()),
+        false,
+    );
+    assert!(source.is_markdown);
+    db.pastes.create(&source).unwrap();
+    update_existing_paste(
+        &db,
+        &source.id,
+        update_request(Some(""), None, None, None),
+        "clear",
+    );
+    drop(db);
+    let db = open_test_database(&path);
+    let cleared = db.pastes.get(&source.id).unwrap().unwrap();
+    assert!(cleared.content.is_empty());
+    assert_eq!(cleared.language, None);
+    assert!(!cleared.is_markdown);
+    assert_eq!(
+        db.pastes.list_meta(1, None).unwrap(),
+        [PasteMeta::from(&cleared)]
+    );
+    let versions = db.pastes.list_versions(&source.id, None).unwrap().unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].language, source.language);
+    let old = db
+        .pastes
+        .get_version(&source.id, versions[0].version_id_ms)
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.content, source.content);
+}
+
+#[test]
 fn test_create_database_and_flush_noop() {
     let (db, _temp) = setup_test_db();
     assert!(db.flush().is_ok());
@@ -62,7 +100,7 @@ fn from_shared_reuses_folder_transaction_lock_for_same_shared_db() {
 }
 
 #[test]
-fn database_new_uses_default_version_settings_on_invalid_env_in_permissive_callers() {
+fn database_new_does_not_allow_invalid_history_settings_to_discard_snapshots() {
     let _lock = env_lock().lock().expect("env lock");
 
     {
@@ -80,18 +118,29 @@ fn database_new_uses_default_version_settings_on_invalid_env_in_permissive_calle
     }
 
     {
-        let (db, _temp_dir) = with_db_init_test_lock(|| {
+        with_db_init_test_lock(|| {
             let _limit_guard = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "invalid");
             let temp_dir = tempfile::TempDir::new().expect("temp dir");
             let db_path = temp_dir.path().join("db");
-            let db = Database::new(db_path.to_str().expect("db path")).expect("db");
-            (db, temp_dir)
+            let error = Database::new(db_path.to_str().unwrap()).err().unwrap();
+            assert!(error
+                .to_string()
+                .contains("LOCALPASTE_VERSION_RETENTION_LIMIT"));
         });
-        assert_eq!(
-            db.pastes.version_retention_limit(),
-            crate::constants::DEFAULT_PASTE_VERSION_RETENTION_LIMIT
-        );
     }
+}
+
+#[test]
+fn share_does_not_reload_database_configuration() {
+    let _lock = env_lock().lock().expect("env lock");
+    with_db_init_test_lock(|| {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let path = temp_dir.path().join("db");
+        let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "7");
+        let opened = Database::new(path.to_str().unwrap()).unwrap();
+        let _invalid = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "invalid");
+        assert_eq!(opened.share().unwrap().paste_version_retention_limit(), 7);
+    });
 }
 
 #[test]
@@ -115,134 +164,8 @@ fn paste_create_get_update_delete_roundtrip() {
     assert_eq!(updated.content, "Updated");
     assert_eq!(updated.name, "updated-name");
 
-    assert!(db.pastes.delete(&paste_id).expect("delete"));
+    assert!(db.pastes.delete(&paste_id, None).expect("delete"));
     assert!(db.pastes.get(&paste_id).expect("get").is_none());
-}
-
-#[test]
-fn create_starts_without_stored_version_snapshots() {
-    let (db, _temp) = setup_test_db();
-    let paste = Paste::new("hello".to_string(), "initial-version".to_string());
-    let paste_id = paste.id.clone();
-    db.pastes.create(&paste).expect("create");
-
-    let versions = db
-        .pastes
-        .list_versions(&paste_id, None)
-        .expect("list versions")
-        .expect("paste should exist");
-    assert!(
-        versions.is_empty(),
-        "new paste should have no historical snapshots until first content change"
-    );
-}
-
-#[test]
-fn content_update_respects_version_interval_and_hash_dedupe() {
-    let _lock = env_lock().lock().expect("env lock");
-    let (db, _temp) = with_db_init_test_lock(|| {
-        let _interval_guard = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "3600");
-        let temp_dir = tempfile::TempDir::new().expect("temp dir");
-        let db_path = temp_dir.path().join("db");
-        let db = Database::new(db_path.to_str().expect("db path")).expect("db");
-        (db, temp_dir)
-    });
-
-    let paste = Paste::new("v1".to_string(), "interval-gate".to_string());
-    let paste_id = paste.id.clone();
-    db.pastes.create(&paste).expect("create");
-
-    let updated = update_existing_paste(
-        &db,
-        &paste_id,
-        update_request(Some("v2"), None, None, None),
-        "content update",
-    );
-    assert_eq!(updated.content, "v2");
-
-    let versions_after_fast_update = db
-        .pastes
-        .list_versions(&paste_id, None)
-        .expect("list versions")
-        .expect("paste exists");
-    assert_eq!(
-        versions_after_fast_update.len(),
-        1,
-        "first content update should persist exactly one pre-update snapshot"
-    );
-
-    let _same_content = update_existing_paste(
-        &db,
-        &paste_id,
-        update_request(Some("v2"), None, None, None),
-        "same-content update",
-    );
-    let versions_after_same_content = db
-        .pastes
-        .list_versions(&paste_id, None)
-        .expect("list versions")
-        .expect("paste exists");
-    assert_eq!(
-        versions_after_same_content.len(),
-        1,
-        "hash-equal updates must not create snapshots"
-    );
-}
-
-#[test]
-fn content_update_archives_middle_version_after_wait_since_last_archive() {
-    let _lock = env_lock().lock().expect("env lock");
-    let (db, _temp) = with_db_init_test_lock(|| {
-        let _interval_guard = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "1");
-        let temp_dir = tempfile::TempDir::new().expect("temp dir");
-        let db_path = temp_dir.path().join("db");
-        let db = Database::new(db_path.to_str().expect("db path")).expect("db");
-        (db, temp_dir)
-    });
-
-    let paste = Paste::new("v1".to_string(), "interval-middle-version".to_string());
-    let paste_id = paste.id.clone();
-    db.pastes.create(&paste).expect("create");
-
-    update_existing_paste(
-        &db,
-        &paste_id,
-        update_request(Some("v2"), None, None, None),
-        "update to v2",
-    );
-
-    std::thread::sleep(Duration::from_millis(1100));
-
-    update_existing_paste(
-        &db,
-        &paste_id,
-        update_request(Some("v3"), None, None, None),
-        "update to v3",
-    );
-
-    let versions = db
-        .pastes
-        .list_versions(&paste_id, None)
-        .expect("list versions")
-        .expect("paste exists");
-    assert_eq!(
-        versions.len(),
-        2,
-        "later edit after the version interval should archive the outgoing middle version"
-    );
-
-    let newest = db
-        .pastes
-        .get_version(&paste_id, versions[0].version_id_ms)
-        .expect("load newest version")
-        .expect("newest version exists");
-    let oldest = db
-        .pastes
-        .get_version(&paste_id, versions[1].version_id_ms)
-        .expect("load oldest version")
-        .expect("oldest version exists");
-    assert_eq!(newest.content, "v2");
-    assert_eq!(oldest.content, "v1");
 }
 
 #[test]
@@ -404,7 +327,7 @@ fn delete_removes_version_rows() {
         .expect("paste exists");
     let version_id = versions[0].version_id_ms;
 
-    assert!(db.pastes.delete(&paste_id).expect("delete"));
+    assert!(db.pastes.delete(&paste_id, None).expect("delete"));
     assert!(
         db.pastes
             .list_versions(&paste_id, None)
@@ -464,7 +387,7 @@ fn delete_does_not_require_version_content_payloads() {
     }
     write_txn.commit().expect("commit missing content row");
 
-    assert!(db.pastes.delete(&paste_id).expect("delete"));
+    assert!(db.pastes.delete(&paste_id, None).expect("delete"));
     assert!(
         db.pastes
             .list_versions(&paste_id, None)
@@ -593,13 +516,16 @@ fn duplicate_from_version_rejects_snapshot_exceeding_size_limit_without_creating
         err
     );
 
-    let stored = db.pastes.list(10, None).expect("list pastes");
+    let stored = db
+        .pastes
+        .list_canonical_ids_batch(10, None)
+        .expect("list pastes");
     assert_eq!(
         stored.len(),
         1,
         "failed duplicate must not create a new paste"
     );
-    assert_eq!(stored[0].id, source_id);
+    assert_eq!(stored[0], source_id);
 }
 
 #[test]
@@ -795,9 +721,7 @@ fn clear_delete_markers_resets_table_and_allows_reuse() {
     let folder_id = folder.id.clone();
     db.folders.create(&folder).expect("create folder");
 
-    db.folders
-        .mark_deleting(std::slice::from_ref(&folder_id))
-        .expect("mark deleting");
+    db.folders.mark_deleting(&folder_id).expect("mark deleting");
     assert!(
         db.folders.is_delete_marked(&folder_id).expect("is marked"),
         "marker should exist before clear"
@@ -812,7 +736,7 @@ fn clear_delete_markers_resets_table_and_allows_reuse() {
     );
 
     db.folders
-        .mark_deleting(std::slice::from_ref(&folder_id))
+        .mark_deleting(&folder_id)
         .expect("re-mark deleting after clear");
     assert!(
         db.folders.is_delete_marked(&folder_id).expect("re-marked"),
@@ -849,35 +773,38 @@ fn language_mode_transitions_cover_auto_and_manual_lock_behaviors() {
         "language should be pending auto-detect after switch"
     );
 
-    for content in [
-        "fn main() {\n    println!(\"hi\");\n}",
-        "fn main() { println!(\"this one-line source has more than sixty-four characters\"); }",
-    ] {
-        let short_edit = update_request(Some(content), None, None, None);
-        let pending = update_existing_paste(&db, &paste_id, short_edit, "short content update");
-        assert!(pending.language.is_none() && !pending.language_is_manual);
-    }
+    let short_edit = update_request(
+        Some("fn main() {\n    println!(\"hi\");\n}"),
+        None,
+        None,
+        None,
+    );
+    let pending = update_existing_paste(&db, &paste_id, short_edit, "short content update");
+    assert!(pending.language.is_none() && !pending.language_is_manual);
 
-    let auto_detect_and_lock = update_request(
+    let auto_detect = update_request(
         Some("def main():\n    import sys\n    print('hello from LocalPaste', sys.version)"),
         None,
         None,
         None,
     );
-    let redetected = update_existing_paste(&db, &paste_id, auto_detect_and_lock, "content update");
+    let redetected = update_existing_paste(&db, &paste_id, auto_detect, "content update");
     assert_eq!(redetected.language.as_deref(), Some("python"));
     assert!(
-        redetected.language_is_manual,
-        "auto detect should lock once a concrete language is resolved"
+        !redetected.language_is_manual,
+        "detected language stays in auto mode"
     );
-    let locked = update_existing_paste(
+    let changed = update_existing_paste(
         &db,
         &paste_id,
-        update_request(Some("fn main() {}"), None, None, None),
-        "content update after detection locks",
+        update_request(
+            Some("fn main() { println!(\"this one-line source has more than sixty-four characters\"); }"),
+            None, None, None,
+        ),
+        "content update after an initial auto detection",
     );
-    assert_eq!(locked.language.as_deref(), Some("python"));
-    assert!(locked.language_is_manual);
+    assert_eq!(changed.language.as_deref(), Some("rust"));
+    assert!(!changed.language_is_manual);
 
     let auto_with_resolved_language = Paste::new_with_language(
         "fn main() {\n    println!(\"hello\");\n}".to_string(),
@@ -957,9 +884,11 @@ fn corrupt_rows_surface_serialization_errors_without_removal() {
             .update("corrupt-folder", "renamed".to_string(), Some(String::new()));
     assert!(matches!(folder_update, Err(AppError::Serialization(_))));
 
-    let paste_update = db
-        .pastes
-        .update("corrupt-paste", update_request(Some("x"), None, None, None));
+    let paste_update = db.pastes.update(
+        "corrupt-paste",
+        update_request(Some("x"), None, None, None),
+        None,
+    );
     assert!(matches!(paste_update, Err(AppError::Serialization(_))));
 
     let read_txn = db.db.begin_read().expect("begin read");

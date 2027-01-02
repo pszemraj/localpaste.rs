@@ -12,7 +12,7 @@ fn routine_status_stays_in_the_status_bar_while_notices_also_toast() {
     assert!(!status.alert);
     assert!(harness.app.toasts.is_empty());
 
-    harness.app.notify("Export failed: disk full");
+    harness.app.notify("Export failed: disk full", None);
     let status = harness.app.status.as_ref().expect("status");
     assert_eq!(status.text, "Export failed: disk full");
     assert!(status.alert);
@@ -32,15 +32,16 @@ fn routine_confirmations_and_progress_do_not_toast() {
     harness.app.queue_palette_copy("alpha".into(), false);
     harness.app.create_new_paste();
     harness.app.apply_event(CoreEvent::PasteCreated {
+        request_id: None,
         paste: Paste::new("new".into(), "New".into()),
     });
     run_full_update(&mut harness.app, &ctx, vec![]);
     // Undo restore progress and its result.
-    harness.app.notify_with_action(
+    harness.app.notify(
         "Paste deleted.",
-        ToastAction::UndoDelete {
+        Some(ToastAction::UndoDelete {
             undo_token: "undo-alpha".to_string(),
-        },
+        }),
     );
     harness.app.restore_deleted_paste("undo-alpha".to_string());
     assert_eq!(
@@ -64,12 +65,12 @@ fn routine_confirmations_and_progress_do_not_toast() {
 fn toast_queue_dedupes_tail_and_caps_length() {
     let mut harness = make_app();
 
-    harness.app.notify("Repeated");
-    harness.app.notify("Repeated");
+    harness.app.notify("Repeated", None);
+    harness.app.notify("Repeated", None);
     assert_eq!(harness.app.toasts.len(), 1);
 
     for idx in 0..(TOAST_LIMIT + 2) {
-        harness.app.notify(format!("Toast {}", idx));
+        harness.app.notify(format!("Toast {}", idx), None);
     }
     assert_eq!(harness.app.toasts.len(), TOAST_LIMIT);
 }
@@ -78,14 +79,14 @@ fn toast_queue_dedupes_tail_and_caps_length() {
 fn toast_queue_preserves_undo_actions_under_status_pressure() {
     let mut harness = make_app();
 
-    harness.app.notify_with_action(
+    harness.app.notify(
         "Paste deleted.",
-        ToastAction::UndoDelete {
+        Some(ToastAction::UndoDelete {
             undo_token: "undo-alpha".to_string(),
-        },
+        }),
     );
     for idx in 0..(TOAST_LIMIT + 2) {
-        harness.app.notify(format!("Status {idx}"));
+        harness.app.notify(format!("Status {idx}"), None);
     }
 
     assert!(
@@ -104,8 +105,8 @@ fn toast_queue_preserves_undo_actions_under_status_pressure() {
             .iter()
             .filter(|toast| toast.action.is_none())
             .count(),
-        TOAST_LIMIT - 1,
-        "actionless toasts should absorb overflow before actionable toasts"
+        TOAST_LIMIT,
+        "undo actions do not consume warning slots"
     );
 }
 
@@ -114,13 +115,15 @@ fn toast_queue_caps_undo_actions_to_backend_limit() {
     let mut harness = make_app();
 
     for idx in 0..(DELETE_UNDO_LIMIT + 3) {
-        harness.app.notify_with_action(
+        harness.app.notify(
             format!("Paste deleted {idx}."),
-            ToastAction::UndoDelete {
+            Some(ToastAction::UndoDelete {
                 undo_token: format!("undo-{idx}"),
-            },
+            }),
         );
     }
+    harness.app.notify("Save failed", None);
+    assert_eq!(harness.app.toasts.back().unwrap().text, "Save failed");
 
     let undo_tokens = harness
         .app
@@ -146,19 +149,19 @@ fn toast_expiration_prunes_all_expired_entries_and_uses_earliest_live_deadline()
 
     harness.app.toasts.push_back(ToastMessage {
         text: "undo".to_string(),
-        expires_at: now + Duration::from_secs(5),
+        expires_at: Some(now + Duration::from_secs(5)),
         action: Some(ToastAction::UndoDelete {
             undo_token: "undo-alpha".to_string(),
         }),
     });
     harness.app.toasts.push_back(ToastMessage {
         text: "expired middle".to_string(),
-        expires_at: now - Duration::from_secs(1),
+        expires_at: Some(now - Duration::from_secs(1)),
         action: None,
     });
     harness.app.toasts.push_back(ToastMessage {
         text: "expired tail".to_string(),
-        expires_at: now - Duration::from_secs(1),
+        expires_at: Some(now - Duration::from_secs(1)),
         action: None,
     });
 
@@ -171,7 +174,7 @@ fn toast_expiration_prunes_all_expired_entries_and_uses_earliest_live_deadline()
     );
     harness.app.toasts.push_back(ToastMessage {
         text: "short status".to_string(),
-        expires_at: now + Duration::from_secs(1),
+        expires_at: Some(now + Duration::from_secs(1)),
         action: None,
     });
 
@@ -179,6 +182,20 @@ fn toast_expiration_prunes_all_expired_entries_and_uses_earliest_live_deadline()
         harness.app.next_toast_expiration(),
         Some(now + Duration::from_secs(1))
     );
+
+    harness.app.notify("Autosave failed while hidden", None);
+    harness
+        .app
+        .prune_expired_toasts(now + UNDO_DELETE_TOAST_TTL);
+    assert_eq!(harness.app.toasts.len(), 1);
+    assert_eq!(harness.app.toasts[0].text, "Autosave failed while hidden");
+    assert_eq!(harness.app.next_toast_expiration(), None);
+    let shown = Instant::now();
+    run_full_update(&mut harness.app, &egui::Context::default(), vec![]);
+    let deadline = harness.app.next_toast_expiration().unwrap();
+    assert!(deadline >= shown + TOAST_TTL);
+    harness.app.prune_expired_toasts(deadline);
+    assert!(harness.app.toasts.is_empty());
 }
 
 #[test]
@@ -192,18 +209,23 @@ fn paste_deleted_toast_carries_undo_action_for_restore_window() {
     });
 
     let toast = harness.app.toasts.back().expect("undo toast");
+    assert!(toast.text.contains("Alpha"));
     assert_eq!(
         toast.action,
         Some(ToastAction::UndoDelete {
             undo_token: "undo-alpha".to_string()
         })
     );
+    let duration = toast
+        .expires_at
+        .expect("undo timer")
+        .saturating_duration_since(before);
     assert!(
-        toast.expires_at.saturating_duration_since(before) >= UNDO_DELETE_TOAST_TTL,
+        duration >= UNDO_DELETE_TOAST_TTL,
         "undo toast should stay visible for the GUI restore window"
     );
     assert!(
-        toast.expires_at.saturating_duration_since(before) < Duration::from_secs(10),
+        duration < Duration::from_secs(10),
         "GUI undo affordance should expire within the local bundle restore window"
     );
 }
@@ -219,23 +241,26 @@ fn paste_deleted_without_undo_token_has_no_undo_action() {
 
     let toast = harness.app.toasts.back().expect("delete toast");
     assert!(toast.action.is_none());
-    assert_eq!(toast.text.as_str(), "Paste deleted. Undo unavailable.");
+    assert_eq!(
+        toast.text.as_str(),
+        "Paste deleted. Undo unavailable. “Alpha”"
+    );
 }
 
 #[test]
 fn undo_delete_action_dispatches_restore_once_and_keeps_toast_until_ack() {
     let mut harness = make_app();
-    harness.app.notify_with_action(
+    harness.app.notify(
         "Paste deleted.",
-        ToastAction::UndoDelete {
+        Some(ToastAction::UndoDelete {
             undo_token: "undo-alpha".to_string(),
-        },
+        }),
     );
-    harness.app.notify_with_action(
+    harness.app.notify(
         "Paste deleted.",
-        ToastAction::UndoDelete {
+        Some(ToastAction::UndoDelete {
             undo_token: "undo-beta".to_string(),
-        },
+        }),
     );
 
     harness.app.restore_deleted_paste("undo-alpha".to_string());
@@ -288,17 +313,17 @@ fn undo_delete_action_dispatches_restore_once_and_keeps_toast_until_ack() {
 #[test]
 fn paste_restored_ack_removes_matching_undo_toast() {
     let mut harness = make_app();
-    harness.app.notify_with_action(
+    harness.app.notify(
         "Paste deleted.",
-        ToastAction::UndoDelete {
+        Some(ToastAction::UndoDelete {
             undo_token: "undo-alpha".to_string(),
-        },
+        }),
     );
-    harness.app.notify_with_action(
+    harness.app.notify(
         "Paste deleted.",
-        ToastAction::UndoDelete {
+        Some(ToastAction::UndoDelete {
             undo_token: "undo-beta".to_string(),
-        },
+        }),
     );
     harness
         .app
@@ -342,17 +367,17 @@ fn paste_restored_ack_removes_matching_undo_toast() {
 #[test]
 fn undo_eviction_removes_matching_toast_without_touching_other_undo_actions() {
     let mut harness = make_app();
-    harness.app.notify_with_action(
+    harness.app.notify(
         "Paste deleted.",
-        ToastAction::UndoDelete {
+        Some(ToastAction::UndoDelete {
             undo_token: "undo-alpha".to_string(),
-        },
+        }),
     );
-    harness.app.notify_with_action(
+    harness.app.notify(
         "Paste deleted.",
-        ToastAction::UndoDelete {
+        Some(ToastAction::UndoDelete {
             undo_token: "undo-beta".to_string(),
-        },
+        }),
     );
     harness
         .app
@@ -389,11 +414,11 @@ fn assert_restore_deleted_command(rx: &Receiver<CoreCmd>, expected_token: &str) 
 
 fn app_with_restore_in_flight(token: &str) -> TestHarness {
     let mut harness = make_app();
-    harness.app.notify_with_action(
+    harness.app.notify(
         "Paste deleted.",
-        ToastAction::UndoDelete {
+        Some(ToastAction::UndoDelete {
             undo_token: token.to_string(),
-        },
+        }),
     );
 
     harness.app.restore_deleted_paste(token.to_string());
@@ -464,11 +489,11 @@ fn undo_delete_send_failure_keeps_retryable_toast() {
         mut app,
         cmd_rx,
     } = make_app();
-    app.notify_with_action(
+    app.notify(
         "Paste deleted.",
-        ToastAction::UndoDelete {
+        Some(ToastAction::UndoDelete {
             undo_token: "undo-alpha".to_string(),
-        },
+        }),
     );
     drop(cmd_rx);
 
@@ -487,11 +512,11 @@ fn undo_delete_send_failure_keeps_retryable_toast() {
 #[test]
 fn backend_event_disconnect_clears_in_flight_undo_restore_token() {
     let (mut harness, evt_tx) = make_app_with_event_tx();
-    harness.app.notify_with_action(
+    harness.app.notify(
         "Paste deleted.",
-        ToastAction::UndoDelete {
+        Some(ToastAction::UndoDelete {
             undo_token: "undo-alpha".to_string(),
-        },
+        }),
     );
     harness.app.restore_deleted_paste("undo-alpha".to_string());
     assert_restore_deleted_command(&harness.cmd_rx, "undo-alpha");
@@ -522,8 +547,8 @@ fn backend_event_disconnect_clears_in_flight_undo_restore_token() {
 fn toasts_stack_bottom_right_above_the_status_bar() {
     let mut harness = make_app();
     let ctx = egui::Context::default();
-    harness.app.notify("First notice");
-    harness.app.notify("Second notice");
+    harness.app.notify("First notice", None);
+    harness.app.notify("Second notice", None);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 800.0));
     let input = || egui::RawInput {
         screen_rect: Some(screen),
@@ -607,13 +632,6 @@ fn text_indices(output: &egui::FullOutput, label: &str) -> Vec<(usize, egui::Rec
         .collect()
 }
 
-/// Presses and releases the primary button at `pos` over two frames.
-fn toast_click(harness: &mut TestHarness, ctx: &egui::Context, pos: egui::Pos2) {
-    for pressed in [true, false] {
-        toast_frames(harness, ctx, primary_pointer_events(pos, pressed), 1);
-    }
-}
-
 #[test]
 fn toasts_stay_above_diff_and_history_and_keep_undo_clickable() {
     for title in ["Diff", "History"] {
@@ -625,17 +643,14 @@ fn toasts_stay_above_diff_and_history_and_keep_undo_clickable() {
             harness.app.open_history_modal();
         }
         toast_frames(&mut harness, &ctx, vec![], 4);
-        harness.app.notify_with_action(
+        harness.app.notify(
             "Deleted paste.",
-            ToastAction::UndoDelete {
+            Some(ToastAction::UndoDelete {
                 undo_token: "token".into(),
-            },
+            }),
         );
         toast_frames(&mut harness, &ctx, vec![], 2);
-        let window_rect = || {
-            ctx.memory(|memory| memory.area_rect(egui::Id::new(title)))
-                .expect(title)
-        };
+        let window_rect = || window_area(&ctx, egui::Id::new(title));
 
         // Dragging the title bar raises the window and moves it over the toasts.
         let grab = egui::pos2(window_rect().center().x, window_rect().top() + 12.0);
@@ -664,7 +679,9 @@ fn toasts_stay_above_diff_and_history_and_keep_undo_clickable() {
             "{title}"
         );
         let _ = harness.cmd_rx.try_iter().count();
-        toast_click(&mut harness, &ctx, undo.center());
+        click_primary(undo.center(), None, |events| {
+            toast_frames(&mut harness, &ctx, events, 1)
+        });
         assert!(
             harness.cmd_rx.try_iter().any(|cmd| matches!(
                 cmd,
@@ -685,7 +702,9 @@ fn open_popups_stay_above_a_toast_raised_after_them() {
     let ctx = egui::Context::default();
     let output = toast_frames(&mut harness, &ctx, vec![], 2);
     let (_, combo) = text_indices(&output, "All languages")[0];
-    toast_click(&mut harness, &ctx, combo.center());
+    click_primary(combo.center(), None, |events| {
+        toast_frames(&mut harness, &ctx, events, 1)
+    });
     let output = toast_frames(&mut harness, &ctx, vec![], 2);
     assert_eq!(
         text_indices(&output, "All languages").len(),
@@ -693,7 +712,7 @@ fn open_popups_stay_above_a_toast_raised_after_them() {
         "popup open"
     );
 
-    harness.app.notify("Search failed.");
+    harness.app.notify("Search failed.", None);
     let output = toast_frames(&mut harness, &ctx, vec![], 2);
 
     let options = text_indices(&output, "All languages");

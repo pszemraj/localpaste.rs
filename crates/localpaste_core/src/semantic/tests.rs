@@ -110,9 +110,9 @@ fn weak_markdown_labels_do_not_hide_whole_technical_bodies() {
         ),
         ("import X", PasteKind::Code),
         ("# install\napt install -y git curl", PasteKind::Other),
-        ("# build\nFOO=bar cargo build --release", PasteKind::Other),
+        ("# build\nFOO=bar cargo build --release", PasteKind::Code),
         ("# install\n> apt install -y git curl", PasteKind::Other),
-        ("# build\n> FOO=bar cargo build --release", PasteKind::Other),
+        ("# build\n> FOO=bar cargo build --release", PasteKind::Code),
         ("# install\n$ pip install foo bar", PasteKind::Code),
         ("# install\nprintf '[label](url)'", PasteKind::Code),
         ("stderr:\n> error: failed\nexit code 1", PasteKind::Log),
@@ -532,6 +532,10 @@ fn explicit_documents_override_code_and_log_signals() {
         ("```json\n{\"name\":\"Ada\"}\n```", PasteKind::Config),
         ("\n  ~~~sh\necho hello world\n  ~~~~\n", PasteKind::Code),
         ("```\necho hello world\n```", PasteKind::Code),
+        (
+            "```\nfor item in alpha beta; do\n  if test -n \"$item\"; then # only run when the name is present\n    process_widget \"$item\"\n  fi # only process the nonempty values\ndone\n```",
+            PasteKind::Code,
+        ),
         ("```text\nINFO Starting the server\n```", PasteKind::Log),
         (
             "```text\nA short prose note to keep.\n```",
@@ -563,6 +567,10 @@ fn explicit_documents_override_code_and_log_signals() {
         ),
         (
             "```python\nprint('hello')\n```\nNotes after the example",
+            PasteKind::Document,
+        ),
+        (
+            "```python `invalid`\nA short prose note to keep.\n```",
             PasteKind::Document,
         ),
         ("```python\nprint('hello')", PasteKind::Document),
@@ -731,7 +739,7 @@ fn git_subcommands_stay_consistent_across_detection_and_semantics() {
     for subcommand in super::commands::GIT_SUBCOMMANDS {
         let content = format!("git {subcommand} fixture\ncargo check\n");
         assert!(
-            super::commands::looks_like_shell_command_sequence(&content),
+            super::commands::ShellCheck::Sequence.matches(&content),
             "{subcommand}"
         );
         for language in [None, Some("text")] {

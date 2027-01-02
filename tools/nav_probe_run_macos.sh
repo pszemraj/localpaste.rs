@@ -15,6 +15,7 @@ after_scenario_ms=900
 after_close_ms=500
 key_delay_ms=80
 capture=0
+paste_only=0
 only=()
 
 usage() {
@@ -29,6 +30,7 @@ Options:
   --spec PATH                 Navigation contract JSON path
   --log PATH                  Probe NDJSON path; defaults to a unique target/ file
   --only SCENARIO             Run one scenario; may be repeated
+  --paste-only                Run clipboard scenarios (which use the system pasteboard)
   --list                      List selected macOS scenarios and exit
   --summary                   Print compact per-scenario evidence after assertions
   --build                     Build localpaste-gui before running
@@ -61,6 +63,10 @@ while [[ $# -gt 0 ]]; do
         --only)
             only+=("${2:?missing --only value}")
             shift 2
+            ;;
+        --paste-only)
+            paste_only=1
+            shift
             ;;
         --build)
             build=1
@@ -233,89 +239,11 @@ exe="$(assert_repo_path "target/debug/localpaste-gui" "Executable")"
 driver_src="$(assert_repo_path "tools/nav_probe_macos_driver.swift" "Driver source")"
 driver="$(assert_repo_path "target/nav-probe-macos-driver" "Driver")"
 
-if [[ "${#only[@]}" -gt 0 ]]; then
-    run_python - "$spec_path" "${only[@]}" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-spec = json.loads(Path(sys.argv[1]).read_text("utf-8"))
-only = set(sys.argv[2:])
-known = {
-    scenario.get("id")
-    for scenario in spec.get("scenarios", [])
-    if "macos" in scenario.get("platforms", [])
-    and scenario.get("driver", {}).get("macos")
-}
-missing = sorted(only - known)
-if missing:
-    print(f"unknown macOS scenario(s): {', '.join(missing)}", file=sys.stderr)
-    raise SystemExit(2)
-PY
-fi
-
-emit_scenarios() {
-    if [[ "${#only[@]}" -gt 0 ]]; then
-        run_python - "$spec_path" "${only[@]}" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-spec = json.loads(Path(sys.argv[1]).read_text("utf-8"))
-only = set(sys.argv[2:])
-for scenario in spec.get("scenarios", []):
-    if only and scenario.get("id") not in only:
-        continue
-    if "macos" not in scenario.get("platforms", []):
-        continue
-    macos = scenario.get("driver", {}).get("macos")
-    if not macos:
-        continue
-    seed = scenario.get("seed", {})
-    text = seed.get("text", "alpha beta\ngamma delta\nepsilon zeta\n")
-    print(json.dumps({
-        "id": scenario["id"],
-        "seed_text": text,
-        "seed_cursor": seed.get("cursor"),
-        "seed_len": len(text),
-        "keys": macos.get("keys", []),
-        "paste": macos.get("paste"),
-    }))
-PY
-    else
-        run_python - "$spec_path" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-spec = json.loads(Path(sys.argv[1]).read_text("utf-8"))
-only = set(sys.argv[2:])
-for scenario in spec.get("scenarios", []):
-    if only and scenario.get("id") not in only:
-        continue
-    if "macos" not in scenario.get("platforms", []):
-        continue
-    macos = scenario.get("driver", {}).get("macos")
-    if not macos:
-        continue
-    seed = scenario.get("seed", {})
-    text = seed.get("text", "alpha beta\ngamma delta\nepsilon zeta\n")
-    print(json.dumps({
-        "id": scenario["id"],
-        "seed_text": text,
-        "seed_cursor": seed.get("cursor"),
-        "seed_len": len(text),
-        "keys": macos.get("keys", []),
-        "paste": macos.get("paste"),
-    }))
-PY
-    fi
-}
-
+scenario_output="$(run_python tools/nav_probe_common.py scenarios "$spec_path" macos 0 "$paste_only" ${only[@]+"${only[@]}"})"
 scenarios=()
 while IFS= read -r scenario_json; do
-    scenarios+=("$scenario_json")
-done < <(emit_scenarios)
+    if [[ -n "$scenario_json" ]]; then scenarios+=("$scenario_json"); fi
+done <<< "$scenario_output"
 
 if [[ "${#scenarios[@]}" -eq 0 ]]; then
     echo "No macOS scenarios found in $spec_path" >&2
@@ -324,24 +252,13 @@ fi
 
 scenario_args=()
 for scenario_json in "${scenarios[@]}"; do
-    scenario_args+=(--scenario "$(run_python - "$scenario_json" <<'PY'
-import json
-import sys
-
-print(json.loads(sys.argv[1])["id"])
-PY
-)")
+    scenario_id="$(run_python tools/nav_probe_common.py field "$scenario_json" id)"
+    if [[ "$list" -eq 1 ]]; then
+        printf '%s\n' "$scenario_id"
+    fi
+    scenario_args+=(--scenario "$scenario_id")
 done
-
 if [[ "$list" -eq 1 ]]; then
-    for scenario_json in "${scenarios[@]}"; do
-        run_python - "$scenario_json" <<'PY'
-import json
-import sys
-
-print(json.loads(sys.argv[1])["id"])
-PY
-    done
     exit 0
 fi
 
@@ -393,82 +310,9 @@ safe_name() {
     printf '%s' "$1" | sed -E 's/[^A-Za-z0-9_.-]/_/g'
 }
 
-json_field() {
-    local json="$1"
-    local field="$2"
-    run_python - "$json" "$field" <<'PY'
-import json
-import sys
-
-value = json.loads(sys.argv[1]).get(sys.argv[2])
-if value is None:
-    raise SystemExit(1)
-if isinstance(value, list):
-    for item in value:
-        if isinstance(item, (dict, list)):
-            print(json.dumps(item, separators=(",", ":")))
-        else:
-            print(item)
-else:
-    print(value)
-PY
-}
-
-json_text_field() {
-    local json="$1"
-    local field="$2"
-    run_python - "$json" "$field" <<'PY'
-import json
-import sys
-
-value = json.loads(sys.argv[1]).get(sys.argv[2])
-if value is None:
-    raise SystemExit(1)
-sys.stdout.write(str(value))
-sys.stdout.write("__LOCALPASTE_NAV_PROBE_SENTINEL__")
-PY
-}
-
-probe_ready() {
-    local scenario_id="$1"
-    local expected_len="$2"
-    [[ -f "$log_path" ]] || return 1
-    run_python - "$log_path" "$scenario_id" "$expected_len" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-log = Path(sys.argv[1])
-scenario = sys.argv[2]
-expected_len = int(sys.argv[3])
-try:
-    lines = log.read_text("utf-8").splitlines()[-80:]
-except FileNotFoundError:
-    raise SystemExit(1)
-for line in reversed(lines):
-    if not line.strip():
-        continue
-    try:
-        frame = json.loads(line)
-    except json.JSONDecodeError:
-        continue
-    if frame.get("scenario") != scenario:
-        continue
-    app = frame.get("app", {})
-    cursor = frame.get("cursor", {})
-    focus = frame.get("focus", {})
-    has_seed = app.get("selected_id") == "__nav_probe__" and cursor.get("buffer_len_chars") == expected_len
-    has_keyboard_focus = focus.get("virtual_editor") is True and focus.get("wants_keyboard_input") is True
-    if has_seed and has_keyboard_focus:
-        raise SystemExit(0)
-    raise SystemExit(1)
-raise SystemExit(1)
-PY
-}
-
-process_exists() {
+window_visible() {
     local pid="$1"
-    "$driver" exists --pid "$pid" >/dev/null 2>&1
+    "$driver" visible --pid "$pid" >/dev/null 2>&1
 }
 
 activate_app() {
@@ -504,7 +348,7 @@ send_macos_key() {
     local pid="$1"
     local key_json="$2"
     local key_code
-    key_code="$(json_field "$key_json" key_code)"
+    key_code="$(run_python tools/nav_probe_common.py field "$key_json" key_code)"
     if [[ ! "$key_code" =~ ^[0-9]+$ ]]; then
         echo "invalid macOS key_code: $key_code" >&2
         return 2
@@ -512,7 +356,7 @@ send_macos_key() {
     local modifiers=()
     while IFS= read -r modifier; do
         modifiers+=("$modifier")
-    done < <(json_field "$key_json" modifiers || true)
+    done < <(run_python tools/nav_probe_common.py field "$key_json" modifiers || true)
     local driver_args=(key --pid "$pid" --key-code "$key_code" --key-delay-ms "$key_delay_ms")
     local modifier
     if [[ "${#modifiers[@]}" -gt 0 ]]; then
@@ -553,7 +397,13 @@ close_app() {
 
 current_pid=""
 current_db=""
+current_paste_pid=""
 cleanup_running_app() {
+    if [[ -n "$current_paste_pid" ]]; then
+        kill "$current_paste_pid" >/dev/null 2>&1 || true
+        wait "$current_paste_pid" || true
+        current_paste_pid=""
+    fi
     if [[ -n "$current_pid" ]]; then
         if ! close_app "$current_pid"; then return 1; fi
         current_pid=""
@@ -574,23 +424,26 @@ trap 'cleanup_and_exit 130' INT
 trap 'cleanup_and_exit 143' TERM
 
 for scenario_json in "${scenarios[@]}"; do
-    scenario_id="$(json_field "$scenario_json" id)"
-    if [[ -n "$(json_field "$scenario_json" paste || true)" ]]; then
+    scenario_id="$(run_python tools/nav_probe_common.py field "$scenario_json" id)"
+    if [[ -n "$(run_python tools/nav_probe_common.py field "$scenario_json" paste || true)" ]]; then
         paste_args=(--scenario "$scenario_id" --spec "$spec_path" --log "$log_path"
             --exe "$bundle/MacOS/LocalPasteReview" --driver "$driver"
             --key-delay-ms "$key_delay_ms")
         if [[ "$capture" -eq 1 ]]; then paste_args+=(--capture); fi
-        run_python tools/nav_probe_paste_macos.py "${paste_args[@]}"
+        "${python_cmd[@]}" tools/nav_probe_paste_macos.py "${paste_args[@]}" &
+        current_paste_pid="$!"
+        wait "$current_paste_pid"
+        current_paste_pid=""
         continue
     fi
-    seed_text_raw="$(json_text_field "$scenario_json" seed_text)"
+    seed_text_raw="$(run_python tools/nav_probe_common.py seed "$scenario_json")"
     seed_text="${seed_text_raw%__LOCALPASTE_NAV_PROBE_SENTINEL__}"
-    seed_len="$(json_field "$scenario_json" seed_len)"
-    seed_cursor="$(json_field "$scenario_json" seed_cursor || true)"
+    seed_len="$(run_python tools/nav_probe_common.py field "$scenario_json" seed_len)"
+    seed_cursor="$(run_python tools/nav_probe_common.py field "$scenario_json" seed_cursor || true)"
     keys=()
     while IFS= read -r key; do
         keys+=("$key")
-    done < <(json_field "$scenario_json" keys)
+    done < <(run_python tools/nav_probe_common.py field "$scenario_json" keys)
     safe_scenario="$(safe_name "$scenario_id")"
     db_path="$(mktemp -d "$repo/target/nav-probe-db-${safe_scenario}.XXXXXX")"
     current_db="$db_path"
@@ -616,27 +469,27 @@ PY
     if [[ -n "$seed_cursor" ]]; then
         env_args+=("LOCALPASTE_NAV_PROBE_SEED_CURSOR=$seed_cursor")
     fi
-    env "${env_args[@]}" "$exe" &
+    env "${env_args[@]}" "$bundle/MacOS/LocalPasteReview" &
     pid="$!"
     current_pid="$pid"
 
-    process_visible=0
+    visible=0
     for _ in $(seq 1 "$launch_poll_count"); do
         if ! kill -0 "$pid" >/dev/null 2>&1; then
             wait "$pid" || true
-            echo "localpaste-gui exited before exposing a macOS process" >&2
+            echo "localpaste-gui exited before showing its window" >&2
             exit 1
         fi
-        if process_exists "$pid"; then
-            process_visible=1
+        if window_visible "$pid"; then
+            visible=1
             break
         fi
         ms_sleep "$launch_poll_ms"
     done
-    if [[ "$process_visible" -ne 1 ]]; then
+    if [[ "$visible" -ne 1 ]]; then
         close_app "$pid"
         current_pid=""
-        echo "localpaste-gui did not expose a native process for $scenario_id" >&2
+        echo "localpaste-gui did not show a native window for $scenario_id" >&2
         exit 1
     fi
 
@@ -646,7 +499,7 @@ PY
         if ! activation_error="$(activate_app "$pid" 2>&1)"; then
             last_activation_error="$activation_error"
         fi
-        if probe_ready "$scenario_id" "$seed_len"; then
+        if run_python tools/nav_probe_common.py ready "$log_path" "$scenario_id" "$seed_len"; then
             ready=1
             break
         fi

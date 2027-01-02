@@ -3,7 +3,13 @@
 use localpaste_core::diff::{DiffResponse, EqualResponse};
 use serde_json::Value;
 
-fn error_message_for_response(status: reqwest::StatusCode, body: &str) -> String {
+/// # Arguments
+/// - `status` supplies the fallback reason when the response is empty.
+/// - `body` contains the JSON or plain text returned by the server.
+///
+/// # Returns
+/// The server's error message or a concise status description for an empty body.
+pub(super) fn error_message_for_response(status: reqwest::StatusCode, body: &str) -> String {
     if body.trim().is_empty() {
         return status
             .canonical_reason()
@@ -20,32 +26,6 @@ fn error_message_for_response(status: reqwest::StatusCode, body: &str) -> String
     }
 
     body.to_string()
-}
-
-/// Returns a successful response or exits after printing the server error body.
-///
-/// # Arguments
-/// - `res`: HTTP response returned by the server.
-/// - `action`: User-facing action label for the error prefix.
-///
-/// # Returns
-/// The original response when the status is successful.
-pub(super) async fn ensure_success_or_exit(
-    res: reqwest::Response,
-    action: &str,
-) -> reqwest::Response {
-    let status = res.status();
-    if status.is_success() {
-        return res;
-    }
-
-    let body = match res.text().await {
-        Ok(body) => body,
-        Err(err) => format!("failed to read error response body: {}", err),
-    };
-    let message = error_message_for_response(status, &body);
-    eprintln!("{} failed ({}): {}", action, status, message);
-    std::process::exit(1);
 }
 
 /// Reads the required id/name fields from a paste JSON object.
@@ -177,14 +157,6 @@ pub(super) fn format_versions_output(items: &[Value], json: bool) -> Result<Stri
     Ok(rows.join("\n"))
 }
 
-fn format_cli_diff_lines(lines: &[String]) -> String {
-    lines
-        .iter()
-        .map(|line| line.trim_end_matches(['\r', '\n']))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// Formats a diff response as JSON, a no-op message, or unified diff text.
 ///
 /// # Arguments
@@ -196,15 +168,15 @@ fn format_cli_diff_lines(lines: &[String]) -> String {
 ///
 /// # Errors
 /// Returns an error when JSON encoding fails.
-pub(super) fn format_diff_output(diff: &DiffResponse, json: bool) -> Result<String, String> {
+pub(super) fn format_diff_output(diff: DiffResponse, json: bool) -> Result<String, String> {
     if json {
-        return serde_json::to_string_pretty(diff)
+        return serde_json::to_string_pretty(&diff)
             .map_err(|err| format!("response encoding error: {}", err));
     }
     if diff.equal {
         return Ok("No changes.".to_string());
     }
-    Ok(format_cli_diff_lines(&diff.unified))
+    Ok(diff.into_display_lines().join("\n"))
 }
 
 /// Formats an equality response as JSON or a stable human-readable token.
@@ -224,20 +196,4 @@ pub(super) fn format_equal_output(equal: &EqualResponse, json: bool) -> Result<S
             .map_err(|err| format!("response encoding error: {}", err));
     }
     Ok(if equal.equal { "equal" } else { "different" }.to_string())
-}
-
-#[cfg(test)]
-/// Test-only accessors for private output helpers.
-pub(crate) mod test_exports {
-    /// Extracts a concise error message from an HTTP status/body pair.
-    ///
-    /// # Arguments
-    /// - `status`: HTTP status returned by the server.
-    /// - `body`: Response body text.
-    ///
-    /// # Returns
-    /// A concise CLI error message.
-    pub(crate) fn error_message_for_response(status: reqwest::StatusCode, body: &str) -> String {
-        super::error_message_for_response(status, body)
-    }
 }

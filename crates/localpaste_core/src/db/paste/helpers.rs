@@ -1,7 +1,11 @@
 //! Helper functions shared by paste storage operations.
 
+use crate::db::tables::{
+    PASTES_BY_UPDATED, PASTES_META, PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META,
+};
 use crate::db::versioning::{
-    decode_version_meta_list, encode_version_meta_list, prune_version_meta_to_limit_preserving,
+    decode_version_meta_list, encode_version_meta_list, next_version_meta_for_content,
+    should_record_version,
 };
 use crate::detection::auto_detect_language;
 use crate::error::AppError;
@@ -11,6 +15,8 @@ use chrono::{DateTime, Utc};
 use redb::ReadableTable;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::collections::HashSet;
 
 /// Converts a timestamp into a reverse-sorted key for newest-first indexes.
 ///
@@ -24,140 +30,149 @@ pub(crate) fn reverse_timestamp_key(updated_at: DateTime<Utc>) -> u64 {
     u64::MAX.saturating_sub(millis)
 }
 
-/// Removes all historical version rows for a paste when undo payloads fit a cap.
-///
-/// This preflights serialized content sizes before removing rows, so callers can
-/// fall back to non-undo deletion without deserializing an unbounded history.
+/// Write or remove a paste and its active indexes in a transaction.
 ///
 /// # Arguments
-/// - `versions_meta`: Open mutable version metadata table.
-/// - `versions_content`: Open mutable version content table.
-/// - `paste_id`: Paste id whose version rows should be removed.
-/// - `max_payload_bytes`: Optional cap for serialized version content bytes.
+/// - `txn`: Open write transaction.
+/// - `pastes`: Canonical paste table in that transaction.
+/// - `id`: Canonical row key.
+/// - `old_recency_key`: Previous recency key for updates and removals.
+/// - `paste`: New row when inserting or updating.
 ///
 /// # Returns
-/// `Some` deleted version metadata/content pairs in stored metadata order, or
-/// `None` when the payload would exceed `max_payload_bytes`. When `None` is
-/// returned, no version rows have been removed.
+/// `Ok(())` after updating all three tables.
 ///
 /// # Errors
-/// Returns an error when storage access, metadata decoding, content decoding, or
-/// content/meta consistency checks fail.
-#[cfg(test)]
-pub(crate) fn remove_paste_versions_for_delete_capped(
-    versions_meta: &mut redb::Table<&str, &[u8]>,
-    versions_content: &mut redb::Table<(&str, u64), &[u8]>,
-    paste_id: &str,
-    max_payload_bytes: Option<usize>,
-) -> Result<Option<Vec<DeletedPasteVersion>>, AppError> {
-    let version_items = decode_version_meta_list(
-        versions_meta
-            .get(paste_id)?
-            .as_ref()
-            .map(|value| value.value()),
-    )?;
-    if let Some(max_payload_bytes) = max_payload_bytes {
-        let mut payload_bytes = 0usize;
-        for version in &version_items {
-            let Some(content_guard) = versions_content.get((paste_id, version.version_id_ms))?
-            else {
-                return Err(AppError::VersionContentMissing {
-                    paste_id: paste_id.to_string(),
-                    version_id_ms: version.version_id_ms,
-                });
-            };
-            payload_bytes = payload_bytes.saturating_add(content_guard.value().len());
-            if payload_bytes > max_payload_bytes {
-                return Ok(None);
-            }
+/// Returns an error on duplicate insert, encoding or table access failure.
+pub(crate) fn write_paste_rows(
+    txn: &redb::WriteTransaction,
+    pastes: &mut redb::Table<&str, &[u8]>,
+    id: &str,
+    old_recency_key: Option<u64>,
+    paste: Option<&Paste>,
+) -> Result<(), AppError> {
+    let mut updated = txn.open_table(PASTES_BY_UPDATED)?;
+    let mut metas = txn.open_table(PASTES_META)?;
+    let new_key = paste.map(|paste| reverse_timestamp_key(paste.updated_at));
+    if let Some(old_key) = old_recency_key.filter(|&old_key| Some(old_key) != new_key) {
+        let _ = updated.remove((old_key, id))?;
+    }
+    if let Some((paste, key)) = paste.zip(new_key) {
+        if old_recency_key.is_none() && pastes.get(id)?.is_some() {
+            return Err(AppError::StorageMessage(format!(
+                "Paste id '{}' already exists",
+                id
+            )));
         }
+        updated.insert((key, id), ())?;
+        metas.insert(id, bincode::serialize(&PasteMeta::from(paste))?.as_slice())?;
+        pastes.insert(id, bincode::serialize(paste)?.as_slice())?;
+    } else {
+        let _ = metas.remove(id)?;
+        let _ = pastes.remove(id)?;
     }
-
-    let mut versions = Vec::with_capacity(version_items.len());
-    for version in version_items {
-        let content = versions_content
-            .remove((paste_id, version.version_id_ms))?
-            .map(|guard| bincode::deserialize::<String>(guard.value()))
-            .transpose()?
-            .ok_or_else(|| AppError::VersionContentMissing {
-                paste_id: paste_id.to_string(),
-                version_id_ms: version.version_id_ms,
-            })?;
-        versions.push(DeletedPasteVersion {
-            meta: version,
-            content,
-        });
-    }
-    let _ = versions_meta.remove(paste_id)?;
-    Ok(Some(versions))
-}
-
-/// Removes all historical version rows for a paste without loading contents.
-///
-/// This is the non-undo delete path. It only needs the metadata row to discover
-/// version ids, then removes matching content rows opportunistically.
-///
-/// # Arguments
-/// - `versions_meta`: Open mutable version metadata table.
-/// - `versions_content`: Open mutable version content table.
-/// - `paste_id`: Paste id whose version rows should be removed.
-///
-/// # Returns
-/// `Ok(())` when all reachable version rows have been removed.
-///
-/// # Errors
-/// Returns an error when storage access or metadata decoding fails.
-pub(crate) fn discard_paste_versions_for_delete(
-    versions_meta: &mut redb::Table<&str, &[u8]>,
-    versions_content: &mut redb::Table<(&str, u64), &[u8]>,
-    paste_id: &str,
-) -> Result<(), AppError> {
-    let version_items = decode_version_meta_list(
-        versions_meta
-            .get(paste_id)?
-            .as_ref()
-            .map(|value| value.value()),
-    )?;
-    for version in version_items {
-        let _ = versions_content.remove((paste_id, version.version_id_ms))?;
-    }
-    let _ = versions_meta.remove(paste_id)?;
     Ok(())
 }
 
-/// Prune version metadata/content rows to the configured retention limit and persist metadata.
-///
-/// # Arguments
-/// - `versions_meta`: Open mutable version metadata table.
-/// - `versions_content`: Open mutable version content table.
-/// - `paste_id`: Paste id whose version rows should be pruned.
-/// - `version_items`: Newest-first version metadata rows to prune in place.
-/// - `retention_limit`: Maximum number of newest snapshots to retain.
-/// - `protected_version_id_ms`: Optional version id that must survive pruning.
-///
-/// # Returns
-/// `Ok(())` after pruned content rows are removed and metadata is persisted.
-///
-/// # Errors
-/// Returns an error when content removal, metadata encoding, or metadata persistence fails.
-pub(crate) fn prune_and_persist_version_meta(
-    versions_meta: &mut redb::Table<&str, &[u8]>,
-    versions_content: &mut redb::Table<(&str, u64), &[u8]>,
-    paste_id: &str,
-    version_items: &mut Vec<VersionMeta>,
-    retention_limit: usize,
-    protected_version_id_ms: Option<u64>,
-) -> Result<(), AppError> {
-    for pruned in prune_version_meta_to_limit_preserving(
-        version_items,
-        retention_limit,
-        protected_version_id_ms,
-    ) {
-        let _ = versions_content.remove((paste_id, pruned.version_id_ms))?;
+/// Open tables and metadata for a paste's history within one write.
+pub(super) struct PasteVersionHistory<'txn, 'id> {
+    table: redb::Table<'txn, &'static str, &'static [u8]>,
+    pub(super) contents: redb::Table<'txn, (&'static str, u64), &'static [u8]>,
+    pub(super) versions: Vec<VersionMeta>,
+    id: &'id str,
+}
+
+impl<'txn, 'id> PasteVersionHistory<'txn, 'id> {
+    /// Open version rows for a paste in the current write transaction.
+    ///
+    /// # Arguments
+    /// - `txn`: The active write transaction.
+    /// - `id`: Canonical paste id.
+    ///
+    /// # Returns
+    /// Decoded metadata and the tables used to write versions.
+    ///
+    /// # Errors
+    /// Returns an error on table access or when metadata cannot be decoded.
+    pub(super) fn open(txn: &'txn redb::WriteTransaction, id: &'id str) -> Result<Self, AppError> {
+        let table = txn.open_table(PASTE_VERSIONS_META)?;
+        let contents = txn.open_table(PASTE_VERSIONS_CONTENT)?;
+        let versions = decode_version_meta_list(table.get(id)?)?;
+        Ok(Self {
+            table,
+            contents,
+            versions,
+            id,
+        })
     }
-    let encoded_versions = encode_version_meta_list(version_items)?;
-    versions_meta.insert(paste_id, encoded_versions.as_slice())?;
-    Ok(())
+
+    /// Record a new outgoing snapshot when it satisfies the archival policy.
+    ///
+    /// # Arguments
+    /// - `content`: Outgoing content.
+    /// - `language`: Outgoing language.
+    /// - `manual`: Whether that language is locked.
+    /// - `now`: Snapshot time.
+    /// - `interval`: Autosave interval, or `None` for a restore.
+    ///
+    /// # Returns
+    /// Whether a version was inserted.
+    ///
+    /// # Errors
+    /// Returns an error when encoding or the stored write fails.
+    pub(super) fn archive(
+        &mut self,
+        content: &str,
+        language: Option<&str>,
+        manual: bool,
+        now: DateTime<Utc>,
+        interval: Option<u64>,
+    ) -> Result<bool, AppError> {
+        if interval.is_some() && content.is_empty() {
+            return Ok(false);
+        }
+        let latest = self.versions.first();
+        let next = next_version_meta_for_content(content, language, manual, now, latest);
+        let record = match interval {
+            Some(min_secs) => should_record_version(&self.versions, &next, min_secs),
+            None => !latest.is_some_and(|last| {
+                last.content_hash == next.content_hash
+                    && last.language == next.language
+                    && last.language_is_manual == manual
+            }),
+        };
+        if record {
+            let bytes = bincode::serialize(content)?;
+            self.contents
+                .insert((self.id, next.version_id_ms), bytes.as_slice())?;
+            self.versions.insert(0, next);
+        }
+        Ok(record)
+    }
+
+    /// Prune and persist version rows.
+    ///
+    /// # Arguments
+    /// - `retention_limit`: Number of newest snapshots to keep. Zero removes the history row.
+    ///
+    /// # Returns
+    /// `Ok(())` after pruning content and writing retained metadata.
+    ///
+    /// # Errors
+    /// Returns an error on table access or metadata encoding.
+    pub(super) fn persist(mut self, retention_limit: usize) -> Result<(), AppError> {
+        let keep = retention_limit.min(self.versions.len());
+        for pruned in self.versions.drain(keep..) {
+            let _ = self.contents.remove((self.id, pruned.version_id_ms))?;
+        }
+        if retention_limit == 0 {
+            self.table.remove(self.id)?;
+            return Ok(());
+        }
+        let encoded = encode_version_meta_list(&self.versions)?;
+        self.table.insert(self.id, encoded.as_slice())?;
+        Ok(())
+    }
 }
 
 /// Applies an [`UpdatePasteRequest`] onto an existing [`Paste`] in place.
@@ -168,17 +183,28 @@ pub(crate) fn prune_and_persist_version_meta(
 /// # Arguments
 /// - `paste`: Mutable paste row to update.
 /// - `update`: Incoming patch payload.
-pub(crate) fn apply_update_request(paste: &mut Paste, update: &UpdatePasteRequest) {
-    let mut content_changed = false;
+///
+/// # Returns
+/// The outgoing body and language settings for history when the body changed.
+pub(super) fn apply_update_request(
+    paste: &mut Paste,
+    update: UpdatePasteRequest,
+) -> Option<(String, Option<String>, bool)> {
     let was_manual_before_update = paste.language_is_manual;
-
-    if let Some(content) = &update.content {
-        paste.content = content.clone();
-        paste.is_markdown = is_markdown_content(&paste.content);
-        content_changed = true;
-    }
-    if let Some(name) = &update.name {
-        paste.name = name.clone();
+    let supplied_content = update.content.is_some();
+    let previous = update
+        .content
+        .filter(|content| *content != paste.content)
+        .map(|content| {
+            paste.is_markdown = is_markdown_content(&content);
+            (
+                std::mem::replace(&mut paste.content, content),
+                paste.language.clone(),
+                was_manual_before_update,
+            )
+        });
+    if let Some(name) = update.name {
+        paste.name = name;
     }
     if let Some(language) = &update.language {
         paste.language = Some(language.clone());
@@ -189,41 +215,22 @@ pub(crate) fn apply_update_request(paste: &mut Paste, update: &UpdatePasteReques
     if let Some(is_manual) = update.language_is_manual {
         paste.language_is_manual = is_manual;
     }
-    // Explicit manual->auto toggle clears previously locked classification so
-    // auto state only reflects "unresolved/pending detection".
-    //
-    // When the row is already auto-managed (`language_is_manual == false`),
-    // metadata-only updates intentionally preserve an existing resolved
-    // language value (legacy compatibility and no-surprise saves).
     let switched_manual_to_auto =
         was_manual_before_update && update.language_is_manual == Some(false);
-    if switched_manual_to_auto && update.language.is_none() && !content_changed {
-        paste.language = None;
-    }
-    let should_auto_detect =
-        update.language.is_none() && !paste.language_is_manual && content_changed;
-    if should_auto_detect {
-        let detected = auto_detect_language(&paste.content);
-        paste.language = detected;
-        if paste.language.is_some() {
-            // Auto mode is one-shot: once we classify a concrete language, lock
-            // it until the user explicitly switches back to auto.
-            paste.language_is_manual = true;
+    if update.language.is_none() && !paste.language_is_manual {
+        if previous.is_some() || (switched_manual_to_auto && supplied_content) {
+            paste.language = auto_detect_language(&paste.content);
+        } else if switched_manual_to_auto {
+            paste.language = None;
         }
     }
 
-    if let Some(ref fid) = update.folder_id {
-        paste.folder_id = if fid.is_empty() {
-            None
-        } else {
-            Some(fid.clone())
-        };
-    }
-    if let Some(tags) = &update.tags {
-        paste.tags = tags.clone();
+    if let Some(tags) = update.tags {
+        paste.tags = tags;
     }
 
     paste.updated_at = Utc::now();
+    previous
 }
 
 /// Returns `true` when a paste language satisfies the provided filter.
@@ -270,44 +277,73 @@ pub(super) fn meta_matches_filters(
     language_matches_filter(meta.language.as_deref(), language_filter)
 }
 
-/// Scores a metadata row for search ranking.
-///
-/// Higher values indicate a stronger match against name, tags, and language.
+/// Normalized input shared by matching and scoring all rows in a search.
+pub(super) struct PreparedQuery<'a> {
+    pub(super) literal: Cow<'a, str>,
+    pub(super) case_sensitive: bool,
+    canonical: String,
+    terms: Vec<(String, String)>,
+}
+
+impl<'a> PreparedQuery<'a> {
+    /// Prepare a trimmed query for the chosen scope and case policy.
+    ///
+    /// # Arguments
+    /// - `query`: Trimmed search text.
+    /// - `case_sensitive`: Whether literal matches must preserve case.
+    /// - `scope`: Whether to prepare additional fields for metadata scoring.
+    ///
+    /// # Returns
+    /// The literal text, with a canonical language form and terms when used.
+    pub(super) fn new(query: &'a str, case_sensitive: bool, scope: SearchScope) -> Self {
+        let literal = if case_sensitive {
+            Cow::Borrowed(query)
+        } else {
+            Cow::Owned(query.to_lowercase())
+        };
+        let score_metadata = matches!(scope, SearchScope::All | SearchScope::Metadata);
+        let language_key = |text: &str| {
+            if score_metadata && !case_sensitive {
+                crate::detection::canonical::canonicalize(text)
+            } else {
+                String::new()
+            }
+        };
+        let canonical = language_key(&literal);
+        let terms = if score_metadata {
+            split_meta_query_terms(query, case_sensitive)
+                .into_iter()
+                .map(|term| (language_key(&term), term))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            literal,
+            case_sensitive,
+            canonical,
+            terms,
+        }
+    }
+}
+
+/// Score fields and optionally derived data for one row.
 ///
 /// # Arguments
-/// - `meta`: Metadata row to score.
-/// - `query`: Search query.
-/// - `case_sensitive`: Whether string matching must preserve case.
+/// - `meta`: Indexed fields for this paste.
+/// - `query`: Search text and terms prepared for this scan.
+/// - `include_derived`: Whether body-derived hints can contribute to the score.
 ///
 /// # Returns
-/// A non-negative score used for top-k ordering.
-pub(super) fn score_meta_match(meta: &PasteMeta, query: &str, case_sensitive: bool) -> i32 {
-    score_meta_match_with_options(meta, query, case_sensitive, true)
-}
-
-fn score_literal_meta_match(meta: &PasteMeta, query: &str, case_sensitive: bool) -> i32 {
-    score_meta_match_with_options(meta, query, case_sensitive, false)
-}
-
-fn score_meta_match_with_options(
+/// A nonnegative ranking score.
+pub(super) fn score_meta_match(
     meta: &PasteMeta,
-    query: &str,
-    case_sensitive: bool,
+    query: &PreparedQuery<'_>,
     include_derived: bool,
 ) -> i32 {
-    let query = query.trim();
-    if query.is_empty() {
-        return 0;
-    }
-
+    let query_for_match = query.literal.as_ref();
+    let case_sensitive = query.case_sensitive;
     let mut score = 0;
-    let query_lower = query.to_lowercase();
-    let query_for_match = if case_sensitive {
-        query
-    } else {
-        query_lower.as_str()
-    };
-    let canonical_query = crate::detection::canonical::canonicalize(query_lower.as_str());
     let name_for_match = if case_sensitive {
         meta.name.as_str().to_string()
     } else {
@@ -353,7 +389,6 @@ fn score_meta_match_with_options(
             }
         })
         .collect();
-    let query_terms = split_meta_query_terms(query, case_sensitive);
     let mut matched_query_terms = 0;
 
     if name_for_match.contains(query_for_match) {
@@ -379,7 +414,7 @@ fn score_meta_match_with_options(
     if language_matches_query(
         meta.language.as_deref(),
         query_for_match,
-        canonical_query.as_str(),
+        query.canonical.as_str(),
         case_sensitive,
     ) {
         score += 2;
@@ -390,7 +425,7 @@ fn score_meta_match_with_options(
 
     // Metadata search still uses derived semantic hints so multi-term retrieval
     // stays useful without scanning full content in hot paths.
-    for term in &query_terms {
+    for (canonical, term) in &query.terms {
         let term = term.as_str();
         let mut term_matched = false;
 
@@ -418,7 +453,7 @@ fn score_meta_match_with_options(
             score += 1;
             term_matched = true;
         }
-        if language_matches_query(meta.language.as_deref(), term, term, case_sensitive) {
+        if language_matches_query(meta.language.as_deref(), term, canonical, case_sensitive) {
             score += 1;
             term_matched = true;
         }
@@ -448,18 +483,17 @@ fn score_meta_match_with_options(
 /// match the stored terms `release`, `note`, and `café`. Case-sensitive search
 /// only trims edge punctuation and keeps the query's case. Parts shorter than
 /// two characters are skipped and repeats are dropped.
-fn split_meta_query_terms(query: &str, case_sensitive: bool) -> Vec<String> {
-    let mut terms: Vec<String> = Vec::new();
+fn split_meta_query_terms(query: &str, case_sensitive: bool) -> HashSet<String> {
+    let mut terms = HashSet::new();
     for part in query.split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '-') {
         let term = if case_sensitive {
             crate::semantic::trim_term_edges(part).to_string()
         } else {
             crate::semantic::normalize_term(part)
         };
-        if term.chars().count() < 2 || terms.contains(&term) {
-            continue;
+        if term.chars().count() >= 2 {
+            terms.insert(term);
         }
-        terms.push(term);
     }
     terms
 }
@@ -497,114 +531,29 @@ fn kind_matches_query(kind: PasteKind, query: &str, case_sensitive: bool) -> boo
     }
 }
 
-/// Scores a full paste row for search ranking.
-///
-/// Metadata-derived matches are weighted above full-content matches so canonical
-/// search keeps the same retrieval surface as metadata search while adding body
-/// substring hits.
+/// Admit a candidate to the bounded ranking before projecting its payload.
 ///
 /// # Arguments
-/// - `paste`: Paste row to score.
-/// - `meta`: Metadata projection for the same paste.
-/// - `query`: Search query.
-/// - `case_sensitive`: Whether string matching must preserve case.
-///
-/// # Returns
-/// A non-negative score used for top-k ordering.
-pub(super) fn score_paste_match(
-    paste: &Paste,
-    meta: &PasteMeta,
-    query: &str,
-    case_sensitive: bool,
-) -> i32 {
-    let query = query.trim();
-    if query.is_empty() {
-        return 0;
-    }
-    let query_lower;
-    let query_for_match = if case_sensitive {
-        query
-    } else {
-        query_lower = query.to_lowercase();
-        query_lower.as_str()
-    };
-    let content_matches = contains_search(&paste.content, query_for_match, case_sensitive);
-    let meta_score = if content_matches || case_sensitive {
-        // Avoid counting the same body hit as both raw content and derived
-        // content terms. Case-sensitive full-content search also avoids
-        // normalized body-derived terms when the raw body did not match.
-        score_literal_meta_match(meta, query, case_sensitive)
-    } else {
-        score_meta_match(meta, query, case_sensitive)
-    };
-    let mut score = meta_score.saturating_mul(10);
-    if content_matches {
-        score += 1;
-    }
-    score
-}
-
-/// Adds a metadata candidate into a bounded top-k ranking set.
-///
-/// # Arguments
-/// - `results`: Mutable top-k working set.
-/// - `candidate`: Candidate row with `(score, updated_at, meta)`.
-/// - `limit`: Maximum number of rows retained.
-pub(super) fn push_ranked_meta_top_k(
-    results: &mut Vec<(i32, DateTime<Utc>, PasteMeta)>,
-    candidate: (i32, DateTime<Utc>, PasteMeta),
+/// - `results`: Current best matches.
+/// - `key`: Score and update time of this match.
+/// - `limit`: Maximum results retained.
+/// - `project`: Construct the payload if the candidate enters the ranking.
+pub(super) fn push_ranked_top_k<K: Ord, T>(
+    results: &mut Vec<(K, T)>,
+    key: K,
     limit: usize,
+    project: impl FnOnce() -> T,
 ) {
-    push_ranked_top_k(results, candidate, limit);
-}
-
-fn push_ranked_top_k<T>(
-    results: &mut Vec<(i32, DateTime<Utc>, T)>,
-    candidate: (i32, DateTime<Utc>, T),
-    limit: usize,
-) {
-    if limit == 0 {
-        return;
-    }
     if results.len() < limit {
-        results.push(candidate);
+        results.push((key, project()));
         return;
     }
 
-    let Some((worst_idx, worst_entry)) = results
-        .iter()
-        .enumerate()
-        .min_by(|(_, left), (_, right)| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)))
-    else {
-        results.push(candidate);
-        return;
-    };
-
-    let candidate_better = candidate.0 > worst_entry.0
-        || (candidate.0 == worst_entry.0 && candidate.1 > worst_entry.1);
-    if candidate_better {
-        results[worst_idx] = candidate;
+    if let Some(worst) = results.iter_mut().min_by(|a, b| a.0.cmp(&b.0)) {
+        if key > worst.0 {
+            *worst = (key, project());
+        }
     }
-}
-
-/// Sorts ranked metadata candidates and returns the highest scoring rows.
-///
-/// # Arguments
-/// - `ranked_results`: Unordered ranking tuples.
-/// - `limit`: Maximum number of metadata rows to return.
-///
-/// # Returns
-/// Metadata rows sorted by score then recency.
-pub(super) fn finalize_meta_search_results(
-    mut ranked_results: Vec<(i32, DateTime<Utc>, PasteMeta)>,
-    limit: usize,
-) -> Vec<PasteMeta> {
-    ranked_results.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    ranked_results
-        .into_iter()
-        .take(limit)
-        .map(|(_, _, meta)| meta)
-        .collect()
 }
 
 fn contains_case_insensitive(haystack: &str, query_lower: &str) -> bool {
@@ -634,19 +583,46 @@ pub(super) fn contains_search(haystack: &str, query: &str, case_sensitive: bool)
     }
 }
 
-/// Returns `true` when a paste's current folder assignment matches expectation.
-///
-/// # Arguments
-/// - `current_folder_id`: Current folder id on the paste.
-/// - `expected_folder_id`: Expected folder id for the operation.
+/// The canonical bincode field order. Borrowing the length-prefixed body as
+/// bytes lets folder scans skip it in constant time, even for multi-MiB pastes.
+/// The legacy layout omits the manual flag (represented here by zero-byte ()).
+#[derive(Deserialize)]
+struct FolderRow<'a, Manual> {
+    _id: &'a str,
+    _name: &'a str,
+    _body: &'a [u8],
+    _language: Option<&'a str>,
+    _manual: Manual,
+    folder: Option<&'a str>,
+    _created: DateTime<Utc>,
+    _updated: DateTime<Utc>,
+    _tags: Vec<&'a str>,
+    _markdown: bool,
+}
+
+/// Read the assignment without decoding or allocating the paste body.
 ///
 /// # Returns
-/// `true` when both optional folder ids are equal.
-pub(super) fn folder_matches_expected(
-    current_folder_id: Option<&str>,
-    expected_folder_id: Option<&str>,
-) -> bool {
-    current_folder_id == expected_folder_id
+/// The borrowed folder id, if assigned.
+///
+/// # Errors
+/// Neither supported layout matches the row.
+pub(super) fn folder_assignment(bytes: &[u8]) -> Result<Option<&str>, bincode::Error> {
+    use bincode::Options;
+    // Validate the suffix too. A legacy folder tag could otherwise be mistaken
+    // for the manual flag of a current row.
+    let format = bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .reject_trailing_bytes();
+    format
+        .deserialize::<FolderRow<'_, bool>>(bytes)
+        .map(|row| row.folder)
+        .or_else(|error| {
+            format
+                .deserialize::<FolderRow<'_, ()>>(bytes)
+                .map(|row| row.folder)
+                .map_err(|_| error)
+        })
 }
 
 /// Deserializes a [`Paste`] row, with compatibility for legacy serialized rows.
@@ -768,8 +744,8 @@ impl From<LegacyPasteMeta> for PasteMeta {
 
 #[cfg(test)]
 mod tests {
-    use super::{reverse_timestamp_key, score_meta_match, split_meta_query_terms};
-    use crate::models::paste::PasteMeta;
+    use super::{reverse_timestamp_key, score_meta_match, split_meta_query_terms, PreparedQuery};
+    use crate::models::paste::{PasteMeta, SearchScope};
     use crate::semantic::{DerivedMeta, PasteKind};
     use chrono::{TimeZone, Utc};
 
@@ -782,6 +758,16 @@ mod tests {
         assert!(super::contains_search("ÉCOLE", "école", false));
         assert!(!super::contains_search("short", "longer needle", false));
         assert!(!super::contains_search("Needle", "needle", true));
+    }
+
+    #[test]
+    fn literal_scopes_only_prepare_the_literal_query() {
+        for scope in [SearchScope::Title, SearchScope::Body] {
+            let query = PreparedQuery::new("Café notes", false, scope);
+            assert_eq!(query.literal, "café notes");
+            assert!(query.terms.is_empty());
+            assert!(query.canonical.is_empty());
+        }
     }
 
     #[test]
@@ -831,9 +817,12 @@ mod tests {
             ..base
         };
 
-        assert_eq!(score_meta_match(&cs_meta, "csharp", false), 2);
-        assert_eq!(score_meta_match(&csharp_meta, "cs", false), 3);
-        assert_eq!(score_meta_match(&css_meta, "csharp", false), 0);
+        let csharp = PreparedQuery::new("csharp", false, SearchScope::Metadata);
+        let cs = PreparedQuery::new("cs", false, SearchScope::Metadata);
+        // The whole label and its single term score in either alias direction.
+        assert_eq!(score_meta_match(&cs_meta, &csharp, true), 3);
+        assert_eq!(score_meta_match(&csharp_meta, &cs, true), 3);
+        assert_eq!(score_meta_match(&css_meta, &csharp, true), 0);
     }
 
     #[test]
@@ -875,10 +864,12 @@ mod tests {
             ..base
         };
 
-        let handle_score = score_meta_match(&by_handle, "cargo test", false);
-        let term_score = score_meta_match(&by_terms, "cargo test", false);
-        let tag_score = score_meta_match(&by_tag, "cargo test", false);
-        let language_score = score_meta_match(&by_language, "test", false);
+        let cargo_test = PreparedQuery::new("cargo test", false, SearchScope::Metadata);
+        let test = PreparedQuery::new("test", false, SearchScope::Metadata);
+        let handle_score = score_meta_match(&by_handle, &cargo_test, true);
+        let term_score = score_meta_match(&by_terms, &cargo_test, true);
+        let tag_score = score_meta_match(&by_tag, &cargo_test, true);
+        let language_score = score_meta_match(&by_language, &test, true);
 
         assert!(handle_score > term_score);
         assert!(term_score > tag_score);
@@ -888,12 +879,17 @@ mod tests {
     #[test]
     fn split_meta_query_terms_dedupes_and_skips_short_tokens() {
         assert_eq!(
-            split_meta_query_terms(" cargo test  c c cargo ", false),
-            vec!["cargo", "test"]
+            split_meta_query_terms(" --cargo test  c c Cargo ", false),
+            ["cargo".into(), "test".into()].into()
         );
         assert_eq!(
-            split_meta_query_terms("docker-compose postgres", false),
-            vec!["docker-compose", "postgres"]
+            split_meta_query_terms(" Docker-compose Postgres docker-compose ", true),
+            [
+                "Docker-compose".into(),
+                "Postgres".into(),
+                "docker-compose".into()
+            ]
+            .into()
         );
     }
 }

@@ -14,33 +14,40 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import socket
 import subprocess
+import sys
 import tempfile
 import time
-from types import FrameType
 from typing import Any
-import urllib.error
-import urllib.request
+
+from nav_probe_common import (
+    launch_paste_gui, log_paste_result, paste_result, read_frames, read_pastes, seed_paste,
+    terminate, wait_for, wait_for_api, wait_for_paste_target, wait_for_window_focus,
+)
 
 
-def wait_for(predicate: Callable[[], Any], description: str, timeout: float = 15) -> Any:
-    """Poll predicate until it returns a truthy value, or raise RuntimeError after timeout."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = predicate()
-        if value:
-            return value
-        time.sleep(0.1)
-    raise RuntimeError(f"timed out waiting for {description}")
+def snapshot_query_overlay(
+    snapshot_frontmost: Callable[[], list[dict[str, Any]]], expected_text: str,
+) -> list[dict[str, Any]]:
+    """Give AX time to report focus when the exact pasted query is already visible."""
+    deadline = time.monotonic() + 2
+    while True:
+        rows = snapshot_frontmost()
+        if any(row.get("focused") for row in rows):
+            return rows
+        if not any(row.get("role") == "AXTextField" and row.get("value") == expected_text
+                   for row in rows):
+            return rows
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return rows
+        time.sleep(min(0.05, remaining))
 
 
 def main() -> None:
     """Run one native paste scenario against an isolated GUI and append its result to the log."""
-    def terminate(signum: int, _frame: FrameType | None) -> None:
-        """Exit with 128 plus the signal number so the cleanup in finally still runs."""
-        raise SystemExit(128 + signum)
     signal.signal(signal.SIGTERM, terminate)
+    signal.signal(signal.SIGINT, terminate)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", required=True)
     parser.add_argument("--spec", type=Path, required=True)
@@ -55,11 +62,9 @@ def main() -> None:
     mode = config["mode"]
     clipboard = config["clipboard"]
     scratch = Path(tempfile.mkdtemp(prefix="localpaste-paste-"))
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    endpoint = f"http://127.0.0.1:{port}"
-    env = dict(os.environ, DB_PATH=str(scratch / "db"), PORT=str(port), LP_SERVER=endpoint,
+    db_path = scratch / "db"
+    endpoint = ""
+    env = dict(os.environ, DB_PATH=str(db_path), BIND="127.0.0.1:0", ALLOW_PUBLIC_ACCESS="0",
                LOCALPASTE_NAV_PROBE_LOG=str(args.log), LOCALPASTE_NAV_PROBE_SCENARIO=args.scenario)
     # A real persisted fixture must not be replaced by the navigation-only seed.
     for key in list(env):
@@ -67,7 +72,7 @@ def main() -> None:
                 "LOCALPASTE_NAV_PROBE_FOCUS_EDITOR", "LOCALPASTE_NAV_PROBE_CLEAR_SELECTION"):
             env.pop(key)
     process = None
-    safari_pid = None
+    source = None
     saved_clipboard = False
     backup = scratch / "clipboard.json"
     stdout_path = args.log.parent / f"{args.scenario}.stdout.log"
@@ -77,7 +82,7 @@ def main() -> None:
         command_args = [str(args.driver), command]
         if pid is not None:
             command_args += ["--pid", str(pid)]
-        return subprocess.check_output(command_args + list(map(str, rest)), env=env, text=True)
+        return subprocess.check_output(command_args + list(map(str, rest)), env=env, text=True, timeout=15)
 
     def key(code: int, *modifiers: str, pid: int | None = None, delay_ms: int = 80) -> None:
         """Press a native chord, holding setup keys reliably unless testing a specific delay."""
@@ -85,31 +90,17 @@ def main() -> None:
                "--key-delay-ms", delay_ms, pid=pid or process.pid)
         time.sleep(0.12)
 
-    def native_text(text: str, pid: int | None = None) -> None:
-        """Type text natively into the target process (default: the GUI) and pause briefly."""
-        driver("type", "--text", text, pid=pid or process.pid)
+    def native_text(text: str) -> None:
+        """Type text natively into the GUI and pause briefly."""
+        driver("type", "--text", text, pid=process.pid)
         time.sleep(0.2)
 
-    def api(path: str = "/api/pastes", payload: dict[str, Any] | None = None) -> Any:
-        """Call the isolated GUI API (POST when payload is given) and return the decoded JSON."""
-        data = json.dumps(payload).encode() if payload is not None else None
-        request = urllib.request.Request(endpoint + path, data=data, headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=2) as response:
-            return json.load(response)
-
-    def ready() -> bool:
-        """Return whether the GUI API answers, raising if the GUI process has already exited."""
-        if process.poll() is not None:
-            raise RuntimeError("GUI exited before API readiness")
-        try:
-            api()
-            return True
-        except (OSError, urllib.error.URLError):
-            return False
-
-    def all_pastes() -> list[Any]:
-        """Fetch the full record of every stored paste through the API."""
-        return [api("/api/paste/" + row["id"]) for row in api()]
+    def native_ready(child: subprocess.Popen, command: str) -> bool:
+        """Poll a native window while its process is still running."""
+        if child.poll() is not None:
+            raise RuntimeError(f"{child.args[0]} exited before {command} with status {child.returncode}")
+        return subprocess.run([str(args.driver), command, "--pid", str(child.pid)],
+                              env=env, capture_output=True).returncode == 0
 
     def start(restart: bool = False, clear_selection: bool = False) -> None:
         """Launch the GUI on the isolated database and wait for its API and native window.
@@ -117,52 +108,44 @@ def main() -> None:
         restart logs under the scenario id suffixed with __restart, and clear_selection starts the
         GUI with no paste selected.
         """
-        nonlocal process
+        nonlocal process, endpoint
         launch_env = dict(env)
         if restart:
             launch_env["LOCALPASTE_NAV_PROBE_SCENARIO"] += "__restart"
         if clear_selection:
             launch_env["LOCALPASTE_NAV_PROBE_CLEAR_SELECTION"] = "1"
-        with stdout_path.open("ab") as stdout:
-            process = subprocess.Popen([str(args.exe)], env=launch_env, stdout=stdout, stderr=stdout)
-        wait_for(ready, "isolated GUI API")
-        def native_ready() -> bool:
-            """Return whether the native driver can activate the GUI window."""
-            return subprocess.run([str(args.driver), "activate", "--pid", str(process.pid)],
-                                  env=env, capture_output=True).returncode == 0
-        wait_for(native_ready, "native window activation")
+        process = launch_paste_gui(args.exe, stdout_path, launch_env)
+        endpoint = wait_for_api(process, db_path)
+        wait_for(lambda: native_ready(process, "visible"), "visible GUI window")
+        wait_for(lambda: native_ready(process, "activate"), "native window activation")
         time.sleep(0.5)
 
-    def stop() -> None:
-        """Terminate the GUI process if one is running and wait for it to exit."""
-        nonlocal process
-        if process is not None:
-            if process.poll() is None:
-                process.terminate()
-            process.wait(timeout=10)
-            process = None
+    def stop_child(child: subprocess.Popen | None) -> None:
+        """Wait for a retained child to exit before releasing its resources."""
+        if child is not None:
+            if child.poll() is None:
+                child.terminate()
+            child.wait(timeout=10)
 
-    def frames() -> list[dict[str, Any]]:
-        """Return the nav_probe_frame records logged for this scenario, skipping partial lines."""
-        if not args.log.exists():
-            return []
-        records = []
-        for line in args.log.read_text().splitlines():
-            try:
-                frame = json.loads(line)
-            except json.JSONDecodeError:
-                continue  # The GUI may currently be writing its last record.
-            if frame.get("scenario") == args.scenario and frame.get("event") == "nav_probe_frame":
-                records.append(frame)
-        return records
+    def restore_clipboard() -> None:
+        """Restore the saved representations when the fixture still owns the clipboard."""
+        nonlocal saved_clipboard
+        if saved_clipboard:
+            driver("clipboard-restore", "--path", backup)
+            saved_clipboard = False
 
-    def snapshot() -> list[dict[str, Any]]:
+    def snapshot(*, require_frontmost: bool = False) -> list[dict[str, Any]]:
         """Return the native accessibility snapshot rows of the GUI window."""
-        return json.loads(driver("snapshot", pid=process.pid))
+        if require_frontmost:
+            driver("frontmost", pid=process.pid)
+        rows = json.loads(driver("snapshot", pid=process.pid))
+        if require_frontmost:
+            driver("frontmost", pid=process.pid)
+        return rows
 
     def latest() -> dict[str, Any]:
         """Return the most recent logged frame for this scenario."""
-        return frames()[-1]
+        return read_frames(args.log, args.scenario, event="nav_probe_frame")[-1]
 
     def capture_result(result: dict[str, Any]) -> None:
         """Under --capture, write result for a screenshot and wait for the resume marker."""
@@ -178,8 +161,7 @@ def main() -> None:
 
     try:
         start()
-        original = api("/api/paste", {"content": scenario["seed"]["text"], "name": "Paste probe original",
-                                      "language": "markdown", "language_is_manual": True, "tags": ["probe"]})
+        original = seed_paste(endpoint, scenario["seed"]["text"])
         # Refresh through the picker and open the actual stored body.
         key(40, "command", "shift")
         native_text(original["name"])
@@ -201,8 +183,11 @@ def main() -> None:
         target = config["target"]
         if target == "title":
             driver("click", "--label", original["name"], pid=process.pid)
-        elif target == "search":
+        elif target in ("search", "unfocused"):
             key(3, "command")
+            if target == "unfocused":
+                wait_for(lambda: latest()["focus"]["sidebar_search"], "sidebar search focus")
+                key(53)  # Escape releases search without returning to the editor.
         elif target in ("palette", "picker", "help"):
             if target == "help":
                 key(122)
@@ -216,30 +201,35 @@ def main() -> None:
         saved_clipboard = True
         switched_away = switched_back = False
         if config["external_copy"]:
-            safari_pid = int(subprocess.check_output(["pgrep", "-x", "Safari"], text=True).strip())
-            driver("activate", pid=safari_pid)
-            key(45, "command", pid=safari_pid)  # Own a new Safari window.
+            source = subprocess.Popen(
+                [str(args.driver), "clipboard-source", "--path", str(backup), "--text", clipboard],
+                env=env,
+            )
+            wait_for(lambda: native_ready(source, "activate"), "clipboard fixture window")
             driver("activate", pid=process.pid)
+            leaving = wait_for_paste_target(latest, target)
             key(48, "command")  # Cmd+Tab out; verify actual native foreground.
-            driver("frontmost", pid=safari_pid)
+            driver("frontmost", pid=source.pid)
+            wait_for_window_focus(args.log, args.scenario, leaving["frame_index"], False)
             switched_away = True
-            key(37, "command", pid=safari_pid)
-            native_text(clipboard, pid=safari_pid)
-            key(0, "command", pid=safari_pid)
-            key(8, "command", pid=safari_pid)
-            driver("clipboard-check", "--text", clipboard)
-            key(48, "command", pid=safari_pid)
+            key(8, "command", pid=source.pid)
+            driver("clipboard-check", "--path", backup, "--text", clipboard)
+            before_return = latest()["frame_index"]
+            key(48, "command", pid=source.pid)
             driver("frontmost", pid=process.pid)
+            wait_for_window_focus(args.log, args.scenario, before_return, True)
+            before = wait_for_paste_target(latest, target)
             switched_back = True
         else:
-            driver("clipboard-set", "--text", clipboard)
+            driver("clipboard-set", "--path", backup, "--text", clipboard)
+            before = latest()
 
-        before = latest()
         precondition = None
         if mode == "no_open":
             # Startup normally opens the top row. The gated probe setup clears
             # that selection once, without changing native paste handling.
-            stop()
+            stop_child(process)
+            process = None
             start(clear_selection=True)
             wait_for(lambda: latest()["app"]["selected_id"] is None
                      and any(row.get("value") == "Select a paste from the sidebar."
@@ -255,53 +245,45 @@ def main() -> None:
             if mode in ("insert", "markdown", "no_open"):
                 key(1, "command")
         time.sleep(1.5)
-        ui = snapshot()
+        if mode == "overlay":
+            ui = snapshot_query_overlay(lambda: snapshot(require_frontmost=True), clipboard)
+        else:
+            ui = snapshot()
         observed = latest()
-        rows = all_pastes()
-        current_original = next(row for row in rows if row["id"] == original["id"])
+        rows = read_pastes(endpoint)
         focused_fields = [row.get("value", "") for row in ui if row.get("role") == "AXTextField" and row.get("focused")]
-        result = {
-            "original_content": current_original["content"], "original_name": current_original["name"],
-            "original_tags": current_original["tags"], "count": len(rows),
-            "other_contents": sorted(row["content"] for row in rows if row["id"] != original["id"]),
+        result = paste_result(rows, original["id"], before)
+        result.update({
             "editor_focused": observed["focus"]["virtual_editor"],
             "query": focused_fields[0] if focused_fields else None,
             "before_selected": before["app"]["selected_id"],
-            "before_editor_focused": before["focus"]["virtual_editor"],
-            "native_paste_seen": any(event.get("kind") == "paste" for frame in frames() for event in frame["raw_events"]),
             "switched_away_seen": switched_away, "switched_back_seen": switched_back,
             "precondition_failure": precondition, "db_path": env["DB_PATH"], "endpoint": endpoint,
-            "key_delay_ms": args.key_delay_ms, "api_rows": rows, "native_ui": ui,
-        }
+            "key_delay_ms": args.key_delay_ms, "native_ui": ui,
+        })
         capture_result(result)
-        if safari_pid is not None:
-            key(53, pid=safari_pid)
-            key(13, "command", pid=safari_pid)  # Close only the window created above.
-            safari_pid = None
-        driver("clipboard-restore", "--path", backup, "--text", clipboard)
-        saved_clipboard = False
+        restore_clipboard()
+        stop_child(source)
+        source = None
         result["clipboard_restored"] = True
-        stop()
+        stop_child(process)
+        process = None
         start(restart=True)
-        restored = all_pastes()
-        # Compare every field except timestamps, which are not content semantics.
-        def stable(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            """Return items sorted by id with the created_at and updated_at timestamps removed."""
-            return sorted([{k: v for k, v in item.items() if k not in ("updated_at", "created_at")} for item in items], key=lambda x: x["id"])
-        result["restart_equal"] = stable(rows) == stable(restored)
-        observed.update(event="nav_probe_paste_result", paste=result)
-        with args.log.open("a") as log:
-            log.write(json.dumps(observed) + "\n")
+        log_paste_result(args.log, observed, result, endpoint, include_timestamps=False)
         print(f"paste probe: {args.scenario}; count={len(rows)}; restart_equal={result['restart_equal']}"
               + (f"; precondition_failure={precondition}" if precondition else ""), flush=True)
     finally:
-        stop()
-        if safari_pid is not None:
-            key(53, pid=safari_pid)
-            key(13, "command", pid=safari_pid)
-        if saved_clipboard:
-            driver("clipboard-restore", "--path", backup, "--text", clipboard)
-        shutil.rmtree(scratch)
+        try:
+            restore_clipboard()
+        finally:
+            if saved_clipboard:
+                print(f"Private clipboard backup retained at {backup}", file=sys.stderr)
+            try:
+                stop_child(source)
+            finally:
+                stop_child(process)
+                if not saved_clipboard:
+                    shutil.rmtree(scratch)
 
 
 if __name__ == "__main__":

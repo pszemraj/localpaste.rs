@@ -12,13 +12,13 @@
 
 use clap::Parser;
 use quote::ToTokens;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsStr;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::{collections::hash_map::DefaultHasher, ffi::OsStr};
 use syn::{Attribute, Visibility};
-use walkdir::WalkDir;
 
 #[path = "check_ast_dupes/normalize.rs"]
 mod normalize;
@@ -27,10 +27,15 @@ mod source;
 use source::scan_sources;
 #[path = "check_ast_dupes/similarity.rs"]
 mod similarity;
-use similarity::{find_similarity_pairs, print_duplicate_findings, print_near_miss_findings};
+use similarity::{find_similarity_pairs, print_similarity_report, ReportKind};
 #[path = "shared/cli_parsers.rs"]
 mod cli_parsers;
 use cli_parsers::parse_positive_usize;
+#[path = "shared/rust_sources.rs"]
+mod rust_sources;
+use rust_sources::{collect_rust_files, normalize_path, resolve_scan_root};
+
+const EXCLUDED_DIRS: &[&str] = &["target", ".git"];
 
 #[derive(Debug, Parser)]
 #[command(
@@ -111,13 +116,7 @@ struct FunctionInfo {
     allow_dead_code: bool,
     normalized_nodes: Vec<String>,
     shingles: HashSet<u64>,
-    call_refs: Vec<CallRef>,
-}
-
-#[derive(Debug, Clone)]
-struct CallRef {
-    segments: Vec<String>,
-    is_method: bool,
+    call_refs: Vec<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -152,24 +151,12 @@ fn run(args: Args) -> Result<(), String> {
         return Err("--min-nodes must be greater than zero".to_string());
     }
 
-    let cwd = std::env::current_dir().map_err(|err| err.to_string())?;
-    let scan_root = cwd.join(&args.root);
-    if !scan_root.exists() {
-        return Err(format!(
-            "scan root does not exist: {}",
-            normalize_path(args.root.as_path())
-        ));
-    }
-    if !scan_root.is_dir() {
-        return Err(format!(
-            "scan root must be a directory: {}",
-            normalize_path(args.root.as_path())
-        ));
-    }
+    let (cwd, scan_root) = resolve_scan_root(&args.root)?;
 
     // Read module declarations before filtering tests so out-of-line helpers
     // inherit the same test-only context as their declaring module.
-    let files = collect_rust_files(scan_root.as_path())?;
+    let files = collect_rust_files(&scan_root, EXCLUDED_DIRS)?;
+    let file_count = files.len();
     let scan = scan_sources(&cwd, &scan_root, files, args.k, args.include_tests);
     let mut functions = scan.functions;
     let parse_errors = scan.parse_errors;
@@ -193,7 +180,7 @@ fn run(args: Args) -> Result<(), String> {
 
     println!(
         "scanned {} Rust files under {}",
-        count_unique_files(&functions),
+        file_count,
         normalize_path(args.root.as_path())
     );
     println!("parsed {} function-like bodies", functions.len());
@@ -215,9 +202,16 @@ fn run(args: Args) -> Result<(), String> {
             ));
         }
     }
+    if functions.is_empty() {
+        return Err("no function-like bodies in scan scope".into());
+    }
 
-    print_duplicate_findings(&functions, &duplicates, &args);
-    print_near_miss_findings(&functions, &near_misses, &args);
+    print_similarity_report(&functions, &duplicates, &args, ReportKind::Duplicate);
+    if args.near_miss_threshold < args.threshold {
+        print_similarity_report(&functions, &near_misses, &args, ReportKind::NearMiss);
+    } else {
+        println!("near-miss findings: disabled");
+    }
     print_dead_findings(&functions, &dead, &args);
     print_visibility_candidates(&functions, &visibility_tighten);
 
@@ -230,30 +224,6 @@ fn run(args: Args) -> Result<(), String> {
     }
 
     Ok(())
-}
-
-fn collect_rust_files(root: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut out = Vec::new();
-    let walker = WalkDir::new(root).into_iter().filter_entry(|entry| {
-        if !entry.file_type().is_dir() {
-            return true;
-        }
-        let name = entry.file_name();
-        if name == OsStr::new("target") || name == OsStr::new(".git") {
-            return false;
-        }
-        true
-    });
-
-    for entry in walker {
-        let entry = entry.map_err(|err| err.to_string())?;
-        let path = entry.path();
-        if entry.file_type().is_file() && path.extension().and_then(OsStr::to_str) == Some("rs") {
-            out.push(path.to_path_buf());
-        }
-    }
-    out.sort();
-    Ok(out)
 }
 
 fn find_likely_dead_symbols(
@@ -326,7 +296,6 @@ fn find_likely_dead_symbols(
             .cmp(&functions[right.id].file)
             .then(functions[left.id].line.cmp(&functions[right.id].line))
     });
-    dead.truncate(args.max_dead);
     dead
 }
 
@@ -379,7 +348,6 @@ fn find_visibility_tighten_candidates(
             .cmp(&functions[right.id].file)
             .then(functions[left.id].line.cmp(&functions[right.id].line))
     });
-    out.truncate(40);
     out
 }
 
@@ -426,11 +394,7 @@ fn resolve_callers(functions: &[FunctionInfo]) -> Vec<ResolvedCall> {
     let mut out = Vec::new();
     for info in functions {
         for call in &info.call_refs {
-            if call.is_method {
-                continue;
-            }
-            let last = call.segments.last().cloned();
-            let Some(last_name) = last.clone() else {
+            let Some(last_name) = call.last().cloned() else {
                 continue;
             };
             let Some(candidates) = by_name.get(last_name.as_str()) else {
@@ -443,10 +407,10 @@ fn resolve_callers(functions: &[FunctionInfo]) -> Vec<ResolvedCall> {
                 continue;
             };
 
-            let resolved = if call.segments.len() == 1 {
+            let resolved = if call.len() == 1 {
                 resolve_unqualified_call(info, candidates, functions)
             } else {
-                resolve_qualified_call(call.segments.as_slice(), candidates, functions)
+                resolve_qualified_call(call.as_slice(), candidates, functions)
             };
 
             out.push(ResolvedCall {
@@ -536,8 +500,9 @@ fn print_dead_findings(functions: &[FunctionInfo], dead: &[DeadFinding], args: &
     print_dead_report(
         functions,
         dead,
+        args.max_dead,
         format!(
-            "likely-dead internal symbols (heuristic, top {}, pub included: {}):",
+            "likely-dead internal symbols (heuristic, {} total, pub included: {}):",
             dead.len(),
             args.include_pub
         )
@@ -551,6 +516,7 @@ fn print_visibility_candidates(functions: &[FunctionInfo], findings: &[DeadFindi
     print_dead_report(
         functions,
         findings,
+        40,
         "visibility-tighten candidates (used only in defining module):",
         "visibility-tighten candidates (pub(crate)/restricted): none",
         |finding| {
@@ -565,6 +531,7 @@ fn print_visibility_candidates(functions: &[FunctionInfo], findings: &[DeadFindi
 fn print_dead_report<F>(
     functions: &[FunctionInfo],
     findings: &[DeadFinding],
+    limit: usize,
     header: &str,
     empty_line: &str,
     mut extra: F,
@@ -577,7 +544,7 @@ fn print_dead_report<F>(
     }
 
     println!("{}", header);
-    for finding in findings {
+    for finding in findings.iter().take(limit) {
         let info = &functions[finding.id];
         println!(
             "  {}:{} `{}` vis={:?}{}",
@@ -588,14 +555,6 @@ fn print_dead_report<F>(
             extra(finding)
         );
     }
-}
-
-fn count_unique_files(functions: &[FunctionInfo]) -> usize {
-    let mut seen: HashSet<&PathBuf> = HashSet::new();
-    for f in functions {
-        seen.insert(&f.file);
-    }
-    seen.len()
 }
 
 fn build_shingles(tokens: &[String], k: usize) -> HashSet<u64> {
@@ -782,10 +741,6 @@ fn cfg_without_test(meta: &syn::Meta) -> Option<bool> {
 
 fn allows_dead_code(attrs: &[Attribute]) -> bool {
     has_attr_meta_contains(attrs, "allow", "dead_code")
-}
-
-fn normalize_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
 }
 
 fn path_has_tests_segment(path: &Path) -> bool {

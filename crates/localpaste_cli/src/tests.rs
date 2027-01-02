@@ -1,10 +1,10 @@
 //! Unit tests for the `lpaste` CLI entrypoint module.
 
-use super::discovery::test_exports::{
+use super::discovery::{
     api_url, default_resolution_connect_hint, discovered_server_from_file_with_reachability,
-    discovery_probe_response_looks_like_localpaste,
+    matches_api_identity,
 };
-use super::output::test_exports::error_message_for_response;
+use super::output::error_message_for_response;
 use super::{
     format_delete_output, format_diff_output, format_equal_output, format_get_output,
     format_summary_output, normalize_server, paste_id_and_name, quiet_on_closed_stdout,
@@ -12,60 +12,47 @@ use super::{
 };
 use super::{Cli, Commands};
 use clap::{CommandFactory, Parser};
-use localpaste_core::config::api_addr_file_path_from_env_or_default;
-use localpaste_core::diff::{unified_diff_lines, DiffResponse, EqualResponse};
+use localpaste_core::config::{api_addr_file_path_from_env_or_default, api_discovery_prefix};
+use localpaste_core::diff::{DiffResponse, EqualResponse};
 use localpaste_core::env::{env_lock, EnvGuard};
 use localpaste_core::{
     DEFAULT_CLI_SERVER_URL, DEFAULT_PORT, LOCALPASTE_SERVER_HEADER, LOCALPASTE_SERVER_VALUE,
 };
-use std::io::{Read, Write};
+use localpaste_server::{AppState, Config, Database, EmbeddedServer};
+use std::io::Write;
 use std::net::TcpListener;
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct DiscoveryTestEnv {
     _db_path_guard: EnvGuard,
     _lp_server_guard: EnvGuard,
+    _db_dir: tempfile::TempDir,
     discovery_path: std::path::PathBuf,
 }
 
 impl DiscoveryTestEnv {
     fn new(label: &str, lp_server: Option<&str>) -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let db_path = std::env::temp_dir().join(format!("lpaste-cli-{}-{}", label, nonce));
-        let db_path = db_path.join("db");
-        let db_path_string = db_path.to_string_lossy().to_string();
-        let db_path_guard = EnvGuard::set("DB_PATH", db_path_string.as_str());
+        let db_dir = tempfile::Builder::new()
+            .prefix(&format!("lpaste-cli-{label}-"))
+            .tempdir()
+            .expect("create discovery dir");
+        let db_path_guard = EnvGuard::set("DB_PATH", &db_dir.path().to_string_lossy());
         let lp_server_guard = match lp_server {
             Some(value) => EnvGuard::set("LP_SERVER", value),
             None => EnvGuard::remove("LP_SERVER"),
         };
 
-        let discovery_path = api_addr_file_path_from_env_or_default();
-        if let Some(parent) = discovery_path.parent() {
-            std::fs::create_dir_all(parent).expect("create discovery dir");
-        }
+        let discovery_path = api_addr_file_path_from_env_or_default().unwrap();
 
         Self {
             _db_path_guard: db_path_guard,
             _lp_server_guard: lp_server_guard,
+            _db_dir: db_dir,
             discovery_path,
         }
     }
 
     fn write_discovery(&self, value: &str) {
         std::fs::write(&self.discovery_path, value).expect("write discovery");
-    }
-}
-
-impl Drop for DiscoveryTestEnv {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.discovery_path);
     }
 }
 
@@ -131,72 +118,13 @@ fn assert_search_command_parse<const N: usize>(
     }
 }
 
-struct LocalpasteProbeServer {
-    shutdown_tx: mpsc::Sender<()>,
-    worker: Option<thread::JoinHandle<()>>,
-}
-
-impl LocalpasteProbeServer {
-    fn new(listener: TcpListener) -> Self {
-        let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>();
-        listener
-            .set_nonblocking(true)
-            .expect("set listener non-blocking");
-        let worker = thread::spawn(move || loop {
-            if shutdown_rx.try_recv().is_ok() {
-                break;
-            }
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-                    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-                    let mut request_buf = [0_u8; 1024];
-                    let _ = stream.read(&mut request_buf);
-                    let body = "[]";
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n{}: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        LOCALPASTE_SERVER_HEADER,
-                        LOCALPASTE_SERVER_VALUE,
-                        body.len(),
-                        body
-                    );
-                    let _ = stream.write_all(response.as_bytes());
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        });
-        Self {
-            shutdown_tx,
-            worker: Some(worker),
-        }
-    }
-}
-
-impl Drop for LocalpasteProbeServer {
-    fn drop(&mut self) {
-        let _ = self.shutdown_tx.send(());
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
-
-fn bind_localpaste_discovery(env: &DiscoveryTestEnv) -> (String, LocalpasteProbeServer) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
-    let discovered = format!("http://{}", listener.local_addr().expect("listener addr"));
-    env.write_discovery(discovered.as_str());
-    let server = LocalpasteProbeServer::new(listener);
-    (discovered, server)
-}
-
-fn assert_resolve_server_falls_back_to_default(label: &str, discovery: &str) {
-    with_discovery_env(label, None, |env| {
-        env.write_discovery(discovery);
-        assert_eq!(resolve_server(None), DEFAULT_CLI_SERVER_URL);
-    });
+fn bind_localpaste_discovery(env: &DiscoveryTestEnv, bind: &str) -> (String, EmbeddedServer) {
+    let _bind = EnvGuard::set("BIND", bind);
+    let config = Config::from_env().expect("isolated config");
+    let db = Database::new(&config.db_path).expect("open disposable store");
+    let server = EmbeddedServer::start(AppState::new(config, db), false).expect("start API");
+    let prefix = api_discovery_prefix(env.discovery_path.parent().unwrap()).unwrap();
+    (format!("http://{}{prefix}", server.addr()), server)
 }
 
 #[test]
@@ -305,24 +233,32 @@ fn json_output_helpers_preserve_payload_shape() {
 
 #[test]
 fn cli_diff_output_stays_line_oriented_without_trailing_newlines() {
-    let diff = DiffResponse {
-        equal: false,
-        unified: unified_diff_lines("old", "new"),
-    };
+    let diff = DiffResponse::from_text("old", "new");
     assert_eq!(
-        format_diff_output(&diff, false).expect("diff output"),
-        "-old\n+new"
+        format_diff_output(diff, false).expect("diff output"),
+        "-old  [no newline]\n+new  [no newline]"
     );
 }
 
 #[test]
+fn cli_diff_surfaces_line_ending_changes_and_preserves_json() {
+    for (before, after, expected) in [
+        ("old", "old\n", "-old  [no newline]\n+old"),
+        ("old\r\n", "old\n", "-old  [CRLF]\n+old"),
+        ("old\n", "old\r", "-old\n+old  [CR]"),
+    ] {
+        let diff = DiffResponse::from_text(before, after);
+        let json = format_diff_output(diff.clone(), true).unwrap();
+        assert_eq!(serde_json::from_str::<DiffResponse>(&json).unwrap(), diff);
+        assert_eq!(format_diff_output(diff, false).unwrap(), expected);
+    }
+}
+
+#[test]
 fn cli_diff_output_normalizes_embedded_line_endings() {
-    let diff = DiffResponse {
-        equal: false,
-        unified: unified_diff_lines("old\n", "new\n"),
-    };
+    let diff = DiffResponse::from_text("old\n", "new\n");
     assert_eq!(
-        format_diff_output(&diff, false).expect("diff output"),
+        format_diff_output(diff, false).expect("diff output"),
         "-old\n+new"
     );
 }
@@ -512,6 +448,14 @@ fn cli_parses_diff_equal_and_reset_commands() {
         _ => panic!("expected equal command"),
     }
 
+    let restore = Cli::try_parse_from(["lpaste", "restore", "abc", "123"]).unwrap();
+    assert!(matches!(
+        restore.command,
+        Commands::Restore {
+            version_id_ms: 123,
+            ..
+        }
+    ));
     let reset = Cli::try_parse_from(["lpaste", "reset-hard", "abc", "123", "--yes"])
         .expect("cli should parse reset-hard");
     match reset.command {
@@ -526,15 +470,6 @@ fn cli_parses_diff_equal_and_reset_commands() {
         }
         _ => panic!("expected reset-hard command"),
     }
-}
-
-#[test]
-fn cli_rejects_reset_hard_without_yes_flag() {
-    let err = match Cli::try_parse_from(["lpaste", "reset-hard", "abc", "123"]) {
-        Ok(_) => panic!("reset-hard must require --yes"),
-        Err(err) => err,
-    };
-    assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
 }
 
 #[test]
@@ -629,7 +564,7 @@ fn cli_help_describes_version_and_reset_arguments() {
         .write_long_help(&mut reset_help)
         .expect("reset help should render");
     let reset_help = String::from_utf8(reset_help).expect("reset help utf8");
-    assert!(reset_help.contains("Required acknowledgement for the destructive reset"));
+    assert!(reset_help.contains("Omit to preview the snapshot removal count"));
     assert!(reset_help.contains("Historical version timestamp id in milliseconds"));
 }
 
@@ -647,34 +582,44 @@ fn resolve_server_prefers_explicit_over_discovery() {
 #[test]
 fn resolve_server_with_source_matrix_covers_precedence_and_no_discovery_mode() {
     with_discovery_env("source-matrix", None, |env| {
-        let (discovered, _server) = bind_localpaste_discovery(env);
+        let (discovered, _server) = bind_localpaste_discovery(env, "127.0.0.1:0");
 
-        let explicit = resolve_server_with_source(Some("http://127.0.0.1:45556".to_string()), true);
+        let explicit =
+            resolve_server_with_source(Some("http://127.0.0.1:45556".to_string()), true).unwrap();
         assert_eq!(explicit.0, "http://127.0.0.1:45556");
         assert_eq!(explicit.1, ServerResolutionSource::Explicit);
 
-        let discovered_source = resolve_server_with_source(None, true);
+        let discovered_source = resolve_server_with_source(None, true).unwrap();
         assert_eq!(discovered_source.0, discovered);
         assert_eq!(discovered_source.1, ServerResolutionSource::Discovery);
 
-        let no_discovery = resolve_server_with_source(None, false);
+        let no_discovery = resolve_server_with_source(None, false).unwrap();
         assert_eq!(no_discovery.0, DEFAULT_CLI_SERVER_URL);
         assert_eq!(no_discovery.1, ServerResolutionSource::Default);
     });
 }
 
 #[test]
-fn resolve_server_fallback_matrix_for_invalid_unreachable_and_non_loopback_discovery() {
+fn resolve_server_refuses_absent_invalid_and_non_loopback_discovery() {
     let cases = [
-        ("invalid", "not a url"),
-        // Unknown scheme is parseable but has no known default port, so reachability
-        // check always treats it as unavailable.
-        ("stale", "custom-scheme://discovery-host"),
-        ("non-loopback-host", "http://example.com:45555"),
+        ("absent", None),
+        ("blank", Some("   ")),
+        ("invalid", Some("not a url")),
+        ("unsupported-scheme", Some("custom-scheme://discovery-host")),
+        ("non-loopback-host", Some("http://example.com:45555")),
     ];
 
     for (label, discovery) in cases {
-        assert_resolve_server_falls_back_to_default(label, discovery);
+        with_discovery_env(label, None, |env| {
+            if let Some(discovery) = discovery {
+                env.write_discovery(discovery);
+            }
+            let error = resolve_server_with_source(None, true).unwrap_err();
+            assert!(
+                error.contains("No verified LocalPaste GUI endpoint"),
+                "{label}: {error}"
+            );
+        });
     }
 }
 
@@ -682,24 +627,62 @@ fn resolve_server_fallback_matrix_for_invalid_unreachable_and_non_loopback_disco
 fn discovered_server_file_returns_none_when_reachability_check_fails() {
     with_discovery_env("stub-unreachable", None, |env| {
         env.write_discovery("http://127.0.0.1:45555");
-        let discovered = discovered_server_from_file_with_reachability(|_| false);
+        let discovered =
+            discovered_server_from_file_with_reachability(env.discovery_path.clone(), |_| false);
         assert!(discovered.is_none());
     });
 }
 
 #[test]
-fn resolve_server_discovery_matrix_handles_absent_blank_and_non_localpaste_endpoints() {
+fn resolve_server_discovery_matrix_accepts_localpaste_and_refuses_unverified_endpoints() {
     with_discovery_env("discovery", None, |env| {
-        let (discovered, _server) = bind_localpaste_discovery(env);
+        let (discovered, _server) = bind_localpaste_discovery(env, "127.0.0.1:0");
         assert_eq!(resolve_server(None), discovered);
     });
+    if TcpListener::bind("[::1]:0").is_ok() {
+        with_discovery_env("ipv6", None, |env| {
+            let (discovered, _server) = bind_localpaste_discovery(env, "[::1]:0");
+            assert_eq!(resolve_server(None), discovered);
+        });
+    }
     with_discovery_env("blank-explicit", None, |env| {
-        let (discovered, _server) = bind_localpaste_discovery(env);
+        let (discovered, _server) = bind_localpaste_discovery(env, "127.0.0.1:0");
         assert_eq!(resolve_server(Some("   ".to_string())), discovered);
     });
     with_discovery_env("non-localpaste", None, |env| {
         let (_discovered, _listener) = bind_reachable_discovery(env);
-        assert_eq!(resolve_server(None), DEFAULT_CLI_SERVER_URL);
+        let error = resolve_server_with_source(None, true).unwrap_err();
+        assert!(
+            error.contains("No verified LocalPaste GUI endpoint"),
+            "{error}"
+        );
+    });
+}
+
+#[test]
+fn discovered_request_cannot_write_to_a_replacement_listener_after_the_probe() {
+    with_discovery_env("first", None, |first| {
+        let (_, _server) = bind_localpaste_discovery(first, "127.0.0.1:0");
+        let discovered = resolve_server(None);
+        let mut request = api_url(&discovered, &["api", "paste"]).unwrap();
+        let second = DiscoveryTestEnv::new("second", None);
+        let (_, replacement) = bind_localpaste_discovery(&second, "127.0.0.1:0");
+
+        // Direct the already resolved request to a different live server. This
+        // models port reuse without racing the OS for a recently closed port.
+        request.set_port(Some(replacement.addr().port())).unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let response = reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .post(request)
+                .json(&serde_json::json!({"content": "for first only"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+        });
     });
 }
 
@@ -709,9 +692,7 @@ fn discovery_identity_probe_requires_localpaste_headers() {
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n{}: {}\r\n\r\n[]",
         LOCALPASTE_SERVER_HEADER, LOCALPASTE_SERVER_VALUE
     );
-    assert!(discovery_probe_response_looks_like_localpaste(
-        valid.as_bytes()
-    ));
+    assert!(matches_api_identity(valid.as_bytes()));
 
     let missing_headers = concat!(
         "HTTP/1.1 200 OK\r\n",
@@ -720,9 +701,7 @@ fn discovery_identity_probe_requires_localpaste_headers() {
         "[]"
     )
     .as_bytes();
-    assert!(!discovery_probe_response_looks_like_localpaste(
-        missing_headers
-    ));
+    assert!(!matches_api_identity(missing_headers));
 }
 
 #[test]

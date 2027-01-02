@@ -19,7 +19,7 @@ pub(super) struct SimilarityFinding {
 ///
 /// # Arguments
 /// - `functions`: Parsed function metadata and normalized token streams.
-/// - `args`: CLI thresholds and reporting limits.
+/// - `args`: CLI thresholds.
 ///
 /// # Returns
 /// `(duplicates, near_misses)` sorted by descending similarity.
@@ -73,83 +73,61 @@ pub(super) fn find_similarity_pairs(
 
     sort_similarity_findings(&mut duplicates);
     sort_similarity_findings(&mut near_misses);
-    duplicates.truncate(args.top);
-    near_misses.truncate(args.near_miss_top);
     (duplicates, near_misses)
 }
 
-/// Prints duplicate findings in CLI report format.
+/// Categories of similarity findings with separate reporting thresholds.
+pub(super) enum ReportKind {
+    Duplicate,
+    NearMiss,
+}
+
+/// Print similarity findings up to the display limit for the category.
 ///
 /// # Arguments
-/// - `functions`: Function metadata indexed by finding ids.
-/// - `findings`: Duplicate findings to render.
-/// - `args`: Reporting options used to format summary headers.
+/// - `functions`: Indexed symbols for the findings.
+/// - `findings`: Ranked matches for this category.
+/// - `args`: Thresholds and output limits.
+/// - `kind`: Category being printed.
 ///
 /// # Panics
-/// Panics if any finding id points outside `functions`.
-pub(super) fn print_duplicate_findings(
+/// Panics if any finding ID points outside the function table.
+pub(super) fn print_similarity_report(
     functions: &[FunctionInfo],
     findings: &[SimilarityFinding],
     args: &Args,
+    kind: ReportKind,
 ) {
-    let header = format!(
-        "duplicate findings (top {}, threshold {:.2}, min_nodes {}, k {}):",
-        findings.len(),
-        args.threshold,
-        args.min_nodes,
-        args.k
-    );
-    let empty = format!(
-        "duplicate findings: none (threshold {:.2}, min_nodes {}, k {})",
-        args.threshold, args.min_nodes, args.k
-    );
-    print_similarity_report(functions, findings, header.as_str(), empty.as_str());
-}
-
-/// Prints near-miss findings in CLI report format.
-///
-/// # Arguments
-/// - `functions`: Function metadata indexed by finding ids.
-/// - `findings`: Near-miss findings to render.
-/// - `args`: Reporting options used to format summary headers.
-///
-/// # Panics
-/// Panics if any finding id points outside `functions`.
-pub(super) fn print_near_miss_findings(
-    functions: &[FunctionInfo],
-    findings: &[SimilarityFinding],
-    args: &Args,
-) {
-    if args.near_miss_threshold >= args.threshold {
-        println!("near-miss findings: disabled");
-        return;
-    }
-    let header = format!(
-        "near-miss findings (top {}, range {:.2}..{:.2}, possible false negatives):",
-        findings.len(),
-        args.near_miss_threshold,
-        args.threshold
-    );
-    let empty = format!(
-        "near-miss findings: none (range {:.2}..{:.2})",
-        args.near_miss_threshold, args.threshold
-    );
-    print_similarity_report(functions, findings, header.as_str(), empty.as_str());
-}
-
-fn print_similarity_report(
-    functions: &[FunctionInfo],
-    findings: &[SimilarityFinding],
-    header: &str,
-    empty_line: &str,
-) {
+    let (name, criteria, detail, limit) = match kind {
+        ReportKind::Duplicate => (
+            "duplicate",
+            format!(
+                "threshold {:.2}, min_nodes {}, k {}",
+                args.threshold, args.min_nodes, args.k
+            ),
+            "",
+            args.top,
+        ),
+        ReportKind::NearMiss => (
+            "near-miss",
+            format!(
+                "range {:.2}..{:.2}",
+                args.near_miss_threshold, args.threshold
+            ),
+            ", possible false negatives",
+            args.near_miss_top,
+        ),
+    };
     if findings.is_empty() {
-        println!("{}", empty_line);
+        println!("{name} findings: none ({criteria})");
         return;
     }
 
-    println!("{}", header);
-    for finding in findings {
+    println!(
+        "{name} findings ({} total, {criteria}{detail}):",
+        findings.len()
+    );
+    for finding in findings.iter().take(limit) {
         let left = &functions[finding.left_id];
         let right = &functions[finding.right_id];
         println!(

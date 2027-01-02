@@ -17,6 +17,7 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 crossbeam-channel = "0.5"
 eframe = { version = "0.36.2", features = ["wgpu", "persistence", "inspection"] }
+winit = { version = "0.30", default-features = false }
 egui_extras = { version = "0.36.2", features = ["syntect"] }
 syntect = "5.3"
 ropey = "1.6"
@@ -27,6 +28,14 @@ rfd = "0.17.2"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 url = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSResponder", "NSWindow"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }
 
 [features]
 default = ["magika"]

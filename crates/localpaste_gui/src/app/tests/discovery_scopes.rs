@@ -8,7 +8,7 @@ fn sidebar_and_picker_reject_stale_scopes_and_keep_independent_queries() {
     let mut harness = make_app();
     harness.app.set_search_query("sidebar".into());
     harness.app.set_search_scope(SearchScope::Title);
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(matches!(
         recv_cmd(&harness.cmd_rx),
         CoreCmd::SearchPastes {
@@ -20,7 +20,7 @@ fn sidebar_and_picker_reject_stale_scopes_and_keep_independent_queries() {
     harness.app.paste_picker_open = true;
     harness.app.set_paste_picker_query("picker".into());
     harness.app.set_paste_picker_scope(SearchScope::Body);
-    harness.app.maybe_dispatch_palette_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
     assert!(matches!(
         recv_cmd(&harness.cmd_rx),
         CoreCmd::SearchPalette {
@@ -73,7 +73,7 @@ fn sidebar_and_picker_reject_stale_scopes_and_keep_independent_queries() {
     // Changing only the field scope must dispatch even with identical query text.
     harness.app.set_search_scope(SearchScope::Metadata);
     assert_eq!(harness.app.pastes[0].id, "previous");
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(matches!(
         recv_cmd(&harness.cmd_rx),
         CoreCmd::SearchPastes {
@@ -140,9 +140,11 @@ fn help_focus_and_unfocused_modals_never_create_background_pastes() {
         false
     ));
     assert_eq!(
-        harness
-            .app
-            .route_plain_paste_shortcut(KeyboardFocusState::Unfocused, false),
+        harness.app.resolve_plain_paste_shortcut_request(
+            true,
+            KeyboardFocusState::Unfocused,
+            false
+        ),
         (false, false)
     );
     assert!(!harness
@@ -240,7 +242,7 @@ fn reopening_picker_retries_search_discarded_while_closed() {
         run_full_update(&mut harness.app, &ctx, vec![picker_shortcut()]);
         harness.app.set_paste_picker_query("needle".into());
         harness.app.set_paste_picker_scope(SearchScope::Body);
-        harness.app.maybe_dispatch_palette_search();
+        harness.app.maybe_dispatch_search(SearchSurface::Picker);
         assert!(matches!(
             recv_cmd(&harness.cmd_rx),
             CoreCmd::SearchPalette { .. }
@@ -316,11 +318,10 @@ fn command_palette_arrows_keep_first_and_last_commands_visible() {
     for _ in 0..3 {
         render(&mut harness.app, vec![]);
     }
-    let count = harness.app.command_palette_actions().len();
-    for (key, selected, label) in [
-        (egui::Key::ArrowDown, count - 1, "Refresh list"),
-        (egui::Key::ArrowUp, 0, "New paste"),
-    ] {
+    let actions = harness.app.command_palette_actions();
+    let count = actions.len();
+    for (key, selected) in [(egui::Key::ArrowDown, count - 1), (egui::Key::ArrowUp, 0)] {
+        let label = actions[selected].label.as_str();
         for _ in 0..count {
             render(
                 &mut harness.app,
@@ -352,8 +353,12 @@ fn paste_picker_reports_pending_searches_and_discards_closed_results() {
     let ctx = egui::Context::default();
     harness.app.open_paste_picker();
     harness.app.set_paste_picker_query("needle".into());
-    harness.app.palette_search_last_sent = "needle".into();
-    harness.app.palette_search_pending = true;
+    harness.app.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::SearchPalette { query, .. } if query == "needle"
+    ));
 
     let picker_input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -391,14 +396,14 @@ fn paste_picker_reports_pending_searches_and_discards_closed_results() {
         Some("Palette search failed: disk unavailable")
     );
     assert!(harness.app.palette_search_last_input_at.is_none());
-    harness.app.maybe_dispatch_palette_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
     assert!(!harness
         .cmd_rx
         .try_iter()
         .any(|cmd| matches!(cmd, CoreCmd::SearchPalette { .. })));
     // The Retry affordance explicitly arms a new request for the same query.
     harness.app.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-    harness.app.maybe_dispatch_palette_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
     assert!(harness
         .cmd_rx
         .try_iter()
@@ -443,7 +448,7 @@ fn paste_picker_reports_pending_searches_and_discards_closed_results() {
     harness.app.selected_id = Some("picked".into());
     harness.app.all_pastes = vec![test_summary("picked", "Fresh", Some("rust"), 10)];
     harness.app.palette_search_results = vec![test_summary("picked", "Stale", Some("python"), 10)];
-    harness.app.paste_picker_selected = 1;
+    harness.app.paste_picker_selected_id = Some("picked".into());
     run_full_update_with_input(
         &mut harness.app,
         &ctx,
@@ -453,7 +458,7 @@ fn paste_picker_reports_pending_searches_and_discards_closed_results() {
         },
     );
     assert!(!harness.app.paste_picker_open);
-    assert_eq!(harness.app.paste_picker_selected, 0);
+    assert!(harness.app.paste_picker_selected_id.is_none());
     assert!(harness.app.palette_search_results.is_empty());
     assert_eq!(
         harness
@@ -466,25 +471,34 @@ fn paste_picker_reports_pending_searches_and_discards_closed_results() {
 
 #[test]
 fn paste_picker_uses_sidebar_language_guardrail_and_reveals_keyboard_selection() {
-    let mut harness = make_app();
+    let (mut harness, _event_tx) = make_app_with_event_tx();
     let ctx = egui::Context::default();
     harness.app.open_paste_picker();
     harness.app.set_paste_picker_query("all".into());
-    harness.app.palette_search_results = (0..40)
-        .map(|index| {
-            test_summary(
-                &format!("paste-{index}"),
-                &format!("Paste {index}"),
-                Some("rust"),
-                if index == 0 {
-                    HIGHLIGHT_PLAIN_THRESHOLD
-                } else {
-                    1
-                },
-            )
-        })
-        .collect();
-    harness.app.palette_search_last_sent = "all".into();
+    harness.app.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::SearchPalette { query, .. } if query == "all"
+    ));
+    harness.app.apply_event(CoreEvent::PaletteSearchResults {
+        query: "all".into(),
+        scope: SearchScope::All,
+        items: (0..40)
+            .map(|index| {
+                test_summary(
+                    &format!("paste-{index}"),
+                    &format!("Paste {index}"),
+                    Some("rust"),
+                    if index == 0 {
+                        HIGHLIGHT_PLAIN_THRESHOLD
+                    } else {
+                        1
+                    },
+                )
+            })
+            .collect(),
+    });
     let mut time = 0.0;
     let mut render = |app: &mut LocalPasteApp, events| {
         time += 0.5;
@@ -503,8 +517,7 @@ fn paste_picker_uses_sidebar_language_guardrail_and_reveals_keyboard_selection()
         )
     };
 
-    let _ = render(&mut harness.app, vec![]);
-    let initial = render(&mut harness.app, vec![]);
+    let initial = run_frames(2, || render(&mut harness.app, vec![]));
     assert!(initial.shapes.iter().any(|clipped| {
         matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.job.text.starts_with("plain"))
     }));
@@ -514,20 +527,13 @@ fn paste_picker_uses_sidebar_language_guardrail_and_reveals_keyboard_selection()
             vec![key_event(egui::Key::ArrowDown, egui::Modifiers::NONE)],
         );
     }
-    render(&mut harness.app, vec![]);
-    let output = render(&mut harness.app, vec![]);
-    assert_eq!(harness.app.paste_picker_selected, 39);
+    let output = run_frames(2, || render(&mut harness.app, vec![]));
+    assert_eq!(
+        harness.app.paste_picker_selected_id.as_deref(),
+        Some("paste-39")
+    );
     assert!(
-        output.shapes.iter().any(|clipped| {
-            if let egui::Shape::Text(text) = &clipped.shape {
-                text.galley.job.text.starts_with("Paste 39")
-                    && clipped
-                        .clip_rect
-                        .contains_rect(egui::Rect::from_min_size(text.pos, text.galley.size()))
-            } else {
-                false
-            }
-        }),
+        super::picker_scroll::row_is_visible(&output, "Paste 39"),
         "keyboard-selected picker row must be fully visible"
     );
     render(
@@ -780,7 +786,7 @@ fn sidebar_scope_changes_keep_the_loaded_document_and_reading_position() {
         for scope in [SearchScope::Title, SearchScope::Body] {
             harness.app.set_search_scope(scope);
             if !query.is_empty() {
-                harness.app.maybe_dispatch_search();
+                harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
                 let applied_before = harness.app.query_perf.search_results_applied;
                 harness.app.apply_event(CoreEvent::SearchResults {
                     collection: crate::backend::SidebarCollection::All,
@@ -822,11 +828,13 @@ fn duplicate_sidebar_success_recovers_current_failure_without_retry() {
     let (mut harness, _event_tx) = make_app_with_event_tx();
     harness.app.set_search_query("needle".into());
     harness.app.set_search_scope(SearchScope::Body);
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     let _ = recv_cmd(&harness.cmd_rx);
     // Refresh may dispatch the same request again before the first one replies.
-    harness.app.search_last_sent.clear();
-    harness.app.maybe_dispatch_search();
+    harness.app.apply_event(CoreEvent::PasteList {
+        items: harness.app.all_pastes.clone(),
+    });
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     let _ = recv_cmd(&harness.cmd_rx);
     let failure = |message: &str| CoreEvent::SearchFailed {
         collection: SidebarCollection::All,
@@ -838,7 +846,7 @@ fn duplicate_sidebar_success_recovers_current_failure_without_retry() {
     };
     harness.app.apply_event(failure("first request failed"));
     assert!(harness.app.search_error.is_some());
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(harness.cmd_rx.try_recv().is_err());
     harness.app.apply_event(CoreEvent::SearchResults {
         collection: SidebarCollection::All,
@@ -857,7 +865,7 @@ fn duplicate_sidebar_success_recovers_current_failure_without_retry() {
         Some("later request failed")
     );
     assert_eq!(harness.app.pastes[0].name, "Needle");
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(harness.cmd_rx.try_recv().is_err());
 }
 
@@ -866,7 +874,7 @@ fn failed_sidebar_search_retries_after_query_changes_back_before_debounce() {
     let (mut harness, _event_tx) = make_app_with_event_tx();
     harness.app.set_search_query("needle".into());
     harness.app.set_search_scope(SearchScope::Body);
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     let _ = recv_cmd(&harness.cmd_rx);
     harness.app.apply_event(CoreEvent::SearchFailed {
         collection: SidebarCollection::All,
@@ -876,13 +884,13 @@ fn failed_sidebar_search_retries_after_query_changes_back_before_debounce() {
         language: None,
         message: "search failed".into(),
     });
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(harness.cmd_rx.try_recv().is_err());
 
     harness.app.set_search_query("needles".into());
     harness.app.set_search_query("needle".into());
     harness.app.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(matches!(
         harness.cmd_rx.try_recv(),
         Ok(CoreCmd::SearchPastes { query, .. }) if query == "needle"

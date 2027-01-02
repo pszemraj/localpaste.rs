@@ -31,12 +31,11 @@ impl EditorLineIndex {
     /// Rebuilds cached byte/char offsets for each logical line.
     ///
     /// # Arguments
-    /// - `_revision`: Buffer revision kept at call sites for cache-owner clarity.
     /// - `text`: Source text to index.
     ///
     /// # Panics
     /// Panics if computed byte spans are not valid UTF-8 boundaries.
-    pub(super) fn rebuild(&mut self, _revision: u64, text: &str) {
+    pub(super) fn rebuild(&mut self, text: &str) {
         self.lines.clear();
         let mut start = 0usize;
         for (idx, byte) in text.as_bytes().iter().enumerate() {
@@ -103,7 +102,7 @@ mod tests {
     fn editor_line_index_caches_char_lengths_without_newline_suffixes() {
         let text = "ab\néç\r\n🦀";
         let mut index = EditorLineIndex::default();
-        index.rebuild(7, text);
+        index.rebuild(text);
 
         assert_eq!(index.line_count(), 3);
         assert_eq!(index.line_without_newline(text, 1), "éç");

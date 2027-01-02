@@ -7,9 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Shared command recognition and semantic-handle extraction.
 pub(crate) mod commands;
+mod credentials;
 /// Definition handles for source in recognized languages.
 mod definitions;
 use definitions::{extract_definition_handle, extract_definition_handle_from_line};
+mod formats;
+#[cfg(any(feature = "magika", test))]
+pub(crate) use formats::allows_restructured_text;
+pub(crate) use formats::{has_prose_body, looks_like_chat_template, structured_format};
+use formats::{looks_like_delimited_records, looks_like_prose};
 /// Runtime-output recognition shared by detection and semantic kinds.
 pub(crate) mod logs;
 mod makefile;
@@ -72,14 +78,28 @@ pub struct DerivedMeta {
     pub terms: Vec<String>,
 }
 
+impl DerivedMeta {
+    fn from_assignment_keys(kind: PasteKind, keys: &[&str], preferred: Option<String>) -> Self {
+        let terms = extract_terms(&keys.join(" "), None);
+        let handle = preferred
+            .map(|handle| truncate_chars(&handle, MAX_HANDLE_CHARS))
+            .or_else(|| synthesize_handle_from_terms(&terms));
+        Self {
+            kind,
+            handle,
+            terms,
+        }
+    }
+}
+
 /// Derive cheap structural retrieval hints from paste content.
 ///
 /// Content without a language that is too short to classify (see
 /// `detection::too_short_to_classify`) gets the [`PasteKind::Short`] kind
-/// rather than a guess from a few words, except for two shapes that are certain
-/// at any length: a single URL stays a Link, and output that
-/// `logs::looks_like_runtime_log` accepts stays a Log. A short paste with a
-/// language keeps the kind that language gives.
+/// rather than a guess from a few words. A single URL stays a Link,
+/// structured runtime output stays a Log, and dotenv assignments and valid
+/// JSON Lines stay Config even when short. A short paste with a language keeps the kind
+/// that language gives.
 ///
 /// # Arguments
 /// - `content`: Paste body sampled for structural signals and technical terms.
@@ -89,25 +109,16 @@ pub struct DerivedMeta {
 /// Persistable semantic retrieval metadata for metadata-only search and UI.
 pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
     let sample = sample_prefix(content);
-    let kind = if language.is_none_or(|label| label.trim().is_empty())
-        && crate::detection::too_short_to_classify(content)
-    {
-        if looks_like_single_url(sample) {
-            PasteKind::Link
-        } else if logs::looks_like_runtime_log(sample) {
-            PasteKind::Log
+    if let Some((keys, config)) = formats::assignment_keys(content, sample, language) {
+        // A code or text fence can still contain environment assignments.
+        let kind = if config {
+            PasteKind::Config
         } else {
-            PasteKind::Short
-        }
-    } else if sample.trim().is_empty() {
-        if is_document_language(language) {
-            PasteKind::Document
-        } else {
-            PasteKind::Other
-        }
-    } else {
-        classify_kind(content, language)
-    };
+            retrieval_kind(content, sample, language)
+        };
+        return DerivedMeta::from_assignment_keys(kind, &keys, None);
+    }
+    let kind = retrieval_kind(content, sample, language);
     if sample.trim().is_empty() {
         return DerivedMeta {
             kind,
@@ -115,14 +126,20 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
         };
     }
 
-    let terms = extract_terms(sample, language);
-    let handle = extract_definition_handle(sample, language)
-        .or_else(|| commands::extract_command_handle(sample))
-        .or_else(|| extract_config_handle(sample))
-        .or_else(|| extract_url_handle(sample))
+    let redacted = credentials::redact(content, sample);
+    let source = redacted.text.as_ref();
+    let definition = extract_definition_handle(source, language);
+    if let Some(metadata) = redacted.assignment_metadata(sample, kind, definition.is_some()) {
+        return metadata;
+    }
+    let terms = extract_terms(source, language);
+    let handle = definition
+        .or_else(|| commands::extract_command_handle(source))
+        .or_else(|| extract_config_handle(source))
+        .or_else(|| extract_url_handle(source))
         .or_else(|| match kind {
             PasteKind::Log => {
-                logs::log_handle(sample, &canonicalize(language.unwrap_or_default().trim()))
+                logs::log_handle(source, &canonicalize(language.unwrap_or_default().trim()))
             }
             _ => None,
         })
@@ -136,7 +153,36 @@ pub fn derive(content: &str, language: Option<&str>) -> DerivedMeta {
     }
 }
 
-fn sample_prefix(content: &str) -> &str {
+/// Apply the short-content threshold before using the stored language or body structure.
+fn retrieval_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKind {
+    if language.is_none_or(|label| label.trim().is_empty())
+        && crate::detection::too_short_to_classify(content)
+    {
+        if crate::detection::looks_like_json_lines(content) {
+            PasteKind::Config
+        } else if looks_like_single_url(sample) {
+            PasteKind::Link
+        } else if logs::looks_like_runtime_log(sample) {
+            PasteKind::Log
+        } else {
+            PasteKind::Short
+        }
+    } else if sample.trim().is_empty() {
+        if is_document_language(language) {
+            PasteKind::Document
+        } else {
+            PasteKind::Other
+        }
+    } else {
+        classify_kind(content, sample, language)
+    }
+}
+
+/// Takes the leading, line-bounded sample used for semantic probes.
+///
+/// # Returns
+/// A borrowed prefix limited by the semantic byte and line budgets.
+pub(crate) fn sample_prefix(content: &str) -> &str {
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return trimmed;
@@ -155,7 +201,7 @@ fn sample_prefix(content: &str) -> &str {
             }
         }
     }
-    &prefix[..line_end]
+    prefix.get(..line_end).unwrap_or(prefix)
 }
 
 /// Whether a stored language explicitly identifies a prose/document format.
@@ -165,7 +211,7 @@ fn sample_prefix(content: &str) -> &str {
 pub fn is_document_language(language: Option<&str>) -> bool {
     matches!(
         canonicalize(language.unwrap_or_default()).as_str(),
-        "markdown" | "rst" | "latex"
+        "markdown" | "rst" | "latex" | "bibtex" | "diff"
     )
 }
 
@@ -195,8 +241,7 @@ pub(crate) fn javascript_keyword_prose(content: &str) -> bool {
         })
 }
 
-fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
-    let sample = sample_prefix(content);
+fn classify_kind(content: &str, sample: &str, language: Option<&str>) -> PasteKind {
     let lang = canonicalize(language.unwrap_or_default().trim());
 
     // Detection locks inferred labels too. Positive note structure corrects the
@@ -214,7 +259,7 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
         if let Some((info, body)) = crate::detection::standalone_fenced_block(content) {
             let inner_language = canonicalize(info);
             if inner_language == "text" {
-                return match classify_kind(body, Some("text")) {
+                return match classify_kind(body, sample_prefix(body), Some("text")) {
                     PasteKind::Log => PasteKind::Log,
                     _ => PasteKind::Document,
                 };
@@ -222,7 +267,7 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
             if !is_document_language(Some(&inner_language)) {
                 let detected = inner_language
                     .is_empty()
-                    .then(|| crate::detection::detect_heuristically(body))
+                    .then(|| crate::detection::detect_heuristically(body, false))
                     .flatten();
                 // A Markdown body contains literal markup, including inner
                 // fences; unwrapping those again changes its meaning and makes
@@ -232,6 +277,7 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
                 }
                 return match classify_kind(
                     body,
+                    sample_prefix(body),
                     detected.as_deref().or(Some(inner_language.as_str())),
                 ) {
                     PasteKind::Document if inner_language.is_empty() => PasteKind::Document,
@@ -242,7 +288,10 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
             }
         }
         if let Some(technical_language) = markdown_technical_language(sample) {
-            return classify_kind(sample, Some(technical_language));
+            return classify_kind(sample, sample.trim(), Some(technical_language));
+        }
+        if crate::detection::commented_source_language(sample).is_some() {
+            return PasteKind::Code;
         }
     }
 
@@ -252,6 +301,13 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
 
     if looks_like_single_url(sample) {
         return PasteKind::Link;
+    }
+
+    // A stored log label can predate recognition of training metrics as JSON.
+    if crate::detection::looks_like_json_lines(content)
+        || (lang == "log" && formats::json_container(content).is_some())
+    {
+        return PasteKind::Config;
     }
 
     // Statistical detection can lock an incidental code, config, or Markdown
@@ -267,6 +323,16 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
     let log_header = logs::leading_log_header(sample, lang.as_str());
     if log_header.is_some_and(|header| header.strong_single_line) {
         return PasteKind::Log;
+    }
+    if looks_like_chat_template(sample) {
+        return PasteKind::Document;
+    }
+    if has_prose_body(sample) {
+        return if crate::detection::commented_source_language(sample).is_some() {
+            PasteKind::Code
+        } else {
+            PasteKind::Document
+        };
     }
 
     if matches!(
@@ -291,17 +357,20 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
             | "css"
             | "scss"
             | "sass"
+            | "dart"
             | "zig"
             | "lua"
             | "perl"
             | "elixir"
+            | "r"
+            | "ipynb"
     ) {
         return PasteKind::Code;
     }
 
     if matches!(
         lang.as_str(),
-        "json" | "jsonl" | "yaml" | "toml" | "xml" | "dockerfile" | "makefile"
+        "json" | "jsonl" | "yaml" | "toml" | "xml" | "dockerfile" | "makefile" | "dotenv"
     ) {
         return PasteKind::Config;
     }
@@ -312,12 +381,12 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
 
     if extract_definition_handle(sample, language).is_some()
         || commands::extract_command_handle(sample).is_some()
-        || commands::looks_like_shell_command_sequence(sample)
+        || commands::ShellCheck::Sequence.matches(sample)
     {
         return PasteKind::Code;
     }
 
-    if extract_config_handle(sample).is_some() {
+    if crate::detection::looks_like_flat_config_yaml(sample) {
         return PasteKind::Config;
     }
 
@@ -337,16 +406,14 @@ fn classify_kind(content: &str, language: Option<&str>) -> PasteKind {
 /// Recognize a wholly technical body carrying an incidental Markdown label.
 ///
 /// # Arguments
-/// - `content`: Paste content to inspect within the normal semantic sample.
+/// - `sample`: Already bounded semantic sample of the paste.
 ///
 /// # Returns
 /// A shell, log, Python, or generic text label for complete technical bodies, without
 /// reclassifying documentary prose, links, or embedded fenced examples.
-pub(crate) fn markdown_technical_language(content: &str) -> Option<&'static str> {
-    let sample = sample_prefix(content);
-    if commands::looks_like_shell_command_sequence(sample)
-        || makefile_body_language(sample).is_some()
-    {
+pub(crate) fn markdown_technical_language(sample: &str) -> Option<&'static str> {
+    let sample = sample.trim();
+    if commands::ShellCheck::Sequence.matches(sample) || makefile_body_language(sample).is_some() {
         return Some("shell");
     }
     if sample.lines().any(|line| {
@@ -358,7 +425,7 @@ pub(crate) fn markdown_technical_language(content: &str) -> Option<&'static str>
     if logs::looks_like_crash_output(sample) {
         return Some("log");
     }
-    if crate::detection::looks_like_python_source(sample) {
+    if crate::detection::looks_like_python_source(sample, false) {
         return Some("python");
     }
     let mut log_lines = 0;
@@ -472,14 +539,16 @@ pub(crate) fn looks_like_batch_prose(content: &str) -> bool {
     let Some(line) = sample.lines().map(str::trim).find(|line| !line.is_empty()) else {
         return false;
     };
-    let mut parts = line.split_whitespace();
-    let command = parts.next().unwrap_or_default();
     if extract_definition_handle_from_line(line, Some("javascript")).is_some() {
         return false;
     }
-    let arguments: Vec<_> = parts.collect();
+    let Some(cmd) = commands::ParsedCommand::split(line) else {
+        return false;
+    };
+    let command = cmd.command;
+    let arguments = &cmd.arguments;
     let prose_arguments = if matches!(command, "set" | "export" | "source") {
-        !commands::setup_command_is_valid(command, &arguments, false)
+        !commands::setup_command_is_valid(command, arguments, false)
     } else {
         !line.starts_with(['@', ':'])
             && !["rem", "if", "for", "dir", "type", "copy", "move", "call"]
@@ -491,92 +560,11 @@ pub(crate) fn looks_like_batch_prose(content: &str) -> bool {
                 .any(|(&word, &next)| {
                     matches!(word, "in" | "at" | "by") && commands::is_shell_path(next)
                 })
-            && !commands::command_has_explicit_arguments(command, line, &arguments)
+            && !cmd.explicit_arguments()
     };
     prose_arguments
         && commands::extract_command_handle(sample).is_none()
         && looks_like_prose(sample)
-}
-
-/// Returns whether untyped text resembles prose rather than a compact data blob.
-///
-/// Require several words and mostly letters; compact tokens and symbol-heavy
-/// snippets have too little evidence to become documents without a language hint.
-fn looks_like_prose(sample: &str) -> bool {
-    if looks_like_delimited_records(sample) || looks_like_hex_blob(sample) {
-        return false;
-    }
-    let first_line = sample
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('#'))
-        .unwrap_or_default();
-    if commands::has_unlisted_command_syntax(first_line) {
-        return false;
-    }
-    let words = sample
-        .split_whitespace()
-        .filter(|token| {
-            let word = token.trim_matches(|ch: char| !ch.is_alphabetic());
-            !word.is_empty()
-                && word
-                    .chars()
-                    .all(|ch| ch.is_alphabetic() || matches!(ch, '\'' | '’' | '-'))
-        })
-        .count();
-    let mut letters = 0usize;
-    let mut symbols = 0usize;
-    let mut total = 0usize;
-    for ch in sample.chars().filter(|ch| !ch.is_whitespace()) {
-        total += 1;
-        letters += usize::from(ch.is_alphabetic());
-        symbols += usize::from(!ch.is_alphanumeric());
-    }
-    words >= 3 && letters * 100 >= total * 70 && symbols * 100 <= total * 20
-}
-
-/// Returns whether multiple non-empty rows share a common delimited-record shape.
-fn looks_like_delimited_records(sample: &str) -> bool {
-    let rows: Vec<&str> = sample
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    rows.len() >= 2
-        && [',', '\t', ';'].iter().any(|delimiter| {
-            let count = rows[0].matches(*delimiter).count();
-            if count == 0
-                || rows
-                    .iter()
-                    .any(|row| row.matches(*delimiter).count() != count)
-            {
-                return false;
-            }
-            // Commas and semicolons are common in prose. Compact/quoted fields or
-            // numeric data distinguish record rows from punctuated sentences.
-            *delimiter == '\t'
-                || rows.iter().all(|row| {
-                    row.split(*delimiter).all(|field| {
-                        let field = field.trim();
-                        !field.contains(char::is_whitespace)
-                            || (field.starts_with('"') && field.ends_with('"'))
-                    })
-                })
-                || rows.iter().any(|row| {
-                    row.split(*delimiter)
-                        .any(|field| field.trim().parse::<f64>().is_ok())
-                })
-        })
-}
-
-/// Returns whether text is a long whitespace-separated hexadecimal blob.
-fn looks_like_hex_blob(sample: &str) -> bool {
-    let compact: String = sample
-        .chars()
-        .filter(|ch| !ch.is_ascii_whitespace())
-        .collect();
-    let hex = compact.strip_prefix("0x").unwrap_or(compact.as_str());
-    hex.len() >= 16 && hex.chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
 fn extract_config_handle(sample: &str) -> Option<String> {
@@ -717,8 +705,11 @@ fn extract_terms(sample: &str, language: Option<&str>) -> Vec<String> {
 
 fn synthesize_handle_from_terms(terms: &[String]) -> Option<String> {
     match terms {
-        [first, second, ..] => Some(format!("{} {}", first, second)),
-        [only] => Some(only.clone()),
+        [first, second, ..] => Some(truncate_chars(
+            &format!("{first} {second}"),
+            MAX_HANDLE_CHARS,
+        )),
+        [only] => Some(truncate_chars(only, MAX_HANDLE_CHARS)),
         [] => None,
     }
 }

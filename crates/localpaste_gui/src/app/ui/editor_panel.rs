@@ -34,11 +34,10 @@ impl LocalPasteApp {
                     self.set_status("Copied paste content.");
                 }
                 if toolbar.copy_link {
-                    self.queue_clipboard_text(super::super::util::api_paste_link_for_copy(self.server_addr, &id));
-                    self.set_status("Copied API paste link.");
+                    self.copy_selected_link();
                 }
                 if toolbar.duplicate {
-                    self.create_new_paste_with_content(self.active_snapshot());
+                    self.create_new_paste_with_content(self.draft_for_storage().to_string());
                     self.set_status("Duplicated paste into a new draft.");
                 }
                 if toolbar.export {
@@ -51,7 +50,7 @@ impl LocalPasteApp {
                     self.properties_drawer_open = true;
                 }
                 if toolbar.delete {
-                    self.delete_selected();
+                    self.request_selected_delete();
                 }
                 if toolbar.diff {
                     self.open_diff_modal();
@@ -141,83 +140,33 @@ impl LocalPasteApp {
                         id.as_str(),
                     );
                 }
-                let has_render = self
-                    .highlight_render
-                    .as_ref()
-                    .filter(|render| {
-                        render.matches_exact(
-                            revision,
-                            text_len,
-                            &language_hint,
-                            theme_key,
-                            id.as_str(),
-                        )
-                    })
-                    .is_some();
-                let has_context_render = self
-                    .highlight_render
-                    .as_ref()
-                    .filter(|render| render.matches_context(id.as_str(), &language_hint, theme_key))
-                    .is_some();
-                let has_staged_render = self
-                    .highlight_staged
-                    .as_ref()
-                    .filter(|render| {
-                        render.matches_exact(
-                            revision,
-                            text_len,
-                            &language_hint,
-                            theme_key,
-                            id.as_str(),
-                        )
-                    })
-                    .is_some();
-                let has_staged_context = self
-                    .highlight_staged
-                    .as_ref()
-                    .filter(|render| render.matches_context(id.as_str(), &language_hint, theme_key))
-                    .is_some();
-                // Once large, force plain rendering and do not allow
-                // context-only highlight fallback.
-                let use_plain = is_large || !(has_context_render || has_staged_context);
-                if self.highlight_trace_enabled {
-                    self.trace_highlight(
-                        "frame",
-                        format!(
-                            "revision={} text_len={} async={} has_render={} has_render_ctx={} has_staged={} has_staged_ctx={} use_plain={}",
-                            revision,
-                            text_len,
-                            async_mode,
-                            has_render,
-                            has_context_render,
-                            has_staged_render,
-                            has_staged_context,
-                            use_plain
-                        )
-                        .as_str(),
-                    );
-                }
                 let highlight_render = self.highlight_render.take();
-                let highlight_render_match = highlight_render
-                    .as_ref()
-                    .filter(|render| {
-                        render.matches_exact(
-                            revision,
-                            text_len,
-                            &language_hint,
-                            theme_key,
-                            id.as_str(),
-                        )
-                    })
-                    .or_else(|| {
-                        if async_mode {
-                            highlight_render.as_ref().filter(|render| {
-                                render.matches_context(id.as_str(), &language_hint, theme_key)
-                            })
-                        } else {
-                            None
-                        }
-                    });
+                let matches_context = |render: &&HighlightRender| {
+                    render.matches_context(id.as_str(), &language_hint, theme_key)
+                };
+                let highlight_render_match = highlight_render.as_ref().filter(matches_context);
+                let staged_context = self.highlight_staged.as_ref().filter(matches_context);
+                let has_context_render = highlight_render_match.is_some();
+                let has_staged_context = staged_context.is_some();
+                let use_plain = is_large || !(has_context_render || has_staged_context);
+                self.trace_highlight("frame", || {
+                    let is_current = |render: &HighlightRender| {
+                        render.revision == revision && render.text_len == text_len
+                    };
+                    let has_render = highlight_render_match.is_some_and(is_current);
+                    let has_staged_render = staged_context.is_some_and(is_current);
+                    format!(
+                        "revision={} text_len={} async={} has_render={} has_render_ctx={} has_staged={} has_staged_ctx={} use_plain={}",
+                        revision,
+                        text_len,
+                        async_mode,
+                        has_render,
+                        has_context_render,
+                        has_staged_render,
+                        has_staged_context,
+                        use_plain
+                    )
+                });
                 let row_height = ui.fonts_mut(|fonts| fonts.row_height(&editor_font));
                 self.render_virtual_editor_panel(
                     ui,

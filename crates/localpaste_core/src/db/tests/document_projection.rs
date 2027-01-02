@@ -1,7 +1,10 @@
 //! Document projection upgrade uses the ordinary startup backup/rebuild path.
 
 use super::*;
-use crate::semantic::PasteKind;
+use crate::{
+    models::paste::{SearchOptions, SearchScope},
+    semantic::PasteKind,
+};
 
 #[test]
 fn documents_rebuild_from_version_two_without_changing_canonical_content() {
@@ -69,8 +72,165 @@ fn documents_rebuild_from_version_two_without_changing_canonical_content() {
 
 #[test]
 fn semantic_kinds_rebuild_from_prior_versions_and_survive_restart() {
-    for schema_version in [14, 15, 16, 17, 18, 19, 29, 30] {
+    for schema_version in [14, 15, 16, 17, 18, 19, 29, 30, 33, 34, 35, 41] {
         assert_semantic_kinds_rebuild_and_survive_restart(schema_version);
+    }
+}
+
+#[test]
+fn credential_values_leave_derived_metadata_when_version_36_is_rebuilt() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = temp.path().join("db");
+    let db = open_test_database(path.to_str().unwrap());
+    let paste = Paste::new_with_language(
+        "API_KEY=synthetic credential phrase\nREGION=example".into(),
+        "environment".into(),
+        Some("makefile".into()),
+        true,
+    );
+    db.pastes.create(&paste).unwrap();
+    let mut stale = PasteMeta::from(&paste);
+    stale.derived.handle = Some("synthetic credential".into());
+    stale.derived.terms = vec!["synthetic".into(), "credential".into()];
+    install_stale_meta_projection(&db, [stale], 36);
+    drop(db);
+
+    for _ in 0..2 {
+        let db = open_test_database(path.to_str().unwrap());
+        let rows = db.pastes.list_meta(10, None).unwrap();
+        assert_eq!(rows[0].derived.kind, PasteKind::Config);
+        assert_eq!(rows[0].derived.handle.as_deref(), Some("api_key region"));
+        assert_eq!(rows[0].derived.terms, ["api_key", "region"]);
+        let stored = db.pastes.get(&paste.id).unwrap().unwrap();
+        assert_eq!(stored.content, paste.content);
+        assert_eq!(stored.language, paste.language);
+        assert!(stored.language_is_manual);
+        assert_eq!(startup_backup_files(&path).len(), 1);
+    }
+}
+
+/// Rebuild projections that either hid ordinary code or exposed credential
+/// values, including mixed scripts, annotated bindings and config fields.
+#[test]
+fn credential_search_projection_is_rebuilt_from_prior_versions() {
+    for version in [38, 39, 40, 42] {
+        check_credential_projection(version);
+    }
+}
+
+fn check_credential_projection(version: u64) {
+    let temp = tempfile::TempDir::new().unwrap();
+    let path = temp.path().join("db");
+    let db = open_test_database(path.to_str().unwrap());
+    let rows = [
+        (
+            "model = mistral.load(checkpoint)\ntokenizer = mistral.tokenizer(checkpoint)\ngenerate = model.generate\nresponse = generate(inputs, pad_token_id=tokenizer.eos_token_id, past_key_values=cache)",
+            Some("python"),
+            "mistral generate",
+            Some("pad_token_id"),
+        ),
+        (
+            "Anna will test retrieval after we add a separator token:\nAnna will compare retrieval results and keep the separator visible.",
+            None,
+            "anna retrieval",
+            Some("token"),
+        ),
+        (
+            "LR=3e-4 worked best, with warmup of 500 steps. Keep warmup separate when comparing batch size across batch schedules.",
+            None,
+            "warmup batch",
+            Some("lr"),
+        ),
+        (
+            "wandb.login(key=\"syntheticcredential\")\ncheckpoint = os.environ[\"HF_TOKEN\"] = 'syntheticcredential'\nmistral.generate(checkpoint)",
+            Some("python"),
+            "wandb checkpoint",
+            None,
+        ),
+        (
+            "import client\nSERVICE_TOKEN = 'syntheticcredential'\napiKey = 'syntheticcredential'\nclient.connect()",
+            Some("python"),
+            "client",
+            None,
+        ),
+        (
+            "def configure():\n    api_key: str = (\n        'syntheticcredential'\n    )\n    return api_key",
+            Some("python"),
+            "configure",
+            None,
+        ),
+        (
+            "import os\nOPENAI_API_KEY_PROD = 'syntheticcredential'",
+            Some("python"),
+            "openai_api_key_prod",
+            None,
+        ),
+        (
+            r#"{"api-key": "syntheticcredential"}"#,
+            Some("json"),
+            "api-key",
+            None,
+        ),
+    ];
+    let pastes: Vec<_> = rows
+        .iter()
+        .map(|(body, lang, _, _)| {
+            let paste = Paste::new_with_language(
+                (*body).into(),
+                "example".into(),
+                lang.map(str::to_owned),
+                lang.is_some(),
+            );
+            db.pastes.create(&paste).unwrap();
+            paste
+        })
+        .collect();
+    let stale = pastes
+        .iter()
+        .zip(&rows)
+        .map(|(paste, (_, _, _, previous_term))| {
+            let mut stale = PasteMeta::from(paste);
+            stale.derived.terms = vec![previous_term.unwrap_or("syntheticcredential").into()];
+            stale.derived.handle = Some(stale.derived.terms[0].clone());
+            stale
+        });
+    install_stale_meta_projection(&db, stale, version);
+    drop(db);
+
+    for _ in 0..2 {
+        let db = open_test_database(path.to_str().unwrap());
+        let search = |query| {
+            db.pastes
+                .search_scoped_with_options(
+                    query,
+                    10,
+                    None,
+                    None,
+                    SearchOptions::default(),
+                    SearchScope::Metadata,
+                )
+                .unwrap()
+        };
+        for (paste, (_, _, query, _)) in pastes.iter().zip(&rows) {
+            let hits = search(query);
+            assert!(
+                hits.iter().any(|row| row.id == paste.id),
+                "{query}: {hits:?} / {:?}",
+                PasteMeta::from(paste).derived
+            );
+            for term in query.split_whitespace() {
+                assert!(
+                    search(term).iter().any(|row| row.id == paste.id),
+                    "{term}: {:?}",
+                    PasteMeta::from(paste).derived
+                );
+            }
+            let stored = db.pastes.get(&paste.id).unwrap().unwrap();
+            assert_eq!(stored.content, paste.content);
+            assert_eq!(stored.language, paste.language);
+        }
+        assert!(search("syntheticcredential").is_empty());
+        assert_eq!(startup_backup_files(&path).len(), 1);
     }
 }
 
@@ -99,6 +259,8 @@ fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
         ("# Load project rules\ninclude rules.mk\n", "markdown", PasteKind::Document, PasteKind::Code),
         ("# Build recipe\ndefine compile\n\t$(CC) main.c\nendef\n", "markdown", PasteKind::Document, PasteKind::Code),
         ("check logs in /var/log/app", "text", PasteKind::Other, PasteKind::Document),
+        ("step: 46 loss: 0.262 lr: 0.0001", "", PasteKind::Short, PasteKind::Log),
+        ("Train Epoch: 1 [640/60000 (1%)]\tLoss: 1.9354", "", PasteKind::Short, PasteKind::Log),
         ("inspect logs at C:\\projects\\app", "batch", PasteKind::Other, PasteKind::Document),
         ("buy milk - 2 cartons", "text", PasteKind::Other, PasteKind::Document),
         ("$ 5 for a coffee is too much honestly", "text", PasteKind::Other, PasteKind::Document),
@@ -107,6 +269,7 @@ fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
         ("# Todo\nls", "markdown", PasteKind::Code, PasteKind::Document),
         ("```\nfrom os import path\n# Load\nx = 1\n```", "markdown", PasteKind::Document, PasteKind::Code),
         ("# build all\nfor f in *.c; do cc \"$f\"; done", "markdown", PasteKind::Document, PasteKind::Code),
+        ("for file in *.csv; do\n  awk -F, '\n    {\n      if ($3 > largest) largest = $3\n    }\n    END { print largest }\n  ' \"$file\"\ndone", "", PasteKind::Other, PasteKind::Code),
         ("Traceback (most recent call last):\n  File \"demo.py\", line 1, in <module>\n    int('bad')\n> ValueError: invalid literal for int()", "markdown", PasteKind::Document, PasteKind::Log),
         ("", "markdown", PasteKind::Other, PasteKind::Document),
         (" \t\r\n", "markdown", PasteKind::Other, PasteKind::Document),
@@ -206,7 +369,7 @@ fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
             "FOO=bar cargo build --release",
             "text",
             PasteKind::Document,
-            PasteKind::Other,
+            PasteKind::Code,
         ),
         (
             "cd Program Files\r\ngit status",
@@ -564,7 +727,7 @@ fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
             "These release notes need a careful review before we share them with the team tomorrow.",
             "",
             PasteKind::Document,
-            PasteKind::Short,
+            PasteKind::Document,
         ),
         (
             "fn main() {\n    println!(\"hi\");\n}",
@@ -585,6 +748,12 @@ fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
             "",
             PasteKind::Link,
             PasteKind::Link,
+        ),
+        (
+            "OPENAI_API_KEY=fake-test-secret\nLOCAL_MODE=offline",
+            "",
+            PasteKind::Other,
+            PasteKind::Config,
         ),
     ];
     let pastes: Vec<_> = cases
@@ -609,7 +778,14 @@ fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
             .map(|(paste, (_, _, stale_kind, _))| {
                 let mut stale = PasteMeta::from(paste);
                 stale.derived.kind = *stale_kind;
-                stale.derived.handle = Some("old projection handle".into());
+                stale.derived.handle = Some(
+                    if paste.content.starts_with("OPENAI_API_KEY=") {
+                        "fake-test-secret"
+                    } else {
+                        "old projection handle"
+                    }
+                    .into(),
+                );
                 stale
             }),
         schema_version,
@@ -627,6 +803,13 @@ fn assert_semantic_kinds_rebuild_and_survive_restart(schema_version: u64) {
                 paste.content
             );
             assert_eq!(rebuilt.derived, PasteMeta::from(paste).derived);
+            if paste.content.starts_with("OPENAI_API_KEY=") {
+                assert!(rebuilt
+                    .derived
+                    .handle
+                    .as_deref()
+                    .is_some_and(|handle| !handle.contains("fake-test-secret")));
+            }
             let stored = reopened.pastes.get(&paste.id).unwrap().unwrap();
             assert_eq!(stored.content, paste.content);
             assert_eq!(stored.language, paste.language);
@@ -661,7 +844,7 @@ fn auto_detected_shell_sequence_persists_as_code_projection() {
         "setup".into(),
     );
     assert_eq!(paste.language.as_deref(), Some("shell"));
-    assert!(paste.language_is_manual);
+    assert!(!paste.language_is_manual);
     db.pastes.create(&paste).unwrap();
     assert_eq!(
         db.pastes.list_meta(10, None).unwrap()[0].derived.kind,
@@ -672,7 +855,7 @@ fn auto_detected_shell_sequence_persists_as_code_projection() {
     let reopened = open_test_database(path.to_str().unwrap());
     let stored = reopened.pastes.get(&paste.id).unwrap().unwrap();
     assert_eq!(stored.language.as_deref(), Some("shell"));
-    assert!(stored.language_is_manual);
+    assert!(!stored.language_is_manual);
     assert_eq!(
         reopened.pastes.list_meta(10, None).unwrap()[0].derived.kind,
         PasteKind::Code

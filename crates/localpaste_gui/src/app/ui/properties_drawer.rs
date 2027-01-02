@@ -1,6 +1,7 @@
 //! Right-side metadata drawer for infrequent property edits.
 
 use super::super::*;
+use crate::app::util::format_tags_csv;
 use eframe::egui;
 use localpaste_core::semantic::DerivedMeta;
 
@@ -320,6 +321,7 @@ fn render_language_choice_combo(
     if cancel {
         Some(LanguagePopupEvent::Cancelled)
     } else if !was_open && egui::ComboBox::is_open(ui.ctx(), combo_id) {
+        super::InputCombo::Language.remember(ui, combo_id);
         Some(LanguagePopupEvent::Opened)
     } else {
         None
@@ -351,6 +353,7 @@ pub(super) enum MetadataTextField {
 /// A metadata text field's draft when the field gained focus, kept so Escape can restore it.
 #[derive(Clone, Default)]
 struct FieldDraft {
+    save_generation: u64,
     /// Paste the draft belongs to; a draft captured before another paste loaded is not restored.
     paste_id: Option<String>,
     /// The field's text when it gained focus.
@@ -358,13 +361,21 @@ struct FieldDraft {
 }
 
 impl LocalPasteApp {
+    /// A title field may be temporarily blank as the user types a replacement.
+    ///
+    /// # Returns
+    /// The title to include in a write, or `None` to preserve the stored title.
+    pub(in crate::app) fn draft_title(&self) -> Option<&str> {
+        (!self.edit_name.trim().is_empty()).then_some(self.edit_name.as_str())
+    }
+
     /// Recomputes `metadata_dirty` from whether the metadata draft differs from the loaded paste.
     pub(in crate::app) fn refresh_metadata_dirty(&mut self) {
         if let Some(paste) = self.selected_paste.as_ref() {
-            self.metadata_dirty = self.edit_name != paste.name
+            self.metadata_dirty = self.draft_title().is_some_and(|name| name != paste.name)
                 || self.edit_language != paste.language
                 || self.edit_language_is_manual != paste.language_is_manual
-                || self.edit_tags != paste.tags.join(", ");
+                || self.edited_tags().is_some();
         }
     }
 
@@ -381,16 +392,31 @@ impl LocalPasteApp {
         let paste = self.selected_paste.as_ref()?;
         Some(match field {
             MetadataTextField::Name => paste.name.clone(),
-            MetadataTextField::Tags => paste.tags.join(", "),
+            MetadataTextField::Tags => format_tags_csv(&paste.tags),
         })
+    }
+
+    /// The field value from the latest accepted Save, including a queued write.
+    fn metadata_text_save_baseline(&self, field: MetadataTextField) -> Option<String> {
+        self.queued_save
+            .as_ref()
+            .and_then(|write| write.metadata.as_ref())
+            .into_iter()
+            .chain(self.metadata_save_request.as_ref())
+            .find_map(|sent| match field {
+                MetadataTextField::Name => {
+                    (!sent.name.trim().is_empty()).then(|| sent.name.clone())
+                }
+                MetadataTextField::Tags => Some(sent.tags_csv.clone()),
+            })
+            .or_else(|| self.saved_metadata_text(field))
     }
 
     /// Renders a single-line text field bound to a metadata draft string.
     ///
-    /// Typing dirties metadata. Escape cancels the edit made since the field
-    /// gained focus: the draft returns to its text from that moment, or to the
-    /// loaded paste's value when another paste has loaded since, and
-    /// `metadata_dirty` is recomputed against the loaded paste, so edits made
+    /// Escape restores the value at focus unless a save or another paste
+    /// superseded it. A pending save supplies the new baseline even before
+    /// its acknowledgment arrives. Recompute dirty state so edits made
     /// elsewhere stay staged. egui releases focus on Escape before widgets
     /// render, so the field detects the key by having held focus last frame and
     /// consumes it.
@@ -417,9 +443,12 @@ impl LocalPasteApp {
         if cancelled {
             let restored = ui
                 .data_mut(|data| data.remove_temp::<FieldDraft>(draft_id))
-                .filter(|draft| draft.paste_id == self.selected_id)
+                .filter(|draft| {
+                    draft.paste_id == self.selected_id
+                        && draft.save_generation == self.metadata_save_generation
+                })
                 .map(|draft| draft.value)
-                .or_else(|| self.saved_metadata_text(field));
+                .or_else(|| self.metadata_text_save_baseline(field));
             if let Some(value) = restored {
                 *self.metadata_text_mut(field) = value;
                 self.refresh_metadata_dirty();
@@ -454,13 +483,26 @@ impl LocalPasteApp {
         ));
         if let Some(value) = before_input.filter(|_| response.gained_focus()) {
             let draft = FieldDraft {
+                save_generation: self.metadata_save_generation,
                 paste_id: self.selected_id.clone(),
                 value,
             };
             ui.data_mut(|data| data.insert_temp(draft_id, draft));
         }
-        if response.changed() {
-            self.metadata_dirty = true;
+        let restore_blank_title = matches!(field, MetadataTextField::Name)
+            && response.lost_focus()
+            && self.draft_title().is_none();
+        if restore_blank_title {
+            if let Some(title) = self.metadata_text_save_baseline(field) {
+                self.edit_name = title;
+            }
+        }
+        if response.changed() || restore_blank_title || cancelled {
+            self.refresh_metadata_dirty();
+            // The loaded baseline can still match a revert while an older
+            // request is replacing it. Keep the newer draft's debounce time.
+            self.metadata_edit_at =
+                (self.metadata_dirty || self.metadata_request_changed()).then(Instant::now);
         }
         (response, cancelled)
     }
@@ -527,6 +569,7 @@ impl LocalPasteApp {
             None => {}
         }
         if language_choice != previous_language_choice {
+            self.metadata_edit_at = Some(Instant::now());
             apply_language_choice(
                 &mut self.edit_language_is_manual,
                 &mut self.edit_language,
@@ -539,6 +582,7 @@ impl LocalPasteApp {
 
     /// Renders the side drawer used for less-frequent metadata edits.
     pub(crate) fn render_properties_drawer(&mut self, ui: &mut egui::Ui) {
+        self.focused_tags_epoch = None;
         if !self.properties_drawer_open || self.selected_id.is_none() {
             return;
         }
@@ -571,6 +615,13 @@ impl LocalPasteApp {
                 }
                 ui.separator();
 
+                // The draft is empty between selecting a row and loading its paste.
+                // Keep the drawer open without accepting edits to those placeholders.
+                if !self.selected_paste_loaded() {
+                    ui.label(RichText::new("Loading properties...").color(COLOR_TEXT_MUTED));
+                    return;
+                }
+
                 ui.add_enabled_ui(!background_mutation_blocked, |ui| {
                     ui.label(RichText::new("Name").small().color(COLOR_TEXT_MUTED));
                     self.render_metadata_text_field(
@@ -586,7 +637,7 @@ impl LocalPasteApp {
 
                     ui.add_space(6.0);
                     ui.label(RichText::new("Tags").small().color(COLOR_TEXT_MUTED));
-                    self.render_metadata_text_field(
+                    let (tags, _) = self.render_metadata_text_field(
                         ui,
                         egui::Id::new(PROPERTIES_TAGS_INPUT_ID),
                         MetadataTextField::Tags,
@@ -595,6 +646,9 @@ impl LocalPasteApp {
                                 .muted_hint("comma,separated,tags")
                         },
                     );
+                    if tags.has_focus() {
+                        self.focused_tags_epoch = Some(self.active_buffer_epoch);
+                    }
                 });
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {

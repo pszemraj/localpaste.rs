@@ -303,7 +303,7 @@ fn runtime_shortcuts_drive_full_update_state_and_commands() {
         shortcut_raw_input(egui::Key::N, primary_command_modifiers()),
     );
     match recv_cmd(&new_paste.cmd_rx) {
-        CoreCmd::CreatePaste { content } => assert!(content.is_empty()),
+        CoreCmd::CreatePaste { content, .. } => assert!(content.is_empty()),
         other => panic!("expected new-paste command, got {:?}", other),
     }
 
@@ -343,10 +343,11 @@ fn runtime_shortcuts_drive_full_update_state_and_commands() {
         &egui::Context::default(),
         shortcut_raw_input(egui::Key::Delete, primary_command_modifiers()),
     );
-    match recv_cmd(&delete.cmd_rx) {
-        CoreCmd::DeletePaste { id } => assert_eq!(id, "alpha"),
-        other => panic!("expected delete shortcut command, got {:?}", other),
-    }
+    assert_eq!(
+        delete.app.confirmation,
+        Some((delete.app.active_buffer_epoch, DraftAction::Delete))
+    );
+    assert!(delete.cmd_rx.try_recv().is_err());
 }
 
 #[test]
@@ -511,7 +512,7 @@ fn history_modal_headless_render_handles_long_inline_snapshot_band() {
     );
 
     assert!(harness.app.version_ui.history_modal_open);
-    assert_eq!(harness.app.version_ui.history_preview_text, long_snapshot);
+    assert_eq!(harness.app.version_ui.history_preview.text, long_snapshot);
     assert!(
         !output.shapes.is_empty(),
         "headless modal render should produce paint output for the long inline snapshot"
@@ -575,18 +576,33 @@ fn paste_restored_selects_restored_paste_and_refreshes_list() {
     restored.id = "restored-id".to_string();
 
     harness.app.apply_event(CoreEvent::PasteRestored {
-        paste: restored,
+        paste: restored.clone(),
         undo_token: "undo-restored".to_string(),
     });
 
     assert_eq!(harness.app.selected_id.as_deref(), Some("restored-id"));
+    assert!(harness.app.locks.is_locked(&restored.id).unwrap());
+    assert!(harness.app.selected_paste.is_none());
+    let CoreCmd::GetPaste {
+        id,
+        selection_epoch,
+    } = recv_cmd(&harness.cmd_rx)
+    else {
+        panic!("expected a fresh read under the restored paste's lock");
+    };
+    assert_eq!(id, restored.id);
+    restored.content = "updated before the undo acknowledgement".into();
+    harness.app.apply_event(CoreEvent::PasteLoaded {
+        paste: restored,
+        selection_epoch,
+    });
     assert_eq!(
         harness
             .app
             .selected_paste
             .as_ref()
             .map(|paste| paste.content.as_str()),
-        Some("restored content")
+        Some("updated before the undo acknowledgement")
     );
     assert!(harness
         .app

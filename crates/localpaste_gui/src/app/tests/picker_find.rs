@@ -81,9 +81,10 @@ fn picker_find_uses_the_opening_query_and_reveals_a_distant_match() {
         assert!(!harness.app.editor_find.case_sensitive);
         assert!(harness.app.editor_find.open);
         assert!(!harness.app.editor_find.focus_requested);
+        assert_eq!(harness.app.virtual_editor_state.selection_range(), None);
         assert_eq!(
-            harness.app.virtual_editor_state.selection_range(),
-            Some(match_start..match_start + matched.chars().count())
+            harness.app.virtual_editor_state.cursor(),
+            match_start + matched.chars().count()
         );
         assert!(matches!(
             harness.app.virtual_cursor_reveal,
@@ -124,10 +125,8 @@ fn picker_find_reopens_the_active_unsaved_buffer_without_a_load() {
     assert_eq!(harness.app.active_snapshot(), "unsaved needle here");
     assert_eq!(harness.app.save_status, SaveStatus::Dirty);
     assert_eq!(harness.app.editor_find.query, "needle");
-    assert_eq!(
-        harness.app.virtual_editor_state.selection_range(),
-        Some(8..14)
-    );
+    assert_eq!(harness.app.virtual_editor_state.selection_range(), None);
+    assert_eq!(harness.app.virtual_editor_state.cursor(), 14);
     assert!(harness.app.editor_find.open);
 }
 
@@ -146,6 +145,8 @@ fn picker_find_survives_the_save_before_switching() {
         CoreCmd::UpdatePasteVirtual { .. }
     ));
     harness.app.set_paste_picker_query("different".into());
+    let ctx = egui::Context::default();
+    run_discovery_frame_once(&mut harness.app, &ctx, vec![egui::Event::Text("X".into())]);
 
     let mut saved = Paste::new("dirty alpha".into(), "Alpha".into());
     saved.id = "alpha".into();
@@ -161,10 +162,8 @@ fn picker_find_survives_the_save_before_switching() {
     });
 
     assert_eq!(harness.app.editor_find.query, "needle");
-    assert_eq!(
-        harness.app.virtual_editor_state.selection_range(),
-        Some(7..13)
-    );
+    run_discovery_frame_once(&mut harness.app, &ctx, vec![]);
+    assert_eq!(harness.app.active_snapshot(), "before needleX after");
     assert_eq!(harness.app.selected_id.as_deref(), Some("picked"));
 }
 
@@ -207,10 +206,10 @@ fn picker_find_discards_superseded_opens() {
     harness.app.set_paste_picker_query("needle".into());
     harness.app.open_palette_selection("picked".into());
     let _ = recv_cmd(&harness.cmd_rx);
-    assert!(harness.app.pending_picker_open.is_some());
+    assert!(harness.app.pending_editor_open.is_some());
     assert!(harness.app.select_paste("other".into()));
     let _ = recv_cmd(&harness.cmd_rx);
-    assert!(harness.app.pending_picker_open.is_none());
+    assert!(harness.app.pending_editor_open.is_none());
 
     let mut stale = Paste::new("needle".into(), "Picked".into());
     stale.id = "picked".into();

@@ -3,6 +3,110 @@
 use super::style::{modal_chrome_style, COLOR_BG_TERTIARY, COLOR_BORDER, COLOR_TEXT_PRIMARY};
 use eframe::egui;
 
+/// Only these combo boxes consume bare keys while a paste switch is paused.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InputCombo {
+    Language,
+    Scope,
+}
+
+impl InputCombo {
+    const LAST_OPENED: &'static str = "last_input_combo";
+
+    /// Keep the actual widget id, including its toolbar or drawer parent.
+    fn remember(self, ui: &egui::Ui, id: egui::Id) {
+        ui.data_mut(|data| data.insert_temp(egui::Id::new(Self::LAST_OPENED), (id, self)));
+    }
+
+    /// # Returns
+    /// The last combo to claim input, only while egui still shows its popup.
+    pub(super) fn active(ctx: &egui::Context) -> Option<Self> {
+        let (id, kind) = ctx.data(|data| data.get_temp(egui::Id::new(Self::LAST_OPENED)))?;
+        egui::ComboBox::is_open(ctx, id).then_some(kind)
+    }
+
+    /// # Arguments
+    /// - `event`: Native event awaiting dispatch.
+    /// - `waiting_for_retry`: After a retry, new typing belongs to the target paste.
+    ///
+    /// # Returns
+    /// Whether this menu handles the event in its own renderer.
+    pub(super) fn owns(self, event: &egui::Event, waiting_for_retry: bool) -> bool {
+        match event {
+            egui::Event::Text(_) | egui::Event::Ime(_) => {
+                waiting_for_retry && self == Self::Language
+            }
+            egui::Event::Key { key, modifiers, .. } if modifiers.is_none() => match key {
+                egui::Key::Enter => true,
+                egui::Key::ArrowUp | egui::Key::ArrowDown => self == Self::Scope,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+/// Check the current hit rectangle too. egui hit tests the previous frame,
+/// so a refresh can move a paste between a pointer press and release.
+fn clicked_here(response: egui::Response) -> bool {
+    response.clicked()
+        && response
+            .interact_pointer_pos()
+            .is_none_or(|pos| response.interact_rect.contains(pos))
+}
+
+/// Keeps egui's nearest-row hit in normal list spacing while checking the row's
+/// current position. Callers supply the half-gap toward each adjacent row.
+fn clicked_with_row_spacing(
+    mut response: egui::Response,
+    ui: &egui::Ui,
+    (above, below): (f32, f32),
+) -> bool {
+    response.interact_rect.min.y -= above;
+    response.interact_rect.max.y += below;
+    response.interact_rect = response.interact_rect.intersect(ui.clip_rect());
+    clicked_here(response)
+}
+
+/// Shares the gap between adjacent rows, leaving the outer edges inert.
+fn uniform_list_row_spacing(ui: &egui::Ui, index: usize, len: usize) -> (f32, f32) {
+    let half_gap = ui.spacing().item_spacing.y / 2.0;
+    (
+        if index > 0 { half_gap } else { 0.0 },
+        if index + 1 < len { half_gap } else { 0.0 },
+    )
+}
+
+/// Registers the gap as a pointer target even inside a draggable scroll area.
+fn clicked_list_row(ui: &egui::Ui, response: egui::Response, (above, below): (f32, f32)) -> bool {
+    let gap = clicked_list_row_gaps(ui, response.id, response.rect, (above, below));
+    gap || clicked_here(response)
+}
+
+/// Covers the space above and below a row without intercepting its controls.
+fn clicked_list_row_gaps(
+    ui: &egui::Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    (above, below): (f32, f32),
+) -> bool {
+    let mut clicked = false;
+    for (side, top, bottom) in [
+        ("above", rect.top() - above, rect.top()),
+        ("below", rect.bottom(), rect.bottom() + below),
+    ] {
+        if top < bottom {
+            let gap = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), top),
+                egui::pos2(rect.right(), bottom),
+            );
+            clicked |=
+                clicked_here(ui.interact(gap, id.with(side), super::non_focusable_click_sense()));
+        }
+    }
+    clicked
+}
+
 /// Requests query focus only when its widget can join the accessibility tree.
 ///
 /// Floating windows first render an invisible sizing pass. Focusing an input in
@@ -184,7 +288,7 @@ pub(super) mod editor_panel;
 pub(super) mod editor_panel_virtual;
 /// Editor toolbar: metadata fields, tag chips, and paste actions.
 pub(super) mod editor_toolbar;
-/// Detached version-history modal for historical snapshots/reset.
+/// Detached version-history modal for historical snapshots/restore.
 pub(super) mod history_modal;
 /// Separate paste discovery and result actions.
 pub(super) mod paste_picker;

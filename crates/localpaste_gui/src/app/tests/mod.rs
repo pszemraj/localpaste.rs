@@ -6,8 +6,8 @@ use crate::backend::{BackendHandle, CoreCmd, CoreEvent};
 use chrono::Utc;
 use crossbeam_channel::{unbounded, Receiver, Sender, TryRecvError};
 use eframe::App as _;
+use localpaste_core::Database;
 use localpaste_server::LockOwnerId;
-use syntect::util::LinesWithEndings;
 use tempfile::TempDir;
 
 struct TestHarness {
@@ -364,6 +364,80 @@ fn primary_pointer_events(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
     ]
 }
 
+fn click_primary<T>(
+    pos: egui::Pos2,
+    first_input: Option<egui::Event>,
+    mut frame: impl FnMut(Vec<egui::Event>) -> T,
+) {
+    let mut press = primary_pointer_events(pos, true);
+    press.extend(first_input);
+    frame(press);
+    frame(primary_pointer_events(pos, false));
+}
+
+fn run_frames(count: usize, mut frame: impl FnMut() -> egui::FullOutput) -> egui::FullOutput {
+    assert!(count > 0);
+    let mut output = frame();
+    for _ in 1..count {
+        output = frame();
+    }
+    output
+}
+
+fn viewport_rect([width, height]: [f32; 2]) -> egui::Rect {
+    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))
+}
+
+fn frame_in_viewport(
+    app: &mut LocalPasteApp,
+    ctx: &egui::Context,
+    size: [f32; 2],
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    run_full_update_with_input(
+        app,
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(viewport_rect(size)),
+            events,
+            ..Default::default()
+        },
+    )
+}
+
+fn window_area(ctx: &egui::Context, id: egui::Id) -> egui::Rect {
+    ctx.memory(|memory| memory.area_rect(id))
+        .unwrap_or_else(|| panic!("window {id:?} should have an area"))
+}
+
+#[derive(Clone, Copy, Debug)]
+enum VersionModal {
+    Diff,
+    History,
+}
+
+impl VersionModal {
+    fn id(self) -> egui::Id {
+        egui::Id::new(match self {
+            Self::Diff => "Diff",
+            Self::History => "History",
+        })
+    }
+
+    fn open(self, app: &mut LocalPasteApp) {
+        match self {
+            Self::Diff => app.open_diff_modal(),
+            Self::History => app.open_history_modal(),
+        }
+    }
+}
+
+fn settled_repaint_delay(app: &mut LocalPasteApp, ctx: &egui::Context, frames: usize) -> Duration {
+    run_frames(frames, || run_discovery_frame_once(app, ctx, vec![])).viewport_output
+        [&egui::ViewportId::ROOT]
+        .repaint_delay
+}
+
 /// Runs a full app update pass with the supplied raw egui events.
 ///
 /// # Arguments
@@ -443,7 +517,9 @@ fn run_discovery_frame_with_modifiers(
 
 fn make_app() -> TestHarness {
     let (cmd_tx, cmd_rx) = unbounded();
-    let (_evt_tx, evt_rx) = unbounded();
+    // A quiet worker still owns its reply channel. Tests that need a real
+    // reply or disconnect control the sender via make_app_with_event_tx.
+    let evt_rx = crossbeam_channel::never();
     // State and interaction tests do not need hundreds of cold grammar workers.
     // Retain the receiver so highlight dispatch still succeeds; worker tests opt in.
     let (highlight_tx, highlight_requests) = unbounded();
@@ -472,7 +548,7 @@ fn make_app() -> TestHarness {
         highlight::HighlightWorker::from_channels(highlight_tx, highlight_evt_rx),
         locks,
         LockOwnerId::new("test-owner".to_string()),
-        server,
+        Some(server),
     );
     app.all_pastes = vec![test_summary("alpha", "Alpha", None, 7)];
     app.pastes = vec![test_summary("alpha", "Alpha", None, 7)].into();
@@ -512,6 +588,32 @@ fn recv_cmd(rx: &Receiver<CoreCmd>) -> CoreCmd {
     }
 }
 
+/// Deliver the creation acknowledgement and the locked read of the new paste.
+fn finish_creation(
+    app: &mut LocalPasteApp,
+    commands: &Receiver<CoreCmd>,
+    paste: Paste,
+    request_id: Option<u64>,
+) {
+    app.apply_event(CoreEvent::PasteCreated {
+        paste: paste.clone(),
+        request_id,
+    });
+    let CoreCmd::GetPaste {
+        id,
+        selection_epoch,
+    } = recv_cmd(commands)
+    else {
+        panic!("expected the created paste to load under its lock");
+    };
+    assert_eq!(id, paste.id);
+    app.apply_event(CoreEvent::PasteLoaded {
+        paste,
+        selection_epoch,
+    });
+}
+
+mod api_refresh;
 mod backend_dispatch;
 mod collections_and_search;
 mod command_palette;
@@ -527,13 +629,14 @@ mod editor_ux_regressions;
 mod focus_and_paste_routing;
 mod highlight_behaviors;
 mod highlight_repaint;
-mod history_reset;
+mod history_restore;
 mod ime_surrounding;
 mod keyboard_navigation_audit;
 mod metadata_language_sync;
 mod modal_chrome;
 mod modal_viewport_fit;
 mod paste_into_editor;
+mod pending_editor_replay;
 mod persistence;
 mod picker_copy;
 mod picker_find;

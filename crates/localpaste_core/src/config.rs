@@ -13,7 +13,9 @@ use crate::constants::{
 };
 
 mod default_store;
-pub use default_store::is_default_db_path;
+mod migration;
+use default_store::default_db_path;
+pub use default_store::{is_default_db_path, is_platform_store_path};
 
 /// Runtime configuration for LocalPaste.
 #[derive(Debug, Clone, Deserialize)]
@@ -27,8 +29,11 @@ pub struct Config {
     pub search_case_sensitive: bool,
 }
 
-/// Expand tilde (~) in paths to the user's home directory
-fn expand_tilde(path: String) -> String {
+/// Expand a leading tilde using the user's home directory.
+///
+/// # Returns
+/// The expanded path or the original when expansion is unavailable.
+pub(crate) fn expand_tilde(path: String) -> String {
     if let Some(rest) = path.strip_prefix("~/") {
         if let Some(home) = resolve_home_dir() {
             return home.join(rest).to_string_lossy().to_string();
@@ -63,31 +68,51 @@ fn resolve_home_dir() -> Option<PathBuf> {
     std::env::current_dir().ok()
 }
 
-fn default_data_dir() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
-            if !local_app_data.trim().is_empty() {
-                return PathBuf::from(local_app_data).join("localpaste");
-            }
-        }
+fn expand_db_path(raw: String, setting: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return Err(format!(
+            "{setting} must name a database directory, such as ~/LocalPaste"
+        ));
     }
-
-    let home = resolve_home_dir().unwrap_or_else(|| PathBuf::from("."));
-    home.join(".cache").join("localpaste")
-}
-
-fn default_db_path() -> String {
-    default_data_dir().join("db").to_string_lossy().to_string()
+    if trimmed.len() >= 2
+        && ['"', '\'']
+            .into_iter()
+            .any(|quote| trimmed.starts_with(quote) && trimmed.ends_with(quote))
+    {
+        return Err(format!(
+            "{setting} contains literal surrounding quotes. Use shell quotes to pass the path, and leave the quote characters out of the value."
+        ));
+    }
+    // A launcher may pass shell syntax verbatim. Silently treating an
+    // unexpanded home directory as a relative path creates a second store.
+    let root = trimmed.split(['/', '\\']).next().unwrap_or_default();
+    let variable = root
+        .strip_prefix('$')
+        .map(|name| {
+            name.strip_prefix('{')
+                .and_then(|s| s.strip_suffix('}'))
+                .unwrap_or(name)
+        })
+        .or_else(|| root.strip_prefix('%')?.strip_suffix('%'));
+    if variable.is_some_and(|name| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }) {
+        return Err(format!(
+            "{setting} starts with an unexpanded variable ({root}). Expand it in the shell or provide a directory such as ~/LocalPaste."
+        ));
+    }
+    Ok(expand_tilde(raw))
 }
 
 fn normalize_db_path_value(raw: String, strict_empty: bool) -> Result<String, String> {
-    let expanded = expand_tilde(raw);
+    let expanded = expand_db_path(raw, "DB_PATH")?;
     if expanded.trim().is_empty() {
         if strict_empty {
             Err("Environment variable DB_PATH is empty".to_string())
         } else {
-            let default = default_db_path();
+            let default = default_db_path()?;
             warn!(
                 "Environment variable DB_PATH is empty; using default {}",
                 default
@@ -105,10 +130,14 @@ fn normalize_db_path_value(raw: String, strict_empty: bool) -> Result<String, St
 ///
 /// # Returns
 /// The expanded `DB_PATH` value or the platform default path.
-pub fn db_path_from_env_or_default() -> String {
+///
+/// # Errors
+/// Returns an error if default stores conflict or cannot be inspected.
+pub fn db_path_from_env_or_default() -> Result<String, String> {
     match env::var("DB_PATH") {
-        Ok(value) => normalize_db_path_value(value, false).unwrap_or_else(|_| default_db_path()),
-        Err(_) => default_db_path(),
+        Ok(value) => normalize_db_path_value(value, false),
+        Err(env::VarError::NotPresent) => default_db_path(),
+        Err(_) => Err("DB_PATH must be valid Unicode".into()),
     }
 }
 
@@ -123,10 +152,7 @@ pub fn db_path_from_env_or_default() -> String {
 /// # Errors
 /// Returns an error when `DB_PATH` is present but empty after trimming.
 pub fn db_path_from_env_strict() -> Result<String, String> {
-    match env::var("DB_PATH") {
-        Ok(value) => normalize_db_path_value(value, true),
-        Err(_) => Ok(default_db_path()),
-    }
+    resolve_db_path_with_explicit_or_env(None, true)
 }
 
 /// Resolve a database path from an explicit CLI flag, `DB_PATH`, or the
@@ -148,7 +174,7 @@ pub fn resolve_db_path_with_explicit_or_env(
     allow_default: bool,
 ) -> Result<String, String> {
     if let Some(raw) = explicit {
-        let expanded = expand_tilde(raw);
+        let expanded = expand_db_path(raw, "--db-path")?;
         if expanded.trim().is_empty() {
             return Err("--db-path cannot be empty".to_string());
         }
@@ -157,7 +183,8 @@ pub fn resolve_db_path_with_explicit_or_env(
 
     match env::var("DB_PATH") {
         Ok(value) => normalize_db_path_value(value, true),
-        Err(_) if allow_default => Ok(default_db_path()),
+        Err(env::VarError::NotUnicode(_)) => Err("DB_PATH must be valid Unicode".into()),
+        Err(_) if allow_default => default_db_path(),
         Err(_) => Err(
             "database path is required; pass --db-path, set DB_PATH, or rerun with --allow-default-db"
                 .to_string(),
@@ -187,8 +214,29 @@ pub fn api_addr_file_path_for_db_path(db_path: &str) -> PathBuf {
 ///
 /// # Returns
 /// Path to the `.api-addr` discovery file.
-pub fn api_addr_file_path_from_env_or_default() -> PathBuf {
-    api_addr_file_path_for_db_path(db_path_from_env_or_default().as_str())
+///
+/// # Errors
+/// Returns an error when the database path cannot be selected.
+pub fn api_addr_file_path_from_env_or_default() -> Result<PathBuf, String> {
+    Ok(api_addr_file_path_for_db_path(
+        &db_path_from_env_or_default()?,
+    ))
+}
+
+/// Bind the discovery probe and subsequent requests to one database directory.
+///
+/// The GUI and CLI derive this prefix independently. Hashing the canonical
+/// path keeps directory names out of HTTP requests and resolves symlink aliases.
+///
+/// # Returns
+/// A URL path prefix without a trailing slash.
+///
+/// # Errors
+/// Returns an I/O error if the database directory cannot be resolved.
+pub fn api_discovery_prefix(db_dir: &std::path::Path) -> std::io::Result<String> {
+    let directory = db_dir.canonicalize()?;
+    let id = blake3::hash(directory.as_os_str().as_encoded_bytes());
+    Ok(format!("/store/{id}"))
 }
 
 fn parse_env_number_checked<T>(
@@ -200,8 +248,10 @@ where
     T: FromStr + Copy + std::fmt::Display,
     <T as FromStr>::Err: std::fmt::Display,
 {
-    let Ok(value) = env::var(name) else {
-        return Ok(default);
+    let value = match env::var(name) {
+        Ok(value) => value,
+        Err(env::VarError::NotPresent) => return Ok(default),
+        Err(env::VarError::NotUnicode(_)) => return Err(format!("{name} must be valid Unicode")),
     };
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -232,36 +282,6 @@ where
     }
 }
 
-fn validate_min_one<T>(name: &str, value: T) -> Result<(), String>
-where
-    T: From<u8> + PartialOrd + std::fmt::Display,
-{
-    if value >= T::from(1) {
-        Ok(())
-    } else {
-        Err(format!(
-            "Invalid value for {}='{}': expected integer >= 1",
-            name, value
-        ))
-    }
-}
-
-fn parse_nonzero_number_strict<T>(name: &str, default: T) -> Result<T, String>
-where
-    T: FromStr + Copy + std::fmt::Display + From<u8> + PartialOrd,
-    <T as FromStr>::Err: std::fmt::Display,
-{
-    parse_env_number_checked(name, default, |value| validate_min_one(name, value))
-}
-
-fn parse_nonzero_number_permissive<T>(name: &str, default: T) -> T
-where
-    T: FromStr + Copy + std::fmt::Display + From<u8> + PartialOrd,
-    <T as FromStr>::Err: std::fmt::Display,
-{
-    parse_env_number_permissive(name, default, |value| validate_min_one(name, value))
-}
-
 fn validate_retention_limit(name: &str, value: usize) -> Result<(), String> {
     if (1..=MAX_PASTE_VERSION_RETENTION_LIMIT).contains(&value) {
         Ok(())
@@ -277,89 +297,25 @@ fn parse_retention_limit_strict(name: &str, default: usize) -> Result<usize, Str
     parse_env_number_checked(name, default, |value| validate_retention_limit(name, value))
 }
 
-fn parse_retention_limit_permissive(name: &str, default: usize) -> usize {
-    parse_env_number_permissive(name, default, |value| validate_retention_limit(name, value))
-}
-
-enum IntervalParseMode {
-    Permissive,
-    Strict,
-}
-
-fn selected_paste_version_interval_env_key() -> Option<&'static str> {
-    const PRIMARY_KEY: &str = "LOCALPASTE_VERSION_INTERVAL_SECS";
-    const LEGACY_KEY: &str = "LOCALPASTE_PASTE_VERSION_INTERVAL_SECS";
-    if env::var(PRIMARY_KEY).is_ok() {
-        Some(PRIMARY_KEY)
-    } else if env::var(LEGACY_KEY).is_ok() {
-        Some(LEGACY_KEY)
-    } else {
-        None
-    }
-}
-
-fn resolve_paste_version_interval_secs(mode: IntervalParseMode) -> Result<u64, String> {
-    let Some(key) = selected_paste_version_interval_env_key() else {
-        return Ok(DEFAULT_PASTE_VERSION_INTERVAL_SECS);
-    };
-    match mode {
-        IntervalParseMode::Permissive => Ok(parse_nonzero_number_permissive(
-            key,
-            DEFAULT_PASTE_VERSION_INTERVAL_SECS,
-        )),
-        IntervalParseMode::Strict => {
-            parse_nonzero_number_strict(key, DEFAULT_PASTE_VERSION_INTERVAL_SECS)
-        }
-    }
-}
-
-/// Resolve the minimum interval between persisted paste-version snapshots using
-/// permissive env/default semantics.
+/// Read the explicit history interval, preferring the primary key over its legacy alias.
 ///
 /// # Returns
-/// Interval in seconds (minimum `1`), sourced from
-/// `LOCALPASTE_VERSION_INTERVAL_SECS` when set, with
-/// `LOCALPASTE_PASTE_VERSION_INTERVAL_SECS` as a legacy fallback.
-///
-/// Malformed or zero values emit a warning and fall back to the default
-/// interval instead of failing startup. Strict entrypoints should validate the
-/// same keys via [`paste_version_interval_secs_from_env`].
-pub fn paste_version_interval_secs_from_env_or_default() -> u64 {
-    match resolve_paste_version_interval_secs(IntervalParseMode::Permissive) {
-        Ok(value) => value,
-        Err(_) => DEFAULT_PASTE_VERSION_INTERVAL_SECS,
-    }
-}
-
-/// Resolve the minimum interval between persisted paste-version snapshots.
-///
-/// # Returns
-/// Interval in seconds (minimum `1`), sourced from
-/// `LOCALPASTE_VERSION_INTERVAL_SECS` when set, with
-/// `LOCALPASTE_PASTE_VERSION_INTERVAL_SECS` as a legacy fallback.
+/// Only an unset interval permits the default insertion grouping policy.
+/// An explicit zero disables grouping.
 ///
 /// # Errors
-/// Returns an error when an explicitly provided interval is malformed or less than `1`.
-pub fn paste_version_interval_secs_from_env() -> Result<u64, String> {
-    resolve_paste_version_interval_secs(IntervalParseMode::Strict)
-}
-
-/// Resolve the maximum number of persisted snapshots retained per paste using
-/// permissive env/default semantics.
-///
-/// # Returns
-/// Retention limit (between `1` and
-/// [`MAX_PASTE_VERSION_RETENTION_LIMIT`]), sourced from
-/// `LOCALPASTE_VERSION_RETENTION_LIMIT` when set.
-///
-/// Malformed or zero values emit a warning and fall back to the default limit
-/// instead of failing startup. Strict entrypoints should validate the same key
-/// via [`paste_version_retention_limit_from_env`].
-pub fn paste_version_retention_limit_from_env_or_default() -> usize {
-    parse_retention_limit_permissive(
-        "LOCALPASTE_VERSION_RETENTION_LIMIT",
-        DEFAULT_PASTE_VERSION_RETENTION_LIMIT,
-    )
+/// Returns an error when the selected value is malformed.
+pub fn paste_version_interval_secs_from_env() -> Result<Option<u64>, String> {
+    const PRIMARY_KEY: &str = "LOCALPASTE_VERSION_INTERVAL_SECS";
+    const LEGACY_KEY: &str = "LOCALPASTE_PASTE_VERSION_INTERVAL_SECS";
+    let key = if env::var_os(PRIMARY_KEY).is_some() {
+        PRIMARY_KEY
+    } else if env::var_os(LEGACY_KEY).is_some() {
+        LEGACY_KEY
+    } else {
+        return Ok(None);
+    };
+    parse_env_number_checked(key, DEFAULT_PASTE_VERSION_INTERVAL_SECS, |_| Ok(())).map(Some)
 }
 
 /// Resolve the maximum number of persisted snapshots retained per paste.
@@ -407,21 +363,10 @@ pub fn parse_env_flag(value: &str) -> Option<bool> {
 /// # Returns
 /// Parsed boolean when recognized, otherwise `default`.
 pub fn parse_bool_env(name: &str, default: bool) -> bool {
-    let Ok(value) = env::var(name) else {
-        return default;
-    };
-    match parse_env_flag(&value) {
-        Some(enabled) => enabled,
-        None => {
-            warn!(
-                "Invalid value for {}='{}'; expected 1/0/true/false/yes/no/on/off. Using default {}.",
-                name,
-                value,
-                default
-            );
-            default
-        }
-    }
+    parse_bool_env_strict(name, default).unwrap_or_else(|error| {
+        warn!("{error}. Using default {default}.");
+        default
+    })
 }
 
 /// Parse a boolean-like environment value strictly.
@@ -436,8 +381,10 @@ pub fn parse_bool_env(name: &str, default: bool) -> bool {
 /// # Errors
 /// Returns an error when the variable is present but not a recognized boolean token.
 pub fn parse_bool_env_strict(name: &str, default: bool) -> Result<bool, String> {
-    let Ok(value) = env::var(name) else {
-        return Ok(default);
+    let value = match env::var(name) {
+        Ok(value) => value,
+        Err(env::VarError::NotPresent) => return Ok(default),
+        Err(env::VarError::NotUnicode(_)) => return Err(format!("{name} must be valid Unicode")),
     };
     parse_env_flag(&value).ok_or_else(|| {
         format!(
@@ -485,9 +432,14 @@ impl Config {
     ///
     /// # Returns
     /// A populated [`Config`] with defaults applied when env vars are missing.
-    pub fn from_env() -> Self {
-        Self {
-            db_path: db_path_from_env_or_default(),
+    ///
+    /// # Errors
+    /// Returns an error if database selection or the history retention limit is invalid.
+    pub fn from_env() -> Result<Self, String> {
+        // An invalid cap must not silently discard history during later writes.
+        paste_version_retention_limit_from_env()?;
+        Ok(Self {
+            db_path: db_path_from_env_or_default()?,
             port: parse_env_number("PORT", DEFAULT_PORT),
             max_paste_size: parse_env_number("MAX_PASTE_SIZE", DEFAULT_MAX_PASTE_SIZE),
             auto_save_interval: parse_env_number(
@@ -496,7 +448,7 @@ impl Config {
             ), // 2 seconds
             auto_backup: env_flag_enabled("AUTO_BACKUP"), // Default to false - backups should be explicit
             search_case_sensitive: env_flag_enabled("LOCALPASTE_SEARCH_CASE_SENSITIVE"),
-        }
+        })
     }
 
     /// Load configuration from environment variables in strict mode.
@@ -513,7 +465,7 @@ impl Config {
 
         // Validate snapshot interval envs during strict startup so malformed values
         // fail fast instead of surfacing later during write operations.
-        let _ = paste_version_interval_secs_from_env()?;
+        paste_version_interval_secs_from_env()?;
         let _ = paste_version_retention_limit_from_env()?;
 
         Ok(Self {
@@ -538,14 +490,12 @@ mod tests {
     use super::{
         api_addr_file_path_for_db_path, db_path_from_env_or_default, db_path_from_env_strict,
         env_flag_enabled, parse_bool_env, parse_bool_env_strict, parse_env_flag,
-        paste_version_interval_secs_from_env, paste_version_interval_secs_from_env_or_default,
-        paste_version_retention_limit_from_env, paste_version_retention_limit_from_env_or_default,
+        paste_version_interval_secs_from_env, paste_version_retention_limit_from_env,
         resolve_db_path_with_explicit_or_env, Config,
     };
     use crate::constants::{
         API_ADDR_FILE_NAME, DEFAULT_AUTO_SAVE_INTERVAL_MS, DEFAULT_MAX_PASTE_SIZE,
-        DEFAULT_PASTE_VERSION_INTERVAL_SECS, DEFAULT_PASTE_VERSION_RETENTION_LIMIT, DEFAULT_PORT,
-        MAX_PASTE_VERSION_RETENTION_LIMIT,
+        DEFAULT_PASTE_VERSION_INTERVAL_SECS, DEFAULT_PORT, MAX_PASTE_VERSION_RETENTION_LIMIT,
     };
     use crate::env::{env_lock, EnvGuard};
     use std::path::PathBuf;
@@ -580,7 +530,7 @@ mod tests {
         let _max = EnvGuard::set("MAX_PASTE_SIZE", "-1");
         let _interval = EnvGuard::set("AUTO_SAVE_INTERVAL", "wat");
 
-        let config = Config::from_env();
+        let config = Config::from_env().unwrap();
         assert_eq!(config.port, DEFAULT_PORT);
         assert_eq!(config.max_paste_size, DEFAULT_MAX_PASTE_SIZE);
         assert_eq!(config.auto_save_interval, DEFAULT_AUTO_SAVE_INTERVAL_MS);
@@ -604,7 +554,7 @@ mod tests {
         let _lock = env_lock().lock().expect("env lock");
         let _db_path = EnvGuard::set("DB_PATH", "   ");
 
-        let permissive = db_path_from_env_or_default();
+        let permissive = db_path_from_env_or_default().unwrap();
         assert!(
             !permissive.trim().is_empty(),
             "permissive path should not preserve an empty DB_PATH"
@@ -612,6 +562,52 @@ mod tests {
 
         let err = db_path_from_env_strict().expect_err("strict db path should reject blank");
         assert!(err.contains("DB_PATH"));
+
+        let _db_path = EnvGuard::set("DB_PATH", "~");
+        assert!(db_path_from_env_or_default()
+            .unwrap_err()
+            .contains("DB_PATH"));
+        assert!(db_path_from_env_strict().unwrap_err().contains("DB_PATH"));
+        assert!(
+            resolve_db_path_with_explicit_or_env(Some("~".into()), false)
+                .unwrap_err()
+                .contains("--db-path")
+        );
+    }
+
+    #[test]
+    fn store_path_settings_reject_literal_shell_syntax() {
+        let _lock = env_lock().lock().unwrap();
+        for value in ["\"/path with spaces/db\"", " '~/LocalPaste' "] {
+            let _path = EnvGuard::set("DB_PATH", value);
+            for result in [
+                db_path_from_env_or_default(),
+                db_path_from_env_strict(),
+                resolve_db_path_with_explicit_or_env(Some(value.into()), false),
+            ] {
+                assert!(result.unwrap_err().contains("literal surrounding quotes"));
+            }
+        }
+        for value in ["$HOME/x", "${HOME}/x", r"%USERPROFILE%\x", "$WORK_DIR"] {
+            let _path = EnvGuard::set("DB_PATH", value);
+            for result in [
+                db_path_from_env_or_default(),
+                db_path_from_env_strict(),
+                resolve_db_path_with_explicit_or_env(Some(value.into()), false),
+            ] {
+                assert!(result.unwrap_err().contains("unexpanded variable"));
+            }
+        }
+        for name in [
+            "LocalPaste user's data",
+            "data/$HOME",
+            "$5 folder",
+            "./$WORK_DIR",
+        ] {
+            let _path = EnvGuard::set("DB_PATH", name);
+            assert_eq!(db_path_from_env_or_default().unwrap(), name);
+            assert_eq!(db_path_from_env_strict().unwrap(), name);
+        }
     }
 
     #[test]
@@ -705,7 +701,7 @@ mod tests {
 
         for (value, expected) in values {
             let _flag = EnvGuard::set(key, value);
-            let config = Config::from_env();
+            let config = Config::from_env().unwrap();
             assert_eq!(read_value(&config), expected, "value: {value}");
         }
     }
@@ -727,113 +723,72 @@ mod tests {
     #[test]
     fn paste_version_interval_parsing_respects_strict_and_permissive_modes() {
         let _lock = env_lock().lock().expect("env lock");
-        let _primary = EnvGuard::remove("LOCALPASTE_VERSION_INTERVAL_SECS");
-        let _legacy = EnvGuard::remove("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS");
-        assert_eq!(
-            paste_version_interval_secs_from_env().expect("strict default interval"),
-            DEFAULT_PASTE_VERSION_INTERVAL_SECS
-        );
-        assert_eq!(
-            paste_version_interval_secs_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_INTERVAL_SECS
-        );
+        crate::test_support::with_db_init_test_lock(|| {
+            let _primary = EnvGuard::remove("LOCALPASTE_VERSION_INTERVAL_SECS");
+            let _legacy = EnvGuard::remove("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS");
+            let database_interval = || {
+                let (_dir, path) = crate::test_support::setup_temp_db_path("interval");
+                let db = crate::Database::new(&path).expect("open test database");
+                db.pastes.version_interval_secs()
+            };
+            for (primary, legacy, expected) in [
+                (None, None, None),
+                (None, Some("7"), Some(7)),
+                (Some("9"), Some("7"), Some(9)),
+                (Some("0"), None, Some(0)),
+            ] {
+                let _primary =
+                    primary.map(|value| EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", value));
+                let _legacy = legacy
+                    .map(|value| EnvGuard::set("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS", value));
+                assert_eq!(paste_version_interval_secs_from_env().unwrap(), expected);
+                assert_eq!(
+                    database_interval(),
+                    expected.unwrap_or(DEFAULT_PASTE_VERSION_INTERVAL_SECS)
+                );
+            }
 
-        let _legacy = EnvGuard::set("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS", "7");
-        assert_eq!(
-            paste_version_interval_secs_from_env().expect("strict legacy interval"),
-            7
-        );
-        assert_eq!(paste_version_interval_secs_from_env_or_default(), 7);
-        drop(_legacy);
-
-        let _primary = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "9");
-        let _legacy = EnvGuard::set("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS", "7");
-        assert_eq!(
-            paste_version_interval_secs_from_env().expect("strict primary interval"),
-            9
-        );
-        assert_eq!(paste_version_interval_secs_from_env_or_default(), 9);
-        drop(_primary);
-        drop(_legacy);
-
-        let _primary = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "0");
-        let err = paste_version_interval_secs_from_env().expect_err("strict zero should fail");
-        assert!(err.contains("LOCALPASTE_VERSION_INTERVAL_SECS"));
-        assert_eq!(
-            paste_version_interval_secs_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_INTERVAL_SECS
-        );
-        drop(_primary);
-
-        let _legacy = EnvGuard::set("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS", "not-a-number");
-        let err =
-            paste_version_interval_secs_from_env().expect_err("strict invalid legacy should fail");
-        assert!(err.contains("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS"));
-        assert_eq!(
-            paste_version_interval_secs_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_INTERVAL_SECS
-        );
+            let _legacy = EnvGuard::set("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS", "not-a-number");
+            let err = paste_version_interval_secs_from_env()
+                .expect_err("strict invalid legacy should fail");
+            assert!(err.contains("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS"));
+            assert_eq!(database_interval(), DEFAULT_PASTE_VERSION_INTERVAL_SECS);
+        });
     }
 
     #[test]
-    fn paste_version_retention_parsing_respects_strict_and_permissive_modes() {
+    fn paste_version_retention_parsing_preserves_history_unless_explicitly_limited() {
         let _lock = env_lock().lock().expect("env lock");
-        let _limit = EnvGuard::remove("LOCALPASTE_VERSION_RETENTION_LIMIT");
-        assert_eq!(
-            paste_version_retention_limit_from_env().expect("strict default retention"),
-            DEFAULT_PASTE_VERSION_RETENTION_LIMIT
-        );
-        assert_eq!(
-            paste_version_retention_limit_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_RETENTION_LIMIT
-        );
+        crate::test_support::with_db_init_test_lock(|| {
+            let _limit = EnvGuard::remove("LOCALPASTE_VERSION_RETENTION_LIMIT");
+            assert_eq!(
+                paste_version_retention_limit_from_env().expect("default retention"),
+                MAX_PASTE_VERSION_RETENTION_LIMIT
+            );
 
-        let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "25");
-        assert_eq!(
-            paste_version_retention_limit_from_env().expect("strict configured retention"),
-            25
-        );
-        assert_eq!(paste_version_retention_limit_from_env_or_default(), 25);
-        drop(_limit);
+            let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "25");
+            assert_eq!(
+                paste_version_retention_limit_from_env().expect("configured retention"),
+                25
+            );
+            drop(_limit);
 
-        let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "1");
-        assert_eq!(
-            paste_version_retention_limit_from_env().expect("strict minimum retention"),
-            1
-        );
-        assert_eq!(paste_version_retention_limit_from_env_or_default(), 1);
-        drop(_limit);
+            let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "1");
+            assert_eq!(
+                paste_version_retention_limit_from_env().expect("minimum retention"),
+                1
+            );
+            drop(_limit);
 
-        let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "0");
-        let err = paste_version_retention_limit_from_env()
-            .expect_err("strict zero retention should fail");
-        assert!(err.contains("LOCALPASTE_VERSION_RETENTION_LIMIT"));
-        assert_eq!(
-            paste_version_retention_limit_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_RETENTION_LIMIT
-        );
-        drop(_limit);
-
-        let over_max = (MAX_PASTE_VERSION_RETENTION_LIMIT + 1).to_string();
-        let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", over_max.as_str());
-        let err = paste_version_retention_limit_from_env()
-            .expect_err("strict over-max retention should fail");
-        assert!(err.contains("LOCALPASTE_VERSION_RETENTION_LIMIT"));
-        assert!(err.contains(&MAX_PASTE_VERSION_RETENTION_LIMIT.to_string()));
-        assert_eq!(
-            paste_version_retention_limit_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_RETENTION_LIMIT
-        );
-        drop(_limit);
-
-        let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", "not-a-number");
-        let err = paste_version_retention_limit_from_env()
-            .expect_err("strict invalid retention should fail");
-        assert!(err.contains("LOCALPASTE_VERSION_RETENTION_LIMIT"));
-        assert_eq!(
-            paste_version_retention_limit_from_env_or_default(),
-            DEFAULT_PASTE_VERSION_RETENTION_LIMIT
-        );
+            let over_max = (MAX_PASTE_VERSION_RETENTION_LIMIT + 1).to_string();
+            for invalid in ["0", over_max.as_str(), "not-a-number"] {
+                let _limit = EnvGuard::set("LOCALPASTE_VERSION_RETENTION_LIMIT", invalid);
+                for configuration in [Config::from_env(), Config::from_env_strict()] {
+                    let error = configuration.expect_err("invalid cap must not permit writes");
+                    assert!(error.contains("LOCALPASTE_VERSION_RETENTION_LIMIT"));
+                }
+            }
+        });
     }
 
     #[test]
@@ -853,7 +808,7 @@ mod tests {
     }
 
     #[test]
-    fn config_default_db_path_uses_platform_cache_location() {
+    fn config_default_db_path_uses_platform_data_location() {
         let _lock = env_lock().lock().expect("env lock");
         let _db_path = EnvGuard::remove("DB_PATH");
 
@@ -865,7 +820,10 @@ mod tests {
         #[cfg(target_os = "windows")]
         let _home = EnvGuard::remove("HOME");
         #[cfg(not(target_os = "windows"))]
-        let _home = EnvGuard::set("HOME", "/tmp/localpaste-home");
+        let home = tempfile::tempdir().unwrap();
+        #[cfg(not(target_os = "windows"))]
+        let _home = EnvGuard::set("HOME", home.path().to_str().unwrap());
+        let _xdg = EnvGuard::remove("XDG_DATA_HOME");
 
         let _userprofile = EnvGuard::remove("USERPROFILE");
         let _homedrive = EnvGuard::remove("HOMEDRIVE");
@@ -875,13 +833,14 @@ mod tests {
         let expected = PathBuf::from(r"C:\Users\tester\AppData\Local")
             .join("localpaste")
             .join("db");
-        #[cfg(not(target_os = "windows"))]
-        let expected = PathBuf::from("/tmp/localpaste-home")
-            .join(".cache")
-            .join("localpaste")
-            .join("db");
+        #[cfg(target_os = "macos")]
+        let expected = home
+            .path()
+            .join("Library/Application Support/io.github.pszemraj.localpaste/db");
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let expected = home.path().join(".local/share/localpaste/db");
 
-        let config = Config::from_env();
+        let config = Config::from_env().unwrap();
         assert_eq!(PathBuf::from(config.db_path), expected);
     }
 }

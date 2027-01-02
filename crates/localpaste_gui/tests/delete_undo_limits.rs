@@ -36,6 +36,7 @@ fn backend_delete_returns_undo_when_version_history_payload_exceeds_old_cap() {
                 folder_id: None,
                 tags: None,
             },
+            None,
         )
         .expect("update seed paste")
         .expect("paste should exist for update");
@@ -103,6 +104,7 @@ fn backend_delete_falls_back_without_undo_when_version_history_content_is_missin
                 folder_id: None,
                 tags: None,
             },
+            None,
         )
         .expect("update seed paste")
         .expect("paste should exist for update");

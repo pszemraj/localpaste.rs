@@ -61,13 +61,13 @@ mod model_tests {
     }
 
     #[test]
-    fn test_paste_new_stores_detected_language_as_locked() {
+    fn test_paste_new_stores_detected_language_in_auto_mode() {
         let paste = paste::Paste::new(
             "fn main() {\n    let greeting = \"hello from LocalPaste\";\n    println!(\"{greeting}\");\n}".to_string(),
             "rust".to_string(),
         );
         assert_eq!(paste.language.as_deref(), Some("rust"));
-        assert!(paste.language_is_manual);
+        assert!(!paste.language_is_manual);
     }
 
     #[test]
@@ -83,7 +83,7 @@ mod model_tests {
     }
 
     #[test]
-    fn test_auto_detect_language_requires_64_chars_and_3_non_blank_lines() {
+    fn test_auto_detect_language_requires_64_trimmed_chars() {
         use crate::detection::{auto_detect_language, detect_language};
         // A one-line Rust item whose string literal pads it to `len` characters.
         let rust_line = |len: usize, pad: char| {
@@ -98,12 +98,9 @@ mod model_tests {
         };
         for unresolved in [
             rust_line(63, 'x'),
-            rust_line(64, 'x'),
-            rust_line(128, 'x'),
             rust_block(63, 'x'),
             format!("\n  {}\t\n", rust_block(63, 'x')),
             rust_block(63, 'é'),
-            format!("{}\n\n  \n// second nonblank line", rust_line(64, 'x')),
             "fn main() {\n\n  \n    println!(\"hi\"); }".to_string(),
             "fn main() {\n    println!(\"hi\");\n}".to_string(),
         ] {
@@ -115,6 +112,9 @@ mod model_tests {
             assert_eq!(auto_detect_language(&unresolved), None, "{unresolved:?}");
         }
         for detected in [
+            rust_line(64, 'x'),
+            rust_line(128, 'x'),
+            format!("{}\n\n  \n// second nonblank line", rust_line(64, 'x')),
             rust_block(64, 'x'),
             rust_block(64, 'é'),
             format!("\n  {}\t\n", rust_block(64, 'x')),
@@ -282,6 +282,239 @@ mod model_tests {
         assert_eq!(manual_note.language.as_deref(), Some("markdown"));
         assert!(manual_note.language_is_manual);
         assert!(manual_note.is_markdown);
+    }
+
+    #[test]
+    fn auto_detection_distinguishes_research_notes_and_technical_formats() {
+        use crate::semantic::PasteKind;
+
+        for (content, language, kind) in [
+            (
+                "We implement a simple baseline first.\nThen we compare the variables across the final runs.\nPlease send me the validation results.",
+                None,
+                PasteKind::Document,
+            ),
+            (
+                "Hi Jordan, please change anything that reads oddly.\nIf we go ahead with your plan we can publish the interface this week.\nThanks again for the review.",
+                None,
+                PasteKind::Document,
+            ),
+            (
+                "lr=3e-4, bs=32\nThis was the setting for the initial comparison and should be included in the notes.\nWe need a new run before presenting these results.",
+                None,
+                PasteKind::Document,
+            ),
+            (
+                "LR=3e-4 worked best, with warmup of 500 steps and a batch size of 64",
+                None,
+                PasteKind::Document,
+            ),
+            (
+                "// We round the score before rendering so the display stays stable.\nconst score = Math.round(input);\nconsole.log(score);",
+                Some("javascript"),
+                PasteKind::Code,
+            ),
+            (
+                "# This prints a short confirmation message for the current deployment.\nprint('ready')",
+                Some("python"),
+                PasteKind::Code,
+            ),
+            (
+                "console.log(score);\n// The next step reads this score to compare the results.",
+                Some("javascript"),
+                PasteKind::Code,
+            ),
+            (
+                "-- This counts the rows available for the next scheduled run.\nSELECT COUNT(*) FROM samples;",
+                Some("sql"),
+                PasteKind::Code,
+            ),
+            (
+                "# Running the smoke test\nThis prints a confirmation message.\n\n```python\nprint('ready')\n```",
+                Some("markdown"),
+                PasteKind::Document,
+            ),
+            (
+                "<|im_start|>system\nRespond with a summary of the discussion.<|im_end|>\n<|im_start|>user\nWhat should we do next?<|im_end|>",
+                None,
+                PasteKind::Document,
+            ),
+            (
+                "step 100 | loss 2.345 | lr 3.0e-4\nstep 101 | loss 2.225 | lr 3.0e-4",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "{\"step\": 100, \"loss\": 2.345, \"lr\": 0.0003}\n{\"step\": 200, \"loss\": 1.901, \"lr\": 0.0002}\n",
+                Some("jsonl"),
+                PasteKind::Config,
+            ),
+            (
+                "{\"Step\": 123, \"Loss\": 0.485632, \"Acc\": 76.1241, \"Learning_Rate\": 0.00001}",
+                Some("json"),
+                PasteKind::Config,
+            ),
+            (
+                "{'step': 123, 'loss': 0.485632, 'acc': 76.1241, 'learning_rate': 0.00001}",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "step=100, train_loss=2.345, lr=3.0e-4\nstep=101, train_loss=2.225, lr=3.0e-4",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "step 45 loss 0.274 lr 0.0002\nstep: 46 loss: 0.262 lr: 0.0001\nstep: 47 loss: 0.259 lr: 0.0001",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Epoch 1/5 - loss: 0.71 - accuracy: 0.91\nEpoch 2/5 - loss: 0.66 - accuracy: 0.93",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Train Epoch: 1 [0/60000 (0%)]\tLoss: 2.3100\nTrain Epoch: 1 [640/60000 (1%)]\tLoss: 1.9354",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Step 45 loss 0.274 was the lowest value we saw while training the model.",
+                None,
+                PasteKind::Document,
+            ),
+            (
+                "Step 100/1000: loss=2.345, lr=3.0e-4\nStep 200/1000: loss=1.843, lr=2.7e-4",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "[rank0]: [Step 100/1000] train/loss=2.345 lr=3.0e-4\n[rank0]: [Step 200/1000] train/loss=1.843 lr=2.7e-4",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Epoch 1/3\n32/32 ━━━━━━━━━━━━━━━━━━━━ 1s 24ms/step - loss: 0.52 - accuracy: 0.79\nEpoch 2/3\n32/32 [=======================] - 0s 12ms/step - loss: 0.41 - accuracy: 0.83",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Training: 42%|████████     | 42/100 [00:01<00:02, 50.32it/s]\rTraining: 99%|████████████| 99/100 [00:02<00:00, 48.90it/s]",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Epoch 1/3\nThe loss improved faster after we changed the batch size.",
+                None,
+                PasteKind::Document,
+            ),
+            (
+                "Epoch: [1][250/500]\tTime 0.321 (0.324)\tData 0.006 (0.005)\tLoss 1.2345 (1.5678)\tAcc@1 67.188 (61.924)\nEpoch: [1][251/500]\tTime 0.324 (0.324)\tData 0.005 (0.005)\tLoss 1.2000 (1.5670)\tAcc@1 69.188 (62.024)",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "{'loss': 0.3638, 'grad_norm': 1.861, 'learning_rate': 0.000191, 'epoch': 1.02}\n{'loss': 0.2995, 'learning_rate': 0.000189, 'epoch': 1.04}",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "python3 -m venv .venv\npython3 train.py --config optim.yaml\nnvidia-smi",
+                Some("shell"),
+                PasteKind::Code,
+            ),
+            (
+                "pip install --index-url https://download.example.invalid/wheels example_project",
+                Some("shell"),
+                PasteKind::Code,
+            ),
+            (
+                "ssh -o UserKnownHostsFile=/tmp/example_known_hosts dev@remote.example.invalid",
+                Some("shell"),
+                PasteKind::Code,
+            ),
+            (
+                "Setup Instructions\n==================\n\n.. note::\n\n   This setting is read when the server starts.",
+                Some("rst"),
+                PasteKind::Document,
+            ),
+            (
+                "# Writing a note\n\nUse this example below.\n\n~~~rst\n\n.. note::\n\n   The flag is optional.\n~~~",
+                Some("markdown"),
+                PasteKind::Document,
+            ),
+            (
+                "interface Example { title: string; enabled: boolean; }\nlet fixture: string = `\n\n.. note::\n\n   The flag is optional.\n`;",
+                Some("typescript"),
+                PasteKind::Code,
+            ),
+            (
+                "DATABASE_URL=sqlite:///example.db my_program --write-to-directory ./output",
+                Some("shell"),
+                PasteKind::Code,
+            ),
+            (
+                "import json\nOPEN = \"<|im_start|>\"\nCLOSE = \"<|im_end|>\"\nprint(json.dumps([OPEN, \"system\", CLOSE]))",
+                Some("python"),
+                PasteKind::Code,
+            ),
+            (
+                "const open = \"[INST]\";\nconst close = \"[/INST]\";\nfunction format(prompt) {\n  return open + prompt + close;\n}\nconsole.log(format(\"dummy\"));",
+                Some("javascript"),
+                PasteKind::Code,
+            ),
+            (
+                "# Visualize the training curves\nimport pandas as pd\nframe = pd.read_csv(\"history.csv\")\nframe.plot()",
+                Some("python"),
+                PasteKind::Code,
+            ),
+            (
+                "[rank0]: Traceback (most recent call last):\n[rank0]:   File \"train.py\", line 34, in <module>\n[rank0]: ValueError: missing model",
+                Some("log"),
+                PasteKind::Log,
+            ),
+            (
+                "Model: the downstream system will be different\nI want to record what we learned during the run.",
+                None,
+                PasteKind::Document,
+            ),
+            (
+                "library(ggplot2)\nvalues <- data.frame(x = c(2, 3), y = c(5, 8))\nplot(values)",
+                Some("r"),
+                PasteKind::Code,
+            ),
+            (
+                "diff --git a/train.py b/train.py\n--- a/train.py\n+++ b/train.py\n@@ -1 +1 @@\n-print(1)\n+print(2)",
+                Some("diff"),
+                PasteKind::Document,
+            ),
+            (
+                "@article{smith2025,\n  title = {A comparative study of optimization},\n  author = {Smith},\n  year = {2025}\n}",
+                Some("bibtex"),
+                PasteKind::Document,
+            ),
+            (
+                "{\"cells\":[{\"cell_type\":\"code\",\"source\":[\"import pandas\"]}],\"nbformat\":4,\"metadata\":{}}",
+                Some("ipynb"),
+                PasteKind::Code,
+            ),
+        ] {
+            let paste = paste::Paste::new(content.into(), "fixture".into());
+            assert_eq!(paste.language.as_deref(), language, "{content}");
+            assert!(!paste.language_is_manual, "{content}");
+            assert_eq!(paste::PasteMeta::from(&paste).derived.kind, kind, "{content}");
+            if matches!(language, Some("json" | "jsonl")) {
+                // Older versions pinned training metrics as logs. Projection
+                // rebuilds should recover the kind without changing the label.
+                let mut pinned = paste;
+                pinned.language = Some("log".into());
+                pinned.language_is_manual = true;
+                let meta = paste::PasteMeta::from(&pinned);
+                assert_eq!(meta.language.as_deref(), Some("log"));
+                assert_eq!(meta.derived.kind, kind, "{content}");
+            }
+        }
     }
 
     #[test]

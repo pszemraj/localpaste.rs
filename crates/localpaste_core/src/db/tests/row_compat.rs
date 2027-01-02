@@ -5,11 +5,12 @@ use crate::db::{
     paste::{CURRENT_PASTES_META_SCHEMA_VERSION, META_SCHEMA_VERSION_KEY},
     tables::{PASTES, PASTES_BY_UPDATED, PASTES_META, PASTES_META_STATE},
 };
+use crate::models::paste::SearchScope;
 use crate::semantic::DerivedMeta;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 struct LegacyPasteForTest {
     id: String,
     name: String,
@@ -62,6 +63,40 @@ fn get_and_update_decode_legacy_paste_rows_without_manual_language_flag() {
         is_markdown: legacy.is_markdown,
     };
     let encoded_legacy = bincode::serialize(&legacy).expect("serialize legacy paste");
+    // Assignment scans must skip the body even in the older wire layout.
+    for folder in [None, Some("research".to_string())] {
+        let old = LegacyPasteForTest {
+            folder_id: folder.clone(),
+            ..legacy.clone()
+        };
+        let mut current = current_for_meta.clone();
+        current.folder_id = folder.clone();
+        current.language_is_manual = true;
+        for mut row in [
+            bincode::serialize(&old).unwrap(),
+            bincode::serialize(&current).unwrap(),
+        ] {
+            let body = row
+                .windows(legacy.content.len())
+                .position(|part| part == legacy.content.as_bytes())
+                .unwrap();
+            row[body] = 0xff;
+            let txn = db.db.begin_write().unwrap();
+            txn.open_table(PASTES)
+                .unwrap()
+                .insert(legacy.id.as_str(), row.as_slice())
+                .unwrap();
+            txn.commit().unwrap();
+            let mut assignments = Vec::new();
+            db.pastes
+                .scan_canonical_paste_folders(false, |id, value| {
+                    assignments.push((id.to_owned(), value.map(str::to_owned)));
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(assignments, [(legacy.id.clone(), folder.clone())]);
+        }
+    }
     let encoded_meta = bincode::serialize(&PasteMeta::from(&current_for_meta)).expect("meta");
     let recency_key = crate::db::paste::reverse_timestamp_key(now);
     let write_txn = db.db.begin_write().expect("begin write");
@@ -103,7 +138,7 @@ fn get_and_update_decode_legacy_paste_rows_without_manual_language_flag() {
         "update legacy paste",
     );
     assert_eq!(updated.language.as_deref(), Some("rust"));
-    assert!(updated.language_is_manual);
+    assert!(!updated.language_is_manual);
 }
 
 #[test]
@@ -156,7 +191,14 @@ fn list_and_search_meta_decode_legacy_projection_rows_without_derived_fields() {
 
     let searched = db
         .pastes
-        .search_meta("compat", 10, None, None)
+        .search_scoped_with_options(
+            "compat",
+            10,
+            None,
+            None,
+            SearchOptions::default(),
+            SearchScope::Metadata,
+        )
         .expect("search metadata");
     assert_eq!(
         searched.first().map(|meta| meta.id.as_str()),

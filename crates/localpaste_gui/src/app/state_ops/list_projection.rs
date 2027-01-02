@@ -80,6 +80,22 @@ impl LocalPasteApp {
         });
     }
 
+    /// Keeps a draft open when unchanged search criteria yield different rows after a refresh.
+    ///
+    /// # Returns
+    /// Whether automatic selection should leave the current editor and lock in place.
+    pub(super) fn keep_sidebar_draft_after_refresh(&self) -> bool {
+        self.selected_id.is_some()
+            && self.pending_selection_id.is_none()
+            && self.selected_paste.is_some()
+            && self.sidebar_rows_filter.as_ref().is_some_and(|filter| {
+                filter.query == self.search_query.trim()
+                    && filter.scope == self.search_scope
+                    && filter.collection == self.active_collection
+                    && filter.language == self.active_language_filter
+            })
+    }
+
     /// Drops cached result rows that no longer match collection or language filters.
     pub(super) fn retain_search_results_for_active_filters(&mut self) {
         let (today_local, week_cutoff_day, recent_cutoff) =
@@ -104,7 +120,19 @@ impl LocalPasteApp {
     /// the first remaining visible paste or clears a fully saved selection if
     /// none remain. Drafts and outstanding saves retain their editor and lock.
     pub(in crate::app) fn ensure_selection_after_list_update(&mut self) {
-        if self.selection_transition_block_reason().is_some() {
+        if self.creating_editor() || self.selection_transition_block_reason().is_some() {
+            return;
+        }
+        if self.pending_editor_open.as_ref().is_some_and(|opening| {
+            // The first list must still dispatch a remembered selection at
+            // startup, even when clipboard input is waiting for its body.
+            (opening.waiting_for_retry() || (self.selected_id.is_some() && opening.needs_replay()))
+                && opening.id().is_some_and(|id| {
+                    self.selected_id.as_deref() == Some(id)
+                        || self.pending_selection_id.as_deref() == Some(id)
+                })
+        }) {
+            // A refresh must not discard queued input or trigger an implicit retry.
             return;
         }
         if let Some(pending) = self.pending_selection_id.clone() {

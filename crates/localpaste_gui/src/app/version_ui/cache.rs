@@ -1,65 +1,72 @@
 //! Snapshot and diff-preview caches for detached version dialogs.
 
-use super::super::{highlight::hash_bytes, LocalPasteApp};
-use super::VersionUiState;
+use super::super::{editor::EditorLineIndex, LocalPasteApp};
 use crate::app::ui::diff_modal::{
     inline_diff_preview_from_response, InlineDiffPreview, MAX_INLINE_DIFF_BYTES,
 };
 use crate::backend::CoreCmd;
 use localpaste_core::diff::DiffResponse;
 
-/// Identity of the active editor snapshot held by the version dialogs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ActiveSnapshotCacheKey {
-    paste_id: String,
-    buffer_epoch: u64,
-    revision: u64,
-    text_len: usize,
+/// Text and line offsets used to paint a detached snapshot.
+#[derive(Debug, Clone, Default)]
+pub(in crate::app) struct SnapshotPreview {
+    key: Option<SnapshotKey>,
+    pub(in crate::app) text: String,
+    pub(in crate::app) lines: EditorLineIndex,
 }
 
-/// Identity of the loaded historical snapshot preview.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct HistoryPreviewCacheKey {
-    paste_id: String,
-    version_id_ms: u64,
-    len: usize,
+/// Selected source for a detached preview.
+#[derive(Clone, Copy)]
+pub(in crate::app) enum SnapshotSource {
+    WorkingCopy,
+    History,
 }
 
-/// Identity of the active left/right diff preview pair.
+/// Identity of the source text underlying a rendered preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DiffPreviewCacheKey {
-    lhs: ActiveSnapshotCacheKey,
-    rhs_paste_id: String,
-    rhs_content_len: usize,
-    rhs_content_hash: u64,
+pub(super) enum SnapshotKey {
+    WorkingCopy {
+        paste_id: String,
+        buffer_epoch: u64,
+        revision: u64,
+        text_len: usize,
+    },
+    History {
+        paste_id: String,
+        version_id_ms: u64,
+        len: usize,
+    },
 }
 
-impl VersionUiState {
-    /// Clears the cached active editor snapshot and its line index.
-    pub(super) fn clear_active_snapshot_cache(&mut self) {
-        self.active_snapshot_cache_key = None;
-        self.active_snapshot_cache_text.clear();
-        self.active_snapshot_preview_lines.reset();
+impl SnapshotPreview {
+    /// Clear the cache key, rendered text and line offsets together.
+    pub(super) fn clear(&mut self) {
+        self.key = None;
+        self.text.clear();
+        self.lines.reset();
     }
 
-    /// Clears the cached historical snapshot preview and its line index.
-    pub(super) fn clear_history_preview_cache(&mut self) {
-        self.history_preview_cache_key = None;
-        self.history_preview_text.clear();
-        self.history_preview_lines.reset();
+    fn sync(&mut self, key: Option<SnapshotKey>, text: impl FnOnce() -> String) -> bool {
+        let Some(key) = key else {
+            self.clear();
+            return false;
+        };
+        if self.key.as_ref() == Some(&key) {
+            return false;
+        }
+        self.text = text();
+        self.lines.rebuild(&self.text);
+        self.key = Some(key);
+        true
     }
+}
 
-    /// Clears the cached diff preview and its pending worker request.
-    pub(super) fn clear_diff_preview_cache(&mut self) {
-        self.diff_preview_cache_key = None;
-        self.diff_preview_pending_request_id = None;
-        self.diff_preview = None;
-    }
-
-    fn next_diff_preview_request_id(&mut self) -> u64 {
-        self.diff_preview_request_seq = self.diff_preview_request_seq.wrapping_add(1);
-        self.diff_preview_request_seq
-    }
+/// Current diff request and its cached output, invalidated together.
+#[derive(Debug, Clone, Default)]
+pub(in crate::app) struct DiffPreview {
+    key: Option<SnapshotKey>,
+    pending_request: Option<u64>,
+    pub(in crate::app) preview: Option<InlineDiffPreview>,
 }
 
 impl LocalPasteApp {
@@ -69,12 +76,13 @@ impl LocalPasteApp {
     /// Editor revisions cover incremental edits, but selection changes and load
     /// acks can replace the entire buffer while resetting revision counters.
     pub(in crate::app) fn bump_active_buffer_epoch(&mut self) {
+        self.queued_save = None;
         self.active_buffer_epoch = self.active_buffer_epoch.wrapping_add(1);
-        self.version_ui.clear_active_snapshot_cache();
+        self.version_ui.active_snapshot.clear();
     }
 
-    fn active_snapshot_cache_key(&self) -> Option<ActiveSnapshotCacheKey> {
-        Some(ActiveSnapshotCacheKey {
+    fn active_snapshot_cache_key(&self) -> Option<SnapshotKey> {
+        Some(SnapshotKey::WorkingCopy {
             paste_id: self.selected_id.clone()?,
             buffer_epoch: self.active_buffer_epoch,
             revision: self.active_revision(),
@@ -82,51 +90,34 @@ impl LocalPasteApp {
         })
     }
 
-    /// Refreshes the cached current editor snapshot only when the active buffer identity changes.
+    /// Refreshes a detached preview when the source snapshot changes.
+    ///
+    /// # Arguments
+    /// - `source`: Active working copy or a loaded historical snapshot.
     ///
     /// # Returns
-    /// `true` when a fresh owned snapshot had to be cloned from the editor buffer.
-    pub(in crate::app) fn sync_active_snapshot_cache(&mut self) -> bool {
-        let Some(cache_key) = self.active_snapshot_cache_key() else {
-            self.version_ui.clear_active_snapshot_cache();
-            return false;
-        };
-        if self.version_ui.active_snapshot_cache_key.as_ref() == Some(&cache_key) {
-            return false;
+    /// Whether the preview materialized a new copy of the source text.
+    pub(in crate::app) fn sync_snapshot_preview(&mut self, source: SnapshotSource) -> bool {
+        match source {
+            SnapshotSource::WorkingCopy => {
+                let key = self.active_snapshot_cache_key();
+                let buffer = &self.virtual_editor_buffer;
+                self.version_ui
+                    .active_snapshot
+                    .sync(key, || buffer.to_string())
+            }
+            SnapshotSource::History => {
+                let snapshot = self.version_ui.history_snapshot.as_ref();
+                let key = snapshot.map(|snapshot| SnapshotKey::History {
+                    paste_id: snapshot.paste_id.clone(),
+                    version_id_ms: snapshot.version_id_ms,
+                    len: snapshot.len,
+                });
+                self.version_ui.history_preview.sync(key, || {
+                    snapshot.map_or_else(String::new, |snapshot| snapshot.content.clone())
+                })
+            }
         }
-        self.version_ui.active_snapshot_cache_text = self.active_snapshot();
-        self.version_ui.active_snapshot_preview_lines.rebuild(
-            cache_key.revision,
-            self.version_ui.active_snapshot_cache_text.as_str(),
-        );
-        self.version_ui.active_snapshot_cache_key = Some(cache_key);
-        true
-    }
-
-    /// Refreshes the cached read-only history preview body for the selected stored snapshot.
-    ///
-    /// # Returns
-    /// `true` when the snapshot body had to be cloned into preview storage.
-    pub(in crate::app) fn sync_history_preview_cache(&mut self) -> bool {
-        let Some(snapshot) = self.version_ui.history_snapshot.as_ref() else {
-            self.version_ui.clear_history_preview_cache();
-            return false;
-        };
-        let cache_key = HistoryPreviewCacheKey {
-            paste_id: snapshot.paste_id.clone(),
-            version_id_ms: snapshot.version_id_ms,
-            len: snapshot.len,
-        };
-        if self.version_ui.history_preview_cache_key.as_ref() == Some(&cache_key) {
-            return false;
-        }
-        self.version_ui.history_preview_text = snapshot.content.clone();
-        self.version_ui.history_preview_lines.rebuild(
-            snapshot.version_id_ms,
-            self.version_ui.history_preview_text.as_str(),
-        );
-        self.version_ui.history_preview_cache_key = Some(cache_key);
-        true
     }
 
     /// Refreshes detached diff preview state when the left or right side changes.
@@ -139,69 +130,56 @@ impl LocalPasteApp {
     /// `true` when preview state changed or a fresh worker request was queued.
     pub(in crate::app) fn sync_diff_preview_cache(&mut self) -> bool {
         let Some(lhs_cache_key) = self.active_snapshot_cache_key() else {
-            self.version_ui.clear_active_snapshot_cache();
-            self.version_ui.clear_diff_preview_cache();
+            self.version_ui.active_snapshot.clear();
+            self.version_ui.diff = Default::default();
             return false;
         };
-        let Some(cache_key) =
-            self.version_ui
-                .diff_target_paste
-                .as_ref()
-                .map(|rhs| DiffPreviewCacheKey {
-                    lhs: lhs_cache_key,
-                    rhs_paste_id: rhs.id.clone(),
-                    rhs_content_len: rhs.content.len(),
-                    // Diff output depends on the exact right-hand content, not
-                    // on incidental metadata like timestamps.
-                    rhs_content_hash: hash_bytes(rhs.content.as_bytes()),
-                })
-        else {
-            self.version_ui.clear_diff_preview_cache();
+        let Some(rhs) = self.version_ui.diff_target_paste.as_ref() else {
+            self.version_ui.diff = Default::default();
             return false;
         };
-        if self.version_ui.diff_preview_cache_key.as_ref() == Some(&cache_key) {
+        // Loading a target clears the request and cached preview, so here only
+        // changes to the active snapshot can invalidate the current pair.
+        if self.version_ui.diff.key.as_ref() == Some(&lhs_cache_key) {
             return false;
         }
 
         let lhs_bytes = self.active_text_len_bytes();
-        let rhs_bytes = cache_key.rhs_content_len;
+        let rhs_bytes = rhs.content.len();
         if lhs_bytes.saturating_add(rhs_bytes) > MAX_INLINE_DIFF_BYTES {
-            self.version_ui.diff_preview = Some(InlineDiffPreview::TooLarge {
+            self.version_ui.diff.preview = Some(InlineDiffPreview::TooLarge {
                 lhs_bytes,
                 rhs_bytes,
             });
-            self.version_ui.diff_preview_cache_key = Some(cache_key);
-            self.version_ui.diff_preview_pending_request_id = None;
+            self.version_ui.diff.key = Some(lhs_cache_key);
+            self.version_ui.diff.pending_request = None;
             return true;
         }
 
-        if self.version_ui.diff_preview_pending_request_id.is_some() {
+        if self.version_ui.diff.pending_request.is_some() {
             return false;
         }
 
-        let _recomputed_snapshot = self.sync_active_snapshot_cache();
-        let Some(right_text) = self
-            .version_ui
-            .diff_target_paste
-            .as_ref()
-            .map(|rhs| rhs.content.clone())
-        else {
-            self.version_ui.clear_diff_preview_cache();
-            return false;
-        };
-        let request_id = self.version_ui.next_diff_preview_request_id();
+        let right_text = rhs.content.clone();
+        let buffer = &self.virtual_editor_buffer;
+        self.version_ui
+            .active_snapshot
+            .sync(Some(lhs_cache_key.clone()), || buffer.to_string());
+        self.version_ui.diff_preview_request_seq =
+            self.version_ui.diff_preview_request_seq.wrapping_add(1);
+        let request_id = self.version_ui.diff_preview_request_seq;
         if !self.dispatch_backend_cmd(CoreCmd::ComputeDiffPreview {
             request_id,
-            left_text: self.version_ui.active_snapshot_cache_text.clone(),
+            left_text: self.version_ui.active_snapshot.text.clone(),
             right_text,
         }) {
-            self.version_ui.clear_diff_preview_cache();
-            self.notify("Diff preview failed: backend unavailable.");
+            self.version_ui.diff = Default::default();
+            self.notify("Diff preview failed: backend unavailable.", None);
             return false;
         }
-        self.version_ui.diff_preview_cache_key = Some(cache_key);
-        self.version_ui.diff_preview_pending_request_id = Some(request_id);
-        self.version_ui.diff_preview = None;
+        self.version_ui.diff.key = Some(lhs_cache_key);
+        self.version_ui.diff.pending_request = Some(request_id);
+        self.version_ui.diff.preview = None;
         true
     }
 
@@ -218,10 +196,10 @@ impl LocalPasteApp {
         request_id: u64,
         diff: DiffResponse,
     ) {
-        if self.version_ui.diff_preview_pending_request_id != Some(request_id) {
+        if self.version_ui.diff.pending_request != Some(request_id) {
             return;
         }
-        self.version_ui.diff_preview_pending_request_id = None;
-        self.version_ui.diff_preview = Some(inline_diff_preview_from_response(diff));
+        self.version_ui.diff.pending_request = None;
+        self.version_ui.diff.preview = Some(inline_diff_preview_from_response(diff));
     }
 }

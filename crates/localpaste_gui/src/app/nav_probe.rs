@@ -21,6 +21,7 @@ pub(super) struct NavProbe {
     frame_index: u64,
     scenario: Option<String>,
     started_at: Instant,
+    native_paste_count: usize,
     current_raw_events: Vec<ProbeEvent>,
     current_candidate_commands_if_editor_focused: Vec<String>,
     focus_editor_until_acquired: bool,
@@ -63,11 +64,23 @@ impl NavProbe {
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
             started_at: Instant::now(),
+            native_paste_count: 0,
             current_raw_events: Vec::new(),
             current_candidate_commands_if_editor_focused: Vec::new(),
             focus_editor_until_acquired: env_truthy("LOCALPASTE_NAV_PROBE_FOCUS_EDITOR"),
             clear_selection_once: env_truthy("LOCALPASTE_NAV_PROBE_CLEAR_SELECTION"),
         })
+    }
+
+    /// Count clipboard arrivals before discovery can defer a payload or an append can consume it.
+    ///
+    /// # Arguments
+    /// - `events`: The unstaged batch on a visible frame.
+    pub(super) fn capture_native_pastes(&mut self, events: &[egui::Event]) {
+        self.native_paste_count = events
+            .iter()
+            .filter(|event| matches!(event, egui::Event::Paste(_)))
+            .count();
     }
 
     fn capture_begin_frame(&mut self, ctx: &egui::Context) {
@@ -111,6 +124,7 @@ struct NavProbeFrame {
     platform: &'static str,
     frame_index: u64,
     elapsed_ms: u128,
+    native_paste_count: usize,
     raw_events: Vec<ProbeEvent>,
     candidate_commands_if_editor_focused: Vec<String>,
     applied_commands: Vec<String>,
@@ -203,7 +217,7 @@ struct AppSnapshot {
 }
 
 impl LocalPasteApp {
-    /// Captures raw input and clears per-frame command state before UI code can consume keyboard events.
+    /// Captures the staged input slice and clears per-frame command state before UI dispatch.
     pub(super) fn nav_probe_begin_frame(&mut self, ctx: &egui::Context) {
         self.nav_probe_applied_commands.clear();
         // Wait for the persisted startup selection to finish loading, then expose
@@ -265,6 +279,8 @@ impl LocalPasteApp {
         let frame = self.build_nav_probe_frame(ctx);
         if let Some(probe) = self.nav_probe.as_mut() {
             probe.write_frame(&frame);
+            // Additional sizing passes render the same batch without new input.
+            probe.native_paste_count = 0;
         }
     }
 
@@ -302,13 +318,11 @@ impl LocalPasteApp {
         self.command_palette_open = false;
         self.properties_drawer_open = false;
         self.version_ui.history_modal_open = false;
-        self.version_ui.history_reset_confirm_open = false;
-        self.version_ui.history_reset_confirm_target = None;
+        self.version_ui.history_restore_confirm_open = false;
+        self.version_ui.history_restore_confirm_target = None;
         self.version_ui.diff_modal_open = false;
         self.version_ui.diff_query.clear();
-        self.version_ui.diff_target_id = None;
-        self.version_ui.diff_target_paste = None;
-        self.version_ui.diff_loading_target = false;
+        self.version_ui.clear_diff_target_state();
         self.reset_virtual_editor(text.as_str());
 
         if env_truthy("LOCALPASTE_NAV_PROBE_FOCUS_EDITOR") {
@@ -360,6 +374,7 @@ impl LocalPasteApp {
             platform: platform_name(),
             frame_index: probe.frame_index,
             elapsed_ms: probe.started_at.elapsed().as_millis(),
+            native_paste_count: probe.native_paste_count,
             raw_events: probe.current_raw_events.clone(),
             candidate_commands_if_editor_focused: probe
                 .current_candidate_commands_if_editor_focused
@@ -558,6 +573,7 @@ mod tests {
             platform: "macos",
             frame_index: 4,
             elapsed_ms: 12,
+            native_paste_count: 0,
             raw_events: vec![ProbeEvent {
                 kind: "key".to_string(),
                 key: Some("ArrowUp".to_string()),

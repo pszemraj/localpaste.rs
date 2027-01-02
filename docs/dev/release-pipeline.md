@@ -1,68 +1,88 @@
 # GUI Release Pipeline
 
-Artifact names and installation steps for users are in [GUI Releases](../release-gui.md).
+[GUI downloads and installation](../release-gui.md).
 
 ## Workflows
 
-[`release-gui.yml`](../../.github/workflows/release-gui.yml) builds and uploads artifacts when a GitHub Release is published or when started manually; the release tag must be a stable `vX.Y.Z`. It runs a server and CLI smoke test on Linux similar to the [devlog runbook](devlog.md#runtime-smoke-test-server-cli) (create, search, delete, and a second paste read back after a restart), then builds, packages, and checks the GUI on Windows, Linux, and macOS in parallel. A run that [publishes](#source-modes) then uploads the assets and a `checksums.sha256` file to the GitHub release for the tag, which needs all three platform jobs to succeed.
+[`release-gui.yml`](../../.github/workflows/release-gui.yml) runs on manual dispatch. It checks server and CLI operations and restart persistence on Linux, then packages and starts the GUI on three platforms in parallel. The [publish job](#source-modes) requires all three platform jobs to pass.
 
-[`workflow-lint.yml`](../../.github/workflows/workflow-lint.yml) runs `validate_workflow.py` (YAML, embedded shell, and release invariants such as job order, the platform matrix, and the macOS signing and WiX rules) plus the release helper tests, on pull requests that touch workflows or scripts and when started manually. The same commands are in the [validation loop](devlog.md#validation-loop) for local runs.
+[`rust-tests.yml`](../../.github/workflows/rust-tests.yml) runs a single Linux workspace test job on pull requests that touch Rust, its build inputs, or the configuration reference checked by the tests. It also runs on manual dispatch. It uses the pinned toolchain and runs `cargo test --locked --workspace --all-features`. New commits cancel superseded runs for the same pull request.
 
-Release builds do not run on PR merges, branch or tag pushes, draft saves, release-note edits, or a schedule. Publishing a saved draft triggers the build, just like publishing a new release directly. The run uses the workflow file from the tag's commit, so publishing a release whose tag points at a commit without the `release` trigger starts no build. The workflow validator rejects extra release-build triggers, including schedules and tag pushes.
+[`workflow-lint.yml`](../../.github/workflows/workflow-lint.yml) runs on pull requests that touch workflows, release helpers, or the [navigation probe contract and checker](gui-notes.md#navigation-probe). It also runs on manual dispatch. The job checks workflow syntax and invariants, runs the release helper tests, and validates the navigation contract without launching the GUI. Run the [same checks locally](devlog.md#validation-loop) before submission.
 
 ## Source modes
 
-A run packages either a release tag or the current commit.
+In `release_tag` mode the tag must be an existing stable `vX.Y.Z` that matches `[workspace.package].version` at the tagged commit. Manual input accepts the version with or without the leading `v`. The smoke and build jobs check out the tag's commit. Packaging helpers come from `github.workflow_sha`, so a manual retry from an updated branch can use fixed helpers with the same tagged source.
 
-In `release_tag` mode the tag must be a stable `vX.Y.Z` (the leading `v` is optional on manual input) that exists in the repository, and `[workspace.package].version` in the root `Cargo.toml` at that tag must equal it. The smoke and build jobs check out the tag's commit, so the Rust code, lockfile, and package templates match the tag exactly. Packaging helper scripts come from the workflow's own commit (`github.workflow_sha`), so a manual retry from an updated branch can apply packaging fixes to an existing tag without changing its source. A published release always uses this mode and uploads to that release.
+In `current_ref` mode the run builds packages from the selected commit and keeps them as workflow artifacts. Artifact names keep the full workspace version, including any prerelease and build metadata. The prepare script passes only its numeric `major.minor.patch` to WiX.
 
-In `current_ref` mode the run packages the commit it was started from and never publishes. The version comes from the workspace version, which may be a prerelease. Artifact names keep the full prerelease version, but the MSI uses only `major.minor.patch`, because WiX product versions cannot carry prerelease or build metadata.
-
-A manual run defaults to `current_ref` with `dry_run` enabled. To publish manually, choose `release_tag`, give an existing stable tag, and set `dry_run` to false.
+Manual runs default to `current_ref` with `dry_run` enabled. To publish, select `release_tag`, enter the tag and disable `dry_run`. The publish job requires an existing draft release.
 
 ## Cutting a release
 
-1. Set `[workspace.package].version` in the root `Cargo.toml` to the release version, build once so `Cargo.lock` records it (release builds use `--locked`), and merge both. The workflow rejects a tag that disagrees with the version.
-2. Optionally rehearse: start `release-gui` manually on the branch with the defaults. The packages are kept as workflow artifacts for one day. A rehearsal catches packaging failures before the release is public.
-3. In GitHub Releases, choose **Draft a new release**, select or create the tag `vX.Y.Z` on the merged release commit, and write the release notes. You can save the draft and return to it later without starting a build.
-4. Click **Publish release**. This starts the build; on success the same release holds the three packages, the three archives, and `checksums.sha256`. The workflow preserves your release notes and appends only the macOS note below.
+1. Set the workspace version in [`Cargo.toml`](../../Cargo.toml), build once to record it in [`Cargo.lock`](../../Cargo.lock), and merge both. Release builds use `--locked`.
+2. [Verify a hosted rehearsal](#verify-a-hosted-rehearsal) on the branch before tagging.
+3. Create and push the tag `vX.Y.Z` on the merged release commit. In GitHub Releases, choose **Draft a new release**, select that tag and save the draft with the release notes. When pasting [release notes](../releases/v0.5.3.md) into GitHub, replace relative links with permalinks to the tagged files.
+4. Dispatch `release-gui` from the branch with the current workflow, using the [publish settings](#source-modes). The publish job verifies that the installer and archive for each platform are present, nonempty and match that platform's manifest for the tag. It uploads those assets and `checksums.sha256` to the draft before making it public.
 
-Re-running the workflow for a tag replaces assets that have the same names.
+If the build, verification or upload fails, the draft remains private. Merge workflow or helper fixes and retry using the same tag. If the workflow artifacts expire, start a fresh run to rebuild every platform. A retry replaces same-named draft assets. Rust source fixes need a new version.
 
-If the build fails after publishing, the release stays public without assets. When the fix belongs in the workflow or its helper scripts, merge it, then start `release-gui` manually in `release_tag` mode for the same tag with `dry_run` off: the run builds the tagged source with the fixed helpers and uploads to the existing release. A fix to the Rust source needs a new version.
+### Verify a hosted rehearsal
+
+Dispatch `release-gui` on the branch containing the workflow changes with the [default inputs](#source-modes). Check that the smoke job and all packaging jobs succeed. Download and verify the artifacts within one day. Replace `<run-id>` and `<resolved-tag>` with the run ID and the packaging tag in the workflow summary.
+
+```bash
+rehearsal=$(mktemp -d) &&
+  gh run download "<run-id>" --pattern 'release-assets-*' --dir "$rehearsal/downloads" &&
+  python3 .github/scripts/release_gui_assets.py --tag "<resolved-tag>" --downloads "$rehearsal/downloads" --destination "$rehearsal/verified"
+```
 
 ## Packaging
 
-Each platform job builds `localpaste-gui` in release mode and stages it as `localpaste` (`localpaste.exe` on Windows) next to the `LICENSE`. `release_gui_prepare.py` writes the effective packager config from `packaging/<platform>/packager.json` with the release version filled in, and `cargo-packager` produces the MSI, AppImage, or DMG and app bundle from it. `release_gui_collect.py` then names the assets, adds the ZIP or tarball of the staged binary (the app bundle on macOS), and the job uploads them.
+Each job builds `localpaste-gui` in release mode. The prepare helper stages it as `localpaste` (`localpaste.exe` on Windows) beside the license and fills the release version into the platform's packager config. After `cargo-packager` builds the installer, the collect helper creates the archive and assigns the [release asset names](../release-gui.md).
 
-Before upload the job checks its package: the MSI must contain `localpaste.exe` and its required Microsoft C++ runtime DLLs together after administrative extraction, the AppImage must report its runtime version and extract, and the DMG must pass `hdiutil verify`, plus a signature check of the app inside the DMG when the build is signed.
+The [notice generator](../../.github/scripts/release_notices.py) collects license texts and source links for the target's locked GUI dependencies. It includes the bundled font licenses from LocalPaste and egui, the Oniguruma license from `onig_sys`, and ONNX Runtime's upstream license and notices. The installer and archive both carry `THIRD-PARTY-NOTICES.txt`.
 
-Windows binaries require the Microsoft C++ runtime used by ONNX Runtime. The prepare helper finds the x64 redistributable through `VCToolsRedistDir` or the installed Visual Studio C++ tools, stages its DLLs beside the executable, and maps them into the MSI's install directory. The ZIP contains the same DLLs. Both helpers reject a payload missing `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, or `vcruntime140_1.dll`.
+Before upload, the Windows job uses administrative extraction to check that the MSI places `localpaste.exe` beside the required runtime DLLs. The Linux job checks the AppImage runtime version, the extracted executable and the desktop entry. The macOS job verifies the DMG image and checks signing when enabled. Each runner launches the packaged payload with a disposable store, waits for a GUI frame and an embedded API response, and then verifies that the process stays alive and the API still responds after two seconds. Linux uses Xvfb.
 
-Windows packaging needs a WiX 3 toolchain. `release_gui_prepare.py` finds an installed one and asserts its major version, and the workflow installs WiX 3.14.1 from Chocolatey when no WiX 3 installation is found. That installation is only a preflight: `cargo-packager` ignores it and downloads its own WiX 3.11.2 into `WixTools` under `<cache-dir>/.cargo-packager`, as the pinned version's [WiX code](https://github.com/crabnebula-dev/cargo-packager/blob/cargo-packager-v0.11.8/crates/packager/src/package/wix/mod.rs) shows.
+Look in `dist/stage/<asset-suffix>` for the inputs, `dist/packager/<asset-suffix>` for packager output, and `dist/release/<asset-suffix>` for collected assets. The workflow summary lists the source commit, resolved version, and packager outputs to help match a failure to the relevant files.
+
+Use the [Windows installer taskbar check](gui-notes.md#windows-installer-taskbar-check) for Start menu launching, pinning, and upgrades.
+
+Windows binaries require the Microsoft C++ runtime used by ONNX Runtime. The prepare helper finds the x64 redistributable through `VCToolsRedistDir` or the installed Visual Studio C++ tools, stages its DLLs beside the executable, and maps them into the MSI's install directory. The ZIP contains the same DLLs. Discovery and collection both require nonempty copies of `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll`, and `vcruntime140_1.dll`.
+
+The workflow probes a local WiX installation and falls back to WiX 3.14.1 from Chocolatey. The prepare helper searches for a compatible WiX 3 installation during preflight. The [pinned `cargo-packager`](https://github.com/crabnebula-dev/cargo-packager/blob/cargo-packager-v0.11.8/crates/packager/src/package/wix/mod.rs) builds the MSI using WiX 3.11.2 from `.cargo-packager/WixTools` in the system cache.
 
 ## macOS signing and notarization
 
-Unsigned, unnotarized macOS releases are the intentional default. Apple credentials are optional, and their absence does not block packaging or publishing. The [Gatekeeper instructions](../release-gui.md#macos-gatekeeper) cover opening these builds.
+Both source modes enable signing when all six repository secrets are set. The effective config uses `APPLE_SIGNING_IDENTITY` for `macos.signingIdentity`. The other five secrets reach cargo-packager through these environment variables.
 
-Signing runs only when all of these repository secrets are set: `APPLE_SIGNING_CERT_BASE64`, `APPLE_SIGNING_CERT_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`. With them, the effective config sets `macos.signingIdentity` and the workflow passes credentials to cargo-packager using its `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_PASSWORD`, and `APPLE_TEAM_ID` environment variables. The packager signs, notarizes, and staples the app before putting it in the DMG, then signs the DMG. The workflow notarizes and staples the DMG and verifies the signature and staple of the app inside it. It never modifies the app after assembling the DMG. Without all six secrets, a `release_tag` run still publishes the macOS artifacts unsigned and unnotarized, and a `current_ref` run builds them unsigned.
+| Repository secret | Packager environment variable |
+| --- | --- |
+| `APPLE_SIGNING_CERT_BASE64` | `APPLE_CERTIFICATE` |
+| `APPLE_SIGNING_CERT_PASSWORD` | `APPLE_CERTIFICATE_PASSWORD` |
+| `APPLE_ID` | `APPLE_ID` |
+| `APPLE_APP_SPECIFIC_PASSWORD` | `APPLE_PASSWORD` |
+| `APPLE_TEAM_ID` | `APPLE_TEAM_ID` |
 
-When a release contains a DMG and the six secrets are not all set, the publish job adds a GitHub `TIP` alert to the release body after uploading assets. It explains installing the app, removing only `com.apple.quarantine` from the installed app or the downloaded DMG, and using Open Anyway. These commands match [GUI Releases](../release-gui.md#macos-gatekeeper). Reruns update the marked alert or replace the old generated paragraph while preserving authored release notes. If reading or updating the release body fails, the step reports a warning and the release remains successful; asset upload failures still fail the job.
+The packager signs, notarizes, and staples the app before putting it in the DMG, then signs the DMG. The workflow notarizes and staples the DMG and verifies the signature and staple of the mounted app. The mounted app stays unchanged.
+
+Without all six secrets, packaging and publication can proceed unsigned. After uploading an unsigned DMG to the draft, the publish job adds the [Gatekeeper instructions](../release-gui.md#macos-gatekeeper) to the release notes. A rerun updates only the generated instructions. Release-note errors produce a warning.
 
 ## Integrity controls
 
-The workflows default to a read-only token, and only the publish job has `contents: write`. Every action is pinned to a full commit SHA with a trailing comment naming its release or branch, and `validate_workflow.py` rejects unpinned ones. `release-gui.yml` pins the Rust toolchain and `cargo-packager` versions; the toolchain is also pinned in `rust-toolchain.toml`, so change the two together.
+The workflows default to a read-only token, and only the publish job has `contents: write`. Every action is pinned to a full commit SHA with a trailing comment naming its release or branch, and `validate_workflow.py` rejects unpinned ones. Keep the Rust versions in `release-gui.yml` and `rust-tests.yml` aligned with `rust-toolchain.toml`. The release workflow also pins `cargo-packager`.
 
 ## Where to change what
 
 | To change | Edit |
 | --- | --- |
-| Runners, targets, job order, publishing, WiX installation | `.github/workflows/release-gui.yml` |
-| Pinned toolchain and `cargo-packager` versions | `release-gui.yml`, `rust-toolchain.toml` |
-| Package formats, product name, identifier, minimum macOS version | `packaging/<platform>/packager.json` |
-| Version injection, staging, WiX version check | `.github/scripts/release_gui_prepare.py` |
-| Microsoft C++ redistributable discovery and required DLLs | `.github/scripts/release_windows_runtime.py` |
-| App icons | `assets/icons/desktop_icon.png` (Linux, and the source of the macOS `.icns` generated in the workflow), `packaging/windows/localpaste.ico` (also embedded in the executable by `crates/localpaste_gui/build.rs`) |
-| Asset names and archive contents | `.github/scripts/release_gui_collect.py` |
-| Tag and version rules | `.github/scripts/release_versioning.py`, `normalize_release_tag.sh`, `normalize_packaging_tag.py`, `workspace_version.sh` |
-| Invariants enforced on pull requests | `.github/scripts/validate_workflow.py` |
+| Runners, targets, job order, publishing, WiX installation | [Release workflow](../../.github/workflows/release-gui.yml) |
+| Pinned toolchain and `cargo-packager` versions | [Release workflow](../../.github/workflows/release-gui.yml), [Rust toolchain](../../rust-toolchain.toml) |
+| Package formats, product name, identifier, minimum macOS version | [Windows](../../packaging/windows/packager.json), [Linux](../../packaging/linux/packager.json), and [macOS](../../packaging/macos/packager.json) package configs |
+| Version injection, staging, WiX version check | [Prepare helper](../../.github/scripts/release_gui_prepare.py) |
+| Microsoft C++ redistributable discovery and required DLLs | [Windows runtime helper](../../.github/scripts/release_windows_runtime.py) |
+| App icons | [Linux icon and macOS icon source](../../assets/icons/desktop_icon.png), [Windows icon](../../packaging/windows/localpaste.ico) embedded by [the GUI build script](../../crates/localpaste_gui/build.rs) |
+| Asset names and archive contents | [Collect helper](../../.github/scripts/release_gui_collect.py) |
+| Tag and version rules | [Version helpers](../../.github/scripts/release_versioning.py), [release tag](../../.github/scripts/normalize_release_tag.sh), [packaging tag](../../.github/scripts/normalize_packaging_tag.py), and [workspace version](../../.github/scripts/workspace_version.sh) |
+| Invariants enforced on pull requests | [Workflow validator](../../.github/scripts/validate_workflow.py) |

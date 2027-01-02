@@ -30,7 +30,10 @@ impl LocalPasteApp {
             .show(ctx, |ui| {
                 ui.set_max_width(360.0);
                 ui.vertical(|ui| {
-                    for toast in &self.toasts {
+                    for toast in &mut self.toasts {
+                        toast
+                            .expires_at
+                            .get_or_insert_with(|| Instant::now() + TOAST_TTL);
                         egui::Frame::popup(ui.style())
                             .fill(COLOR_BG_SECONDARY)
                             .stroke(egui::Stroke::new(1.0, COLOR_BORDER))

@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 #[path = "shared/cli_parsers.rs"]
 mod cli_parsers;
 use cli_parsers::parse_positive_usize;
+#[path = "shared/rust_sources.rs"]
+mod rust_sources;
+use rust_sources::{collect_rust_files, normalize_path, resolve_scan_root};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -71,25 +74,10 @@ fn run(args: Args) -> Result<(), String> {
         return Err("--warn-lines must be less than or equal to --max-lines".to_string());
     }
 
-    let current_dir = std::env::current_dir().map_err(|err| err.to_string())?;
-    let root = current_dir.join(&args.root);
-    if !root.exists() {
-        return Err(format!(
-            "scan root does not exist: {}",
-            normalize_path(&args.root)
-        ));
-    }
-    if !root.is_dir() {
-        return Err(format!(
-            "scan root must be a directory: {}",
-            normalize_path(&args.root)
-        ));
-    }
+    let (current_dir, root) = resolve_scan_root(&args.root)?;
 
     let exception_map = load_exception_map(&current_dir, &args.exceptions_file)?;
-    let mut files = Vec::new();
-    collect_rs_files(&root, &mut files)?;
-    files.sort();
+    let files = collect_rust_files(&root, &[])?;
 
     let mut stats = Vec::with_capacity(files.len());
     let mut referenced_exception_paths = HashSet::new();
@@ -254,31 +242,6 @@ fn load_exception_map(
     }
 
     Ok(map)
-}
-
-fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let entries = fs::read_dir(dir)
-        .map_err(|err| format!("failed reading directory {}: {}", normalize_path(dir), err))?;
-    for entry in entries {
-        let entry = entry.map_err(|err| err.to_string())?;
-        let path = entry.path();
-        let metadata = entry
-            .metadata()
-            .map_err(|err| format!("failed reading metadata {}: {}", normalize_path(&path), err))?;
-        if metadata.is_dir() {
-            collect_rs_files(path.as_path(), out)?;
-            continue;
-        }
-        if metadata.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
-            out.push(path);
-        }
-    }
-    Ok(())
-}
-
-fn normalize_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    normalize_slashes(raw.as_ref())
 }
 
 fn normalize_slashes(path: &str) -> String {

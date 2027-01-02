@@ -36,6 +36,42 @@ fn delete_selected_with_dirty_content_saves_before_delete() {
 }
 
 #[test]
+fn selected_delete_freezes_edits_until_the_worker_replies() {
+    for dirty in [false, true] {
+        let (mut h, _events) = make_app_with_event_tx();
+        let app = &mut h.app;
+        let ctx = egui::Context::default();
+        app.focus_editor_next = true;
+        run_discovery_frame_once(app, &ctx, vec![]);
+        if dirty {
+            app.mark_dirty();
+        }
+        app.delete_selected();
+        if dirty {
+            assert!(matches!(
+                recv_cmd(&h.cmd_rx),
+                CoreCmd::UpdatePasteVirtual { .. }
+            ));
+            app.apply_event(CoreEvent::PasteSaved {
+                paste: app.selected_paste.clone().unwrap(),
+            });
+        }
+        assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::DeletePaste { .. }));
+        run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("lost".into())]);
+        assert_eq!(app.active_snapshot(), "content");
+        assert_eq!(app.draft_status(), SaveStatus::Saved);
+        app.delete_selected();
+        assert!(h.cmd_rx.is_empty());
+        app.apply_event(CoreEvent::PasteDeleteFailed {
+            id: "alpha".into(),
+            message: "delete failed".into(),
+        });
+        run_discovery_frame_once(app, &ctx, vec![egui::Event::Text("kept".into())]);
+        assert_eq!(app.active_snapshot(), "keptcontent");
+    }
+}
+
+#[test]
 fn delete_selected_with_dirty_metadata_saves_before_delete() {
     let mut harness = make_app();
     harness.app.metadata_dirty = true;
@@ -209,7 +245,7 @@ fn palette_delete_selected_uses_deferred_save_but_nonselected_delete_is_immediat
     selected
         .app
         .apply_event(CoreEvent::PasteSaved { paste: saved });
-    assert!(selected.app.picker_delete_transition_active());
+    assert!(selected.app.selected_delete_transition_active());
     assert!(selected
         .cmd_rx
         .try_iter()
@@ -296,7 +332,7 @@ fn selected_picker_delete_owns_escape_before_ack_and_replacement_load() {
         recv_cmd(&harness.cmd_rx),
         CoreCmd::DeletePaste { id } if id == "alpha"
     ));
-    assert!(harness.app.picker_delete_transition_active());
+    assert!(harness.app.selected_delete_transition_active());
     harness.app.delete_selected();
     harness.app.create_new_paste();
     assert!(
@@ -343,7 +379,7 @@ fn selected_picker_delete_owns_escape_before_ack_and_replacement_load() {
         })
         .expect("adjacent paste load");
     assert_eq!(harness.app.selected_id.as_deref(), Some("beta"));
-    assert!(harness.app.picker_delete_transition_active());
+    assert!(harness.app.selected_delete_transition_active());
 
     run_full_update(
         &mut harness.app,
@@ -363,7 +399,7 @@ fn selected_picker_delete_owns_escape_before_ack_and_replacement_load() {
         paste: beta,
         selection_epoch: replacement_epoch,
     });
-    assert!(!harness.app.picker_delete_transition_active());
+    assert!(!harness.app.selected_delete_transition_active());
     assert!(harness.app.paste_picker_open);
     run_full_update(
         &mut harness.app,
@@ -384,13 +420,13 @@ fn selected_picker_delete_missing_ack_releases_ownership_fence() {
         recv_cmd(&harness.cmd_rx),
         CoreCmd::DeletePaste { id } if id == "alpha"
     ));
-    assert!(harness.app.picker_delete_transition_active());
+    assert!(harness.app.selected_delete_transition_active());
 
     harness
         .app
         .apply_event(CoreEvent::PasteMissing { id: "alpha".into() });
 
-    assert!(!harness.app.picker_delete_transition_active());
+    assert!(!harness.app.selected_delete_transition_active());
     assert!(harness.app.selected_id.is_none());
     assert!(harness.app.all_pastes.is_empty());
     run_full_update(
@@ -439,7 +475,7 @@ fn selected_picker_delete_stale_missing_does_not_release_replacement_fence() {
         selection_epoch: dying_epoch,
     });
 
-    assert!(harness.app.picker_delete_transition_active());
+    assert!(harness.app.selected_delete_transition_active());
     assert_eq!(harness.app.selected_id.as_deref(), Some("beta"));
     assert!(!harness.app.select_paste("gamma".into()));
     let mut beta = Paste::new("beta body".into(), "Beta".into());
@@ -448,7 +484,7 @@ fn selected_picker_delete_stale_missing_does_not_release_replacement_fence() {
         paste: beta,
         selection_epoch: replacement_epoch,
     });
-    assert!(!harness.app.picker_delete_transition_active());
+    assert!(!harness.app.selected_delete_transition_active());
     assert_eq!(harness.app.active_snapshot(), "beta body");
 }
 
@@ -478,7 +514,7 @@ fn selected_picker_delete_ignores_a_dying_paste_load_before_delete_ack() {
     });
 
     assert!(
-        harness.app.picker_delete_transition_active(),
+        harness.app.selected_delete_transition_active(),
         "a load reply for the paste being deleted must not release deletion ownership"
     );
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
@@ -488,7 +524,7 @@ fn selected_picker_delete_ignores_a_dying_paste_load_before_delete_ack() {
         undo_token: None,
     });
     assert_eq!(harness.app.selected_id.as_deref(), Some("beta"));
-    assert!(harness.app.picker_delete_transition_active());
+    assert!(harness.app.selected_delete_transition_active());
     assert!(harness
         .cmd_rx
         .try_iter()
@@ -518,7 +554,7 @@ fn selected_picker_delete_prefers_the_selection_queued_before_delete() {
     harness
         .app
         .send_palette_delete(&egui::Context::default(), "alpha".into());
-    assert!(harness.app.picker_delete_transition_active());
+    assert!(harness.app.selected_delete_transition_active());
     assert_eq!(harness.app.pending_selection_id.as_deref(), Some("gamma"));
 
     let mut saved = Paste::new("dirty alpha".into(), "Alpha".into());
@@ -549,7 +585,7 @@ fn selected_picker_delete_prefers_the_selection_queued_before_delete() {
         })
         .expect("queued user selection should become the replacement load");
     assert_eq!(harness.app.selected_id.as_deref(), Some("gamma"));
-    assert!(harness.app.picker_delete_transition_active());
+    assert!(harness.app.selected_delete_transition_active());
 
     let mut gamma = Paste::new("gamma body".into(), "Gamma".into());
     gamma.id = "gamma".into();
@@ -557,7 +593,7 @@ fn selected_picker_delete_prefers_the_selection_queued_before_delete() {
         paste: gamma,
         selection_epoch: replacement_epoch,
     });
-    assert!(!harness.app.picker_delete_transition_active());
+    assert!(!harness.app.selected_delete_transition_active());
     assert_eq!(harness.app.selected_id.as_deref(), Some("gamma"));
     assert_eq!(harness.app.active_snapshot(), "gamma body");
 }
@@ -585,7 +621,7 @@ fn command_v_during_selected_picker_delete_pastes_into_query_without_blocked_sta
     );
 
     assert_eq!(harness.app.paste_picker_query, "query paste");
-    assert!(harness.app.picker_delete_transition_active());
+    assert!(harness.app.selected_delete_transition_active());
     assert!(harness.app.status.is_none());
     assert!(!harness
         .cmd_rx
@@ -609,7 +645,7 @@ fn selected_picker_delete_failure_releases_ownership_fence() {
         message: "Delete failed: locked.".into(),
     });
 
-    assert!(!harness.app.picker_delete_transition_active());
+    assert!(!harness.app.selected_delete_transition_active());
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     run_full_update(
         &mut harness.app,
@@ -631,7 +667,7 @@ fn selected_picker_delete_immediate_dispatch_failure_does_not_start_a_fence() {
         .app
         .send_palette_delete(&egui::Context::default(), "alpha".into());
 
-    assert!(!harness.app.picker_delete_transition_active());
+    assert!(!harness.app.selected_delete_transition_active());
     assert!(harness.app.paste_picker_open);
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     assert_eq!(
@@ -657,7 +693,7 @@ fn selected_picker_delete_dispatch_failure_after_save_releases_ownership_fence()
         recv_cmd(&harness.cmd_rx),
         CoreCmd::UpdatePasteVirtual { .. }
     ));
-    assert!(harness.app.picker_delete_transition_active());
+    assert!(harness.app.selected_delete_transition_active());
     let (_replacement_tx, replacement_rx) = unbounded();
     let live_rx = std::mem::replace(&mut harness.cmd_rx, replacement_rx);
     drop(live_rx);
@@ -669,7 +705,7 @@ fn selected_picker_delete_dispatch_failure_after_save_releases_ownership_fence()
         .apply_event(CoreEvent::PasteSaved { paste: saved });
 
     assert!(harness.app.pending_delete_id.is_none());
-    assert!(!harness.app.picker_delete_transition_active());
+    assert!(!harness.app.selected_delete_transition_active());
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
 }
 
@@ -683,7 +719,7 @@ fn selected_picker_delete_failed_save_requeue_releases_ownership_fence() {
     harness
         .app
         .send_palette_delete(&egui::Context::default(), "alpha".into());
-    assert!(harness.app.picker_delete_transition_active());
+    assert!(harness.app.selected_delete_transition_active());
     assert_eq!(harness.app.pending_delete_id.as_deref(), Some("alpha"));
 
     let (_replacement_tx, replacement_rx) = unbounded();
@@ -697,7 +733,7 @@ fn selected_picker_delete_failed_save_requeue_releases_ownership_fence() {
         .apply_event(CoreEvent::PasteSaved { paste: stale_saved });
 
     assert!(harness.app.pending_delete_id.is_none());
-    assert!(!harness.app.picker_delete_transition_active());
+    assert!(!harness.app.selected_delete_transition_active());
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     assert_eq!(harness.app.active_snapshot(), "newer local edit");
     assert_eq!(harness.app.save_status, SaveStatus::Dirty);
@@ -724,7 +760,7 @@ fn selected_picker_replacement_dispatch_failure_releases_ownership_fence() {
         .app
         .send_palette_delete(&egui::Context::default(), "alpha".into());
     assert!(matches!(recv_cmd(&harness.cmd_rx), CoreCmd::DeletePaste { id } if id == "alpha"));
-    assert!(harness.app.picker_delete_transition_active());
+    assert!(harness.app.selected_delete_transition_active());
 
     let (_replacement_tx, replacement_rx) = unbounded();
     let live_rx = std::mem::replace(&mut harness.cmd_rx, replacement_rx);
@@ -734,7 +770,7 @@ fn selected_picker_replacement_dispatch_failure_releases_ownership_fence() {
         undo_token: None,
     });
 
-    assert!(!harness.app.picker_delete_transition_active());
+    assert!(!harness.app.selected_delete_transition_active());
     assert!(harness.app.paste_picker_open);
     assert!(harness.app.selected_id.is_none());
     assert_eq!(harness.app.active_snapshot(), "");
@@ -775,7 +811,7 @@ fn selected_picker_replacement_load_failure_releases_ownership_fence() {
         message: "Load failed: disk error.".into(),
     });
 
-    assert!(!harness.app.picker_delete_transition_active());
+    assert!(!harness.app.selected_delete_transition_active());
     assert!(harness.app.paste_picker_open);
     run_full_update(
         &mut harness.app,
@@ -806,7 +842,7 @@ fn save_error_cancels_pending_delete_and_preserves_dirty_selected_state() {
     });
 
     assert!(harness.app.pending_delete_id.is_none());
-    assert!(!harness.app.picker_delete_transition_active());
+    assert!(!harness.app.selected_delete_transition_active());
     assert!(matches!(harness.app.save_status, SaveStatus::Dirty));
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     assert!(matches!(
@@ -836,7 +872,7 @@ fn metadata_save_error_cancels_pending_delete_and_preserves_dirty_selected_state
     });
 
     assert!(harness.app.pending_delete_id.is_none());
-    assert!(!harness.app.picker_delete_transition_active());
+    assert!(!harness.app.selected_delete_transition_active());
     assert!(harness.app.metadata_dirty);
     assert!(!harness.app.metadata_save_in_flight);
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));

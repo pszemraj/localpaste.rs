@@ -1,62 +1,122 @@
 //! Paste HTTP handlers.
 
 use super::deprecation::maybe_with_folder_deprecation_headers;
-use super::normalize::normalize_optional_for_update;
 use crate::{error::HttpError, models::paste::*, naming, AppError, AppState};
 use axum::{
+    body::Bytes,
     extract::{Path, Query, State},
     http::HeaderValue,
     response::Response,
     Json,
 };
+use localpaste_core::constants::{
+    MAX_PASTE_LIST_PAGE_SIZE, PASTE_LIST_NEXT_CURSOR_HEADER, PASTE_LIST_PAGINATION_HEADER,
+    PASTE_LIST_PAGINATION_VERSION,
+};
 use localpaste_core::detection::auto_detect_language;
 use localpaste_core::diff::{DiffRequest, DiffResponse, EqualResponse};
-use localpaste_core::folder_ops::map_missing_folder_for_optional_request;
+use localpaste_core::folder_ops::map_missing_folder_for_request;
 use localpaste_core::text::normalize_optional_nonempty;
 use localpaste_core::validation::ensure_paste_content_size;
 
 const RESPONSE_SHAPE_HEADER: &str = "x-localpaste-response-shape";
 const META_RESPONSE_SHAPE: &str = "meta-only";
+const MAX_PASTE_NAME_BYTES: usize = 1024;
 
-fn with_meta_only_response_shape(mut response: Response) -> Response {
-    response.headers_mut().insert(
-        RESPONSE_SHAPE_HEADER,
-        HeaderValue::from_static(META_RESPONSE_SHAPE),
-    );
-    response
-}
-
-fn normalized_limit(limit: Option<usize>) -> usize {
-    limit.unwrap_or(50).min(100)
-}
-
-fn normalize_folder_filter_for_query(folder_id: Option<String>) -> (Option<String>, bool) {
-    let normalized = normalize_optional_nonempty(folder_id);
-    let used = normalized.is_some();
-    (normalized, used)
-}
-
-fn normalize_search_filters_for_query(
-    query: &SearchQuery,
-) -> (usize, Option<String>, Option<String>, bool) {
-    let limit = normalized_limit(query.limit);
-    let normalized_language = normalize_optional_nonempty(query.language.clone());
-    let (normalized_folder_id, folder_filter_used) =
-        normalize_folder_filter_for_query(query.folder_id.clone());
-    (
-        limit,
-        normalized_folder_id,
-        normalized_language,
-        folder_filter_used,
-    )
-}
-
-fn with_folder_metadata_response(response: Response, include_meta_shape_header: bool) -> Response {
-    if include_meta_shape_header {
-        with_meta_only_response_shape(response)
-    } else {
-        response
+fn validate_optional_name(name: Option<&str>) -> Result<(), AppError> {
+    if name.is_some_and(|name| name.len() > MAX_PASTE_NAME_BYTES) {
+        return Err(AppError::BadRequest(format!(
+            "Paste name exceeds {MAX_PASTE_NAME_BYTES} UTF-8 bytes"
+        )));
     }
+    Ok(())
+}
+
+fn parse_list_cursor(cursor: &str) -> Result<(u64, &str), AppError> {
+    cursor
+        .split_once(':')
+        .and_then(|(millis, id)| {
+            let millis = millis.parse().ok()?;
+            (!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_graphic()))
+                .then_some((millis, id))
+        })
+        .ok_or_else(|| AppError::BadRequest("Invalid paste list cursor".into()))
+}
+
+enum MetadataQuery {
+    List(ListQuery),
+    Search(SearchQuery, SearchScope),
+}
+
+fn metadata_response(
+    state: &AppState,
+    mut query: MetadataQuery,
+    route_hint: &'static str,
+    include_meta_shape_header: bool,
+) -> Result<Response, HttpError> {
+    let (limit, folder) = match &mut query {
+        MetadataQuery::List(q) => (q.limit, q.folder_id.take()),
+        MetadataQuery::Search(q, _) => (q.limit, q.folder_id.take()),
+    };
+    let limit = limit.unwrap_or(50).min(MAX_PASTE_LIST_PAGE_SIZE);
+    let folder = normalize_optional_nonempty(folder);
+    let folder_filter_used = folder.is_some();
+    let paginated = matches!(&query, MetadataQuery::List(_));
+    let mut has_next_page = false;
+    let mut items = match query {
+        MetadataQuery::List(q) => {
+            let cursor = q.cursor.as_deref().map(parse_list_cursor).transpose()?;
+            // Read one extra row so an exact final page needs no empty follow-up.
+            let fetch_limit = if limit == 0 { 0 } else { limit + 1 };
+            let rows = state
+                .db
+                .pastes
+                .list_meta_after(fetch_limit, folder, cursor)?;
+            has_next_page = rows.len() > limit;
+            rows
+        }
+        MetadataQuery::Search(q, scope) => state.db.pastes.search_scoped_with_options(
+            &q.q,
+            limit,
+            folder,
+            normalize_optional_nonempty(q.language),
+            SearchOptions {
+                case_sensitive: q
+                    .case_sensitive
+                    .unwrap_or(state.config.search_case_sensitive),
+            },
+            scope,
+        )?,
+    };
+    items.truncate(limit);
+    let next_cursor = if has_next_page {
+        items.last().and_then(|last| {
+            let millis = last.updated_at.timestamp_millis().max(0);
+            HeaderValue::from_str(&format!("{millis}:{}", last.id)).ok()
+        })
+    } else {
+        None
+    };
+    let mut response =
+        maybe_with_folder_deprecation_headers(Json(items), folder_filter_used, route_hint);
+    if paginated {
+        response.headers_mut().insert(
+            PASTE_LIST_PAGINATION_HEADER,
+            HeaderValue::from_static(PASTE_LIST_PAGINATION_VERSION),
+        );
+    }
+    if let Some(next_cursor) = next_cursor {
+        response
+            .headers_mut()
+            .insert(PASTE_LIST_NEXT_CURSOR_HEADER, next_cursor);
+    }
+    if include_meta_shape_header {
+        response.headers_mut().insert(
+            RESPONSE_SHAPE_HEADER,
+            HeaderValue::from_static(META_RESPONSE_SHAPE),
+        );
+    }
+    Ok(response)
 }
 
 /// Builds create-time language state from API payload semantics.
@@ -66,122 +126,21 @@ fn with_folder_metadata_response(response: Response, include_meta_shape_header: 
 /// - `language_is_manual: Some(false)` without `language` is an API opt-in to
 ///   start unresolved auto mode (`language = None`), deferring detection until a
 ///   later content edit.
-/// - omitted `language_is_manual` follows default create behavior: detect now
-///   and lock when detection resolves a concrete language. Content below the
-///   auto-detection minimum stays unresolved until a later content edit.
+/// - omitted `language_is_manual` detects now and retains auto mode so
+///   subsequent content edits can refine the classification.
 fn build_paste_for_create(
     content: String,
     name: String,
     language: Option<String>,
-    language_is_manual: Option<bool>,
+    manual: Option<bool>,
+    detect: impl FnOnce(&str) -> Option<String>,
 ) -> Paste {
-    build_paste_for_create_with_detector(
-        content,
-        name,
-        language,
-        language_is_manual,
-        auto_detect_language,
-    )
-}
-
-fn build_paste_for_create_with_detector<F>(
-    content: String,
-    name: String,
-    language: Option<String>,
-    language_is_manual: Option<bool>,
-    detect: F,
-) -> Paste
-where
-    F: FnOnce(&str) -> Option<String>,
-{
-    if let Some(language) = language {
-        return Paste::new_with_language(
-            content,
-            name,
-            Some(language),
-            language_is_manual.unwrap_or(true),
-        );
-    }
-
-    if language_is_manual == Some(false) {
-        // API-only explicit auto mode intentionally starts unresolved and defers
-        // detector work until a later content edit.
-        return Paste::new_with_language(content, name, None, false);
-    }
-
-    let detected = detect(content.as_str());
-    let mut inferred =
-        Paste::new_with_language(content, name, detected.clone(), detected.is_some());
-    if let Some(is_manual) = language_is_manual {
-        inferred.language_is_manual = is_manual;
-    }
-    inferred
-}
-
-fn list_meta_response(
-    state: &AppState,
-    query: ListQuery,
-    route_hint: &'static str,
-    include_meta_shape_header: bool,
-) -> Result<Response, HttpError> {
-    let limit = normalized_limit(query.limit);
-    let (normalized_folder_id, folder_filter_used) =
-        normalize_folder_filter_for_query(query.folder_id);
-    let items = state.db.pastes.list_meta(limit, normalized_folder_id)?;
-    let response =
-        maybe_with_folder_deprecation_headers(Json(items), folder_filter_used, route_hint);
-    Ok(with_folder_metadata_response(
-        response,
-        include_meta_shape_header,
-    ))
-}
-
-#[derive(Clone, Copy)]
-enum SearchMode {
-    Canonical,
-    MetaOnly,
-}
-
-fn search_meta_response(
-    state: &AppState,
-    query: SearchQuery,
-    mode: SearchMode,
-    route_hint: &'static str,
-    include_meta_shape_header: bool,
-) -> Result<Response, HttpError> {
-    let (limit, normalized_folder_id, normalized_language, folder_filter_used) =
-        normalize_search_filters_for_query(&query);
-    let options = SearchOptions {
-        case_sensitive: query
-            .case_sensitive
-            .unwrap_or(state.config.search_case_sensitive),
+    let (language, manual) = match (language, manual) {
+        (Some(label), pinned) => (Some(label), pinned.unwrap_or(true)),
+        (None, Some(false)) => (None, false),
+        (None, pinned) => (detect(&content), pinned.unwrap_or(false)),
     };
-    let items = match mode {
-        SearchMode::Canonical => {
-            // Preserve content-match semantics from canonical search while returning
-            // metadata rows to avoid large full-content responses.
-            state.db.pastes.search_with_options(
-                &query.q,
-                limit,
-                normalized_folder_id,
-                normalized_language,
-                options,
-            )?
-        }
-        SearchMode::MetaOnly => state.db.pastes.search_meta_with_options(
-            &query.q,
-            limit,
-            normalized_folder_id,
-            normalized_language,
-            options,
-        )?,
-    };
-    let response =
-        maybe_with_folder_deprecation_headers(Json(items), folder_filter_used, route_hint);
-    Ok(with_folder_metadata_response(
-        response,
-        include_meta_shape_header,
-    ))
+    Paste::new_with_language(content, name, language, manual)
 }
 
 fn compare_pastes_json<T, F>(
@@ -194,6 +153,16 @@ where
 {
     let response = compare(state.db.as_ref(), &req)?.ok_or(AppError::NotFound)?;
     Ok(Json(response))
+}
+
+fn committed_paste_response(
+    state: &AppState,
+    paste: Paste,
+    folder_field_used: bool,
+    route: &str,
+) -> Response {
+    state.notify_api_mutation();
+    maybe_with_folder_deprecation_headers(Json(paste), folder_field_used, route)
 }
 
 /// Create a new paste.
@@ -211,41 +180,38 @@ pub async fn create_paste(
     State(state): State<AppState>,
     Json(req): Json<CreatePasteRequest>,
 ) -> Result<Response, HttpError> {
-    let folder_field_used = req.folder_id.is_some();
     let CreatePasteRequest {
         content,
+        name,
         language,
         language_is_manual,
         folder_id,
         tags,
-        name,
     } = req;
-    let normalized_folder_id = normalize_optional_nonempty(folder_id);
-
     ensure_paste_content_size(&content, state.config.max_paste_size)?;
-
+    validate_optional_name(name.as_deref())?;
     let name = name.unwrap_or_else(naming::generate_name);
-    let mut paste = build_paste_for_create(content, name, language, language_is_manual);
+    let mut paste = build_paste_for_create(
+        content,
+        name,
+        language,
+        language_is_manual,
+        auto_detect_language,
+    );
+    paste.tags = tags.unwrap_or_default();
+    let folder_field_used = folder_id.is_some();
+    paste.folder_id = normalize_optional_nonempty(folder_id);
+    match paste.folder_id.as_deref() {
+        Some(folder) => {
+            crate::db::TransactionOps::create_paste_with_folder(&state.db, &paste, folder)
+                .map_err(|err| map_missing_folder_for_request(err, folder, "Folder"))
+        }
+        None => state.db.pastes.create(&paste),
+    }?;
 
-    if let Some(ref folder_id) = normalized_folder_id {
-        paste.folder_id = Some(folder_id.clone());
-    }
-
-    if let Some(tags) = tags {
-        paste.tags = tags;
-    }
-
-    // Use transaction-like operation for atomic folder count update
-    if let Some(ref folder_id) = paste.folder_id {
-        crate::db::TransactionOps::create_paste_with_folder(&state.db, &paste, folder_id).map_err(
-            |err| map_missing_folder_for_optional_request(err, Some(folder_id.as_str()), "Folder"),
-        )?;
-    } else {
-        state.db.pastes.create(&paste)?;
-    }
-
-    Ok(maybe_with_folder_deprecation_headers(
-        Json(paste),
+    Ok(committed_paste_response(
+        &state,
+        paste,
         folder_field_used,
         "POST /api/paste with folder_id",
     ))
@@ -323,6 +289,74 @@ pub async fn get_paste_version(
     Ok(Json(snapshot))
 }
 
+/// Restore a snapshot and archive the outgoing head under normal retention.
+///
+/// # Arguments
+/// - `state`: Application state.
+/// - `id`: Paste identifier from the path.
+/// - `version_id_ms`: Target version id from the path.
+///
+/// # Returns
+/// Updated canonical paste row as JSON.
+///
+/// # Errors
+/// Returns an error if paste/version does not exist, is locked, or restore fails.
+pub async fn restore_paste_version(
+    State(state): State<AppState>,
+    Path((id, version_id_ms)): Path<(String, u64)>,
+) -> Result<Json<Paste>, HttpError> {
+    with_version_mutation(&state, &id, || {
+        state
+            .db
+            .pastes
+            .restore_version(&id, version_id_ms, state.config.max_paste_size, None)
+    })
+}
+
+/// Apply either history operation under the same edit lock as other API writes.
+fn with_version_mutation(
+    state: &AppState,
+    id: &str,
+    apply: impl FnOnce() -> Result<Option<Paste>, AppError>,
+) -> Result<Json<Paste>, HttpError> {
+    let paste = {
+        let _mutation_guard = crate::locks::acquire_paste_mutation_guard(
+            state.locks.as_ref(),
+            id,
+            "Paste is currently open for editing.",
+            None,
+        )?;
+        apply()?.ok_or(AppError::NotFound)?
+    };
+    state.notify_api_mutation();
+    Ok(Json(paste))
+}
+
+/// Preview the snapshot removal count for a hard reset.
+///
+/// # Arguments
+/// - `state`: Application state.
+/// - `id`: Paste identifier from the path.
+/// - `version_id_ms`: Target version id from the path.
+///
+/// # Returns
+/// A JSON object containing the current `snapshots_to_remove` count.
+///
+/// # Errors
+/// Returns an error if the paste or version is missing, the snapshot exceeds the
+/// current size limit, or storage fails.
+pub async fn preview_reset_hard_paste_version(
+    State(state): State<AppState>,
+    Path((id, version_id_ms)): Path<(String, u64)>,
+) -> Result<Json<serde_json::Value>, HttpError> {
+    let count = state
+        .db
+        .pastes
+        .preview_hard_reset(&id, version_id_ms, state.config.max_paste_size)?
+        .ok_or(AppError::NotFound)?;
+    Ok(Json(serde_json::json!({ "snapshots_to_remove": count })))
+}
+
 /// Reset current paste content to a historical version and prune newer versions.
 ///
 /// # Arguments
@@ -339,18 +373,12 @@ pub async fn reset_hard_paste_version(
     State(state): State<AppState>,
     Path((id, version_id_ms)): Path<(String, u64)>,
 ) -> Result<Json<Paste>, HttpError> {
-    let _mutation_guard = crate::locks::acquire_paste_mutation_guard(
-        state.locks.as_ref(),
-        id.as_str(),
-        "Paste is currently open for editing.",
-        None,
-    )?;
-    let paste = state
-        .db
-        .pastes
-        .reset_hard_to_version(id.as_str(), version_id_ms, state.config.max_paste_size)?
-        .ok_or(AppError::NotFound)?;
-    Ok(Json(paste))
+    with_version_mutation(&state, &id, || {
+        state
+            .db
+            .pastes
+            .reset_hard_to_version(&id, version_id_ms, state.config.max_paste_size)
+    })
 }
 
 /// Duplicate a historical version into a new paste.
@@ -359,21 +387,33 @@ pub async fn reset_hard_paste_version(
 /// - `state`: Application state.
 /// - `id`: Source paste identifier.
 /// - `version_id_ms`: Source version id.
-/// - `req`: Optional naming override for the duplicate.
+/// - `body`: Empty or a JSON object with an optional naming override.
 ///
 /// # Returns
 /// Newly created paste as JSON.
 ///
 /// # Errors
-/// Returns an error if paste/version does not exist or creation fails.
+/// Returns an error for an invalid body, a missing paste or version, or a failed write.
 pub async fn duplicate_paste_version(
     State(state): State<AppState>,
     Path((id, version_id_ms)): Path<(String, u64)>,
-    payload: Option<Json<DuplicateVersionRequest>>,
+    body: Bytes,
 ) -> Result<Json<Paste>, HttpError> {
-    let req = payload
-        .map(|Json(req)| req)
-        .unwrap_or(DuplicateVersionRequest { name: None });
+    // Option<Json<_>> also treats a rejected payload as an absent body.
+    let name = if body.is_empty() {
+        None
+    } else {
+        // Derived struct deserialization also accepts positional arrays.
+        if body.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+            return Err(
+                AppError::BadRequest("Duplicate request must be a JSON object".into()).into(),
+            );
+        }
+        serde_json::from_slice::<DuplicateVersionRequest>(&body)
+            .map_err(|err| AppError::BadRequest(format!("Invalid duplicate request: {err}")))?
+            .name
+    };
+    validate_optional_name(name.as_deref())?;
     let paste = state
         .db
         .pastes
@@ -381,9 +421,10 @@ pub async fn duplicate_paste_version(
             id.as_str(),
             version_id_ms,
             state.config.max_paste_size,
-            req.name,
+            name,
         )?
         .ok_or(AppError::NotFound)?;
+    state.notify_api_mutation();
     Ok(Json(paste))
 }
 
@@ -438,55 +479,21 @@ pub async fn equal_pastes(
 pub async fn update_paste(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(mut req): Json<UpdatePasteRequest>,
+    Json(req): Json<UpdatePasteRequest>,
 ) -> Result<Response, HttpError> {
     let folder_field_used = req.folder_id.is_some();
-    req.folder_id = normalize_optional_for_update(req.folder_id);
+    validate_optional_name(req.name.as_deref())?;
 
     if let Some(ref content) = req.content {
         ensure_paste_content_size(content, state.config.max_paste_size)?;
     }
 
-    let updated = if req.folder_id.is_some() {
-        let (folder_guard, _mutation_guard) = crate::locks::acquire_folder_scoped_mutation_guards(
-            state.db.as_ref(),
-            state.locks.as_ref(),
-            &id,
-            "Paste is currently open for editing.",
-            None,
-        )?;
-        let new_folder_id =
-            req.folder_id
-                .clone()
-                .and_then(|f| if f.is_empty() { None } else { Some(f) });
+    let updated = crate::locks::update_paste_guarded(&state.db, &state.locks, &id, req, None)?
+        .ok_or(AppError::NotFound)?;
 
-        crate::db::TransactionOps::move_paste_between_folders_locked(
-            &state.db,
-            &folder_guard,
-            &id,
-            new_folder_id.as_deref(),
-            req,
-        )
-        .map_err(|err| {
-            map_missing_folder_for_optional_request(err, new_folder_id.as_deref(), "Folder")
-        })?
-        .ok_or(AppError::NotFound)?
-    } else {
-        let _mutation_guard = crate::locks::acquire_paste_mutation_guard(
-            state.locks.as_ref(),
-            &id,
-            "Paste is currently open for editing.",
-            None,
-        )?;
-        state
-            .db
-            .pastes
-            .update(&id, req)?
-            .ok_or(AppError::NotFound)?
-    };
-
-    Ok(maybe_with_folder_deprecation_headers(
-        Json(updated),
+    Ok(committed_paste_response(
+        &state,
+        updated,
         folder_field_used,
         "PUT /api/paste/:id with folder_id",
     ))
@@ -507,17 +514,19 @@ pub async fn delete_paste(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, HttpError> {
-    let (folder_guard, _mutation_guard) = crate::locks::acquire_folder_scoped_mutation_guards(
-        state.db.as_ref(),
-        state.locks.as_ref(),
-        &id,
-        "Paste is currently open for editing.",
-        None,
-    )?;
-    let deleted =
-        crate::db::TransactionOps::delete_paste_with_folder_locked(&state.db, &folder_guard, &id)?;
+    let deleted = {
+        let (folder_guard, _mutation_guard) = crate::locks::acquire_folder_scoped_mutation_guards(
+            state.db.as_ref(),
+            state.locks.as_ref(),
+            &id,
+            "Paste is currently open for editing.",
+            None,
+        )?;
+        state.db.pastes.delete(&id, Some(&folder_guard))?
+    };
 
     if deleted {
+        state.notify_api_mutation();
         Ok(Json(serde_json::json!({ "success": true })))
     } else {
         Err(AppError::NotFound.into())
@@ -540,7 +549,12 @@ pub async fn list_pastes(
     Query(query): Query<ListQuery>,
 ) -> Result<Response, HttpError> {
     // This route intentionally returns metadata only to cap payload size.
-    list_meta_response(&state, query, "GET /api/pastes?folder_id=...", true)
+    metadata_response(
+        &state,
+        MetadataQuery::List(query),
+        "GET /api/pastes?folder_id=...",
+        true,
+    )
 }
 
 /// List paste metadata with optional filters.
@@ -558,7 +572,12 @@ pub async fn list_pastes_meta(
     State(state): State<AppState>,
     Query(query): Query<ListQuery>,
 ) -> Result<Response, HttpError> {
-    list_meta_response(&state, query, "GET /api/pastes/meta?folder_id=...", false)
+    metadata_response(
+        &state,
+        MetadataQuery::List(query),
+        "GET /api/pastes/meta?folder_id=...",
+        false,
+    )
 }
 
 /// Search pastes by query.
@@ -576,10 +595,9 @@ pub async fn search_pastes(
     State(state): State<AppState>,
     Query(query): Query<SearchQuery>,
 ) -> Result<Response, HttpError> {
-    search_meta_response(
+    metadata_response(
         &state,
-        query,
-        SearchMode::Canonical,
+        MetadataQuery::Search(query, SearchScope::All),
         "GET /api/search?folder_id=...",
         true,
     )
@@ -602,10 +620,9 @@ pub async fn search_pastes_meta(
     State(state): State<AppState>,
     Query(query): Query<SearchQuery>,
 ) -> Result<Response, HttpError> {
-    search_meta_response(
+    metadata_response(
         &state,
-        query,
-        SearchMode::MetaOnly,
+        MetadataQuery::Search(query, SearchScope::Metadata),
         "GET /api/search/meta?folder_id=...",
         false,
     )
@@ -613,7 +630,7 @@ pub async fn search_pastes_meta(
 
 #[cfg(test)]
 mod tests {
-    use super::build_paste_for_create_with_detector;
+    use super::build_paste_for_create;
     use crate::{db::TransactionOps, AppState, Config, Database};
     use localpaste_core::models::{folder::Folder, paste::Paste};
     use std::sync::mpsc;
@@ -679,7 +696,7 @@ mod tests {
         while Instant::now() < deadline {
             let guard = state
                 .locks
-                .begin_batch_mutation([paste_id.as_str()])
+                .begin_mutation([paste_id.as_str()], None)
                 .expect(
                     "folder delete should reserve affected ids while mutation waits on folder lock",
                 );
@@ -698,7 +715,7 @@ mod tests {
 
     #[test]
     fn explicit_auto_mode_create_skips_initial_detection() {
-        let paste = build_paste_for_create_with_detector(
+        let paste = build_paste_for_create(
             "fn main() { println!(\"hello\"); }".to_string(),
             "auto".to_string(),
             None,

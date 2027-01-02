@@ -96,6 +96,29 @@ fn backend_command_dispatch_arms_bounded_event_polling() {
 }
 
 #[test]
+fn sidebar_resends_canceled_search_when_edit_is_undone_during_debounce() {
+    let mut harness = make_app();
+    let app = &mut harness.app;
+    app.set_search_query("abc".into());
+    app.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+    app.maybe_dispatch_search(SearchSurface::Sidebar);
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::SearchPastes { .. }
+    ));
+
+    // Cancellation suppresses the first reply. The new request must not wait for it.
+    app.set_search_query("abcd".into());
+    app.set_search_query("abc".into());
+    app.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
+    app.maybe_dispatch_search(SearchSurface::Sidebar);
+    assert!(matches!(
+        harness.cmd_rx.try_recv(),
+        Ok(CoreCmd::SearchPastes { query, .. }) if query == "abc"
+    ));
+}
+
+#[test]
 fn sidebar_search_resends_a_query_whose_reply_arrived_while_it_was_edited() {
     for failed in [false, true] {
         let mut harness = make_app();
@@ -103,7 +126,7 @@ fn sidebar_search_resends_a_query_whose_reply_arrived_while_it_was_edited() {
         let send = |app: &mut LocalPasteApp, query: &str| {
             app.set_search_query(query.into());
             app.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-            app.maybe_dispatch_search();
+            app.maybe_dispatch_search(SearchSurface::Sidebar);
         };
         let reply = |query: &str| {
             let (collection, scope) = (SidebarCollection::All, SearchScope::All);
@@ -154,20 +177,6 @@ fn sidebar_search_resends_a_query_whose_reply_arrived_while_it_was_edited() {
     }
 }
 
-/// Runs full update frames until egui's start-up repaints and fade-ins drain.
-///
-/// # Returns
-/// The repaint delay requested by the last frame.
-fn settled_repaint_delay(app: &mut LocalPasteApp, ctx: &egui::Context) -> Duration {
-    let mut delay = Duration::ZERO;
-    for _ in 0..20 {
-        delay = run_discovery_frame_once(app, ctx, Vec::new()).viewport_output
-            [&egui::ViewportId::ROOT]
-            .repaint_delay;
-    }
-    delay
-}
-
 #[test]
 fn idle_frames_wake_when_the_external_refresh_falls_due() {
     let mut harness = make_app();
@@ -178,7 +187,7 @@ fn idle_frames_wake_when_the_external_refresh_falls_due() {
     // refresh deadline can explain a delay this short.
     let remaining = Duration::from_secs(12);
     harness.app.last_refresh_at = Instant::now() - (EXTERNAL_REFRESH_INTERVAL - remaining);
-    let delay = settled_repaint_delay(&mut harness.app, &ctx);
+    let delay = settled_repaint_delay(&mut harness.app, &ctx, 20);
     assert!(
         delay <= remaining && delay > remaining - Duration::from_secs(2),
         "the idle wake must land when the refresh falls due: {delay:?}"
@@ -191,7 +200,7 @@ fn idle_frames_wake_when_the_external_refresh_falls_due() {
     // A due refresh that cannot be sent retries later instead of spinning.
     drop(std::mem::replace(&mut harness.cmd_rx, unbounded().1));
     harness.app.last_refresh_at = Instant::now() - EXTERNAL_REFRESH_INTERVAL;
-    let delay = settled_repaint_delay(&mut harness.app, &ctx);
+    let delay = settled_repaint_delay(&mut harness.app, &ctx, 20);
     assert!(
         delay > Duration::from_secs(1),
         "an unsent refresh must not request back-to-back frames: {delay:?}"
@@ -232,7 +241,22 @@ fn hidden_logic_reveals_startup_once_without_replaying_editor_input() {
     );
     let before = harness.app.active_snapshot();
     assert!(before.contains("once"));
+    harness.app.autosave_delay = Duration::from_secs(2);
+    harness.app.last_edit_at = Some(Instant::now() - Duration::from_secs(1));
+    harness.app.backend_event_poll_until = None;
+    let (tx, rx) = unbounded();
+    ctx.set_request_repaint_callback(move |info| tx.send(info.delay).unwrap());
     // Hidden logic sees the last displayed frame's events and must not edit again.
-    let _ = ctx.run_logic(&hidden, |ctx| harness.app.logic(ctx, &mut frame));
+    for _ in 0..3 {
+        let _ = ctx.run_logic(&hidden, |ctx| harness.app.logic(ctx, &mut frame));
+    }
+    assert!(rx
+        .try_iter()
+        .any(|delay| !delay.is_zero() && delay <= Duration::from_secs(1)));
     assert_eq!(harness.app.active_snapshot(), before);
+    harness.app.last_edit_at = Some(Instant::now() - harness.app.autosave_delay);
+    let _ = ctx.run_logic(&hidden, |ctx| harness.app.logic(ctx, &mut frame));
+    assert!(harness.cmd_rx.try_iter().any(|cmd| matches!(
+        cmd, CoreCmd::UpdatePasteVirtual { content, .. } if content == before
+    )));
 }

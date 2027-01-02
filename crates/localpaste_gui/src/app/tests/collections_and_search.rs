@@ -70,7 +70,7 @@ fn stale_search_results_with_old_language_filter_are_dropped() {
     harness.app.set_search_query("term".to_string());
     harness.app.search_last_input_at =
         Some(Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(10));
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     match recv_cmd(&harness.cmd_rx) {
         CoreCmd::SearchPastes {
             collection: crate::backend::SidebarCollection::All,
@@ -216,11 +216,12 @@ fn paste_saved_reprojects_non_search_results_for_active_language_filter() {
 
     assert_eq!(harness.app.pastes.len(), 1);
     assert_eq!(harness.app.pastes[0].id, "beta");
-    assert_eq!(harness.app.selected_id.as_deref(), Some("beta"));
-    match recv_cmd(&harness.cmd_rx) {
-        CoreCmd::GetPaste { id, .. } => assert_eq!(id, "beta"),
-        other => panic!("unexpected command: {:?}", other),
-    }
+    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
+    assert!(harness.cmd_rx.is_empty());
+    harness.app.all_pastes.clear();
+    assert!(harness.app.has_language_filter_options());
+    harness.app.set_active_language_filter(None);
+    assert!(!harness.app.has_language_filter_options());
 }
 
 #[test]
@@ -248,30 +249,6 @@ fn palette_search_results_are_query_scoped_and_can_exceed_list_window() {
 }
 
 #[test]
-fn picker_result_updates_clamp_only_within_paste_results() {
-    let mut harness = make_app();
-    harness.app.paste_picker_open = true;
-    harness.app.set_paste_picker_query("new".to_string());
-    harness.app.paste_picker_selected = 1;
-    harness.app.apply_event(CoreEvent::PaletteSearchResults {
-        scope: localpaste_core::models::paste::SearchScope::All,
-        query: "new".to_string(),
-        items: vec![
-            test_summary("p1", "one", None, 4),
-            test_summary("p2", "two", None, 4),
-        ],
-    });
-    assert_eq!(harness.app.paste_picker_selected, 1);
-
-    harness.app.apply_event(CoreEvent::PaletteSearchResults {
-        scope: localpaste_core::models::paste::SearchScope::All,
-        query: "new".to_string(),
-        items: vec![test_summary("p1", "one", None, 4)],
-    });
-    assert_eq!(harness.app.paste_picker_selected, 0);
-}
-
-#[test]
 fn palette_query_change_clears_stale_results_immediately() {
     let mut harness = make_app();
     harness.app.paste_picker_open = true;
@@ -281,7 +258,7 @@ fn palette_query_change_clears_stale_results_immediately() {
 
     harness.app.set_paste_picker_query("new".to_string());
 
-    assert_eq!(harness.app.paste_picker_selected, 0);
+    assert!(harness.app.paste_picker_selected_id.is_none());
     assert!(harness.app.palette_search_last_sent.is_empty());
     assert!(
         harness.app.palette_search_results.is_empty(),
@@ -333,7 +310,7 @@ fn failed_sidebar_search_dispatch_is_debounced_and_status_deduped() {
     harness.app.set_search_query("rust".to_string());
     harness.app.search_last_input_at =
         Some(Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(10));
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
 
     let expected = "Search failed: backend unavailable.";
     assert_eq!(
@@ -347,13 +324,13 @@ fn failed_sidebar_search_dispatch_is_debounced_and_status_deduped() {
     let toast_len = harness.app.toasts.len();
 
     // Immediate retry should be throttled by debounce timestamp re-arming.
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert_eq!(harness.app.toasts.len(), toast_len);
 
     // Even when retry window is manually advanced, duplicate status should not spam toasts.
     harness.app.search_last_input_at =
         Some(Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(10));
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert_eq!(harness.app.toasts.len(), toast_len);
 }
 
@@ -369,7 +346,7 @@ fn failed_palette_search_dispatch_waits_for_retry_and_dedupes_status() {
 
     harness.app.palette_search_last_input_at =
         Some(Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(10));
-    harness.app.maybe_dispatch_palette_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
 
     let expected = "Paste picker search failed: backend unavailable.";
     assert_eq!(
@@ -383,12 +360,12 @@ fn failed_palette_search_dispatch_waits_for_retry_and_dedupes_status() {
     let toast_len = harness.app.toasts.len();
     assert!(harness.app.palette_search_last_input_at.is_none());
 
-    harness.app.maybe_dispatch_palette_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
     assert_eq!(harness.app.toasts.len(), toast_len);
 
     harness.app.palette_search_last_input_at =
         Some(Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(10));
-    harness.app.maybe_dispatch_palette_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
     assert_eq!(harness.app.toasts.len(), toast_len);
 }
 
@@ -407,7 +384,7 @@ fn maybe_dispatch_search_flows_require_debounce_and_dedupe_matrix() {
                 harness.app.set_paste_picker_query("alpha".to_string());
 
                 harness.app.palette_search_last_input_at = Some(Instant::now());
-                harness.app.maybe_dispatch_palette_search();
+                harness.app.maybe_dispatch_search(SearchSurface::Picker);
                 assert!(matches!(
                     harness.cmd_rx.try_recv(),
                     Err(TryRecvError::Empty)
@@ -415,7 +392,7 @@ fn maybe_dispatch_search_flows_require_debounce_and_dedupe_matrix() {
 
                 harness.app.palette_search_last_input_at =
                     Some(Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(10));
-                harness.app.maybe_dispatch_palette_search();
+                harness.app.maybe_dispatch_search(SearchSurface::Picker);
                 match recv_cmd(&harness.cmd_rx) {
                     CoreCmd::SearchPalette {
                         scope: localpaste_core::models::paste::SearchScope::All,
@@ -428,7 +405,7 @@ fn maybe_dispatch_search_flows_require_debounce_and_dedupe_matrix() {
                     other => panic!("unexpected command: {:?}", other),
                 }
 
-                harness.app.maybe_dispatch_palette_search();
+                harness.app.maybe_dispatch_search(SearchSurface::Picker);
                 assert!(matches!(
                     harness.cmd_rx.try_recv(),
                     Err(TryRecvError::Empty)
@@ -438,7 +415,7 @@ fn maybe_dispatch_search_flows_require_debounce_and_dedupe_matrix() {
                 harness.app.set_search_query("rust".to_string());
 
                 harness.app.search_last_input_at = Some(Instant::now());
-                harness.app.maybe_dispatch_search();
+                harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
                 assert!(matches!(
                     harness.cmd_rx.try_recv(),
                     Err(TryRecvError::Empty)
@@ -446,7 +423,7 @@ fn maybe_dispatch_search_flows_require_debounce_and_dedupe_matrix() {
 
                 harness.app.search_last_input_at =
                     Some(Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(10));
-                harness.app.maybe_dispatch_search();
+                harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
                 match recv_cmd(&harness.cmd_rx) {
                     CoreCmd::SearchPastes {
                         collection: crate::backend::SidebarCollection::All,
@@ -464,7 +441,7 @@ fn maybe_dispatch_search_flows_require_debounce_and_dedupe_matrix() {
                     other => panic!("unexpected command: {:?}", other),
                 }
 
-                harness.app.maybe_dispatch_search();
+                harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
                 assert!(matches!(
                     harness.cmd_rx.try_recv(),
                     Err(TryRecvError::Empty)
@@ -477,11 +454,11 @@ fn maybe_dispatch_search_flows_require_debounce_and_dedupe_matrix() {
                     ],
                 });
                 assert!(
-                    harness.app.search_last_sent.is_empty(),
-                    "list refresh during active search should invalidate cached query"
+                    harness.app.search_last_input_at.is_some(),
+                    "list refresh during active search should schedule another read"
                 );
 
-                harness.app.maybe_dispatch_search();
+                harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
                 match recv_cmd(&harness.cmd_rx) {
                     CoreCmd::SearchPastes {
                         collection: crate::backend::SidebarCollection::All,
@@ -499,10 +476,10 @@ fn maybe_dispatch_search_flows_require_debounce_and_dedupe_matrix() {
                     .app
                     .apply_event(CoreEvent::PasteList { items: unchanged });
                 assert!(
-                    harness.app.search_last_sent.is_empty(),
-                    "an unchanged list refresh should still invalidate the cached query"
+                    harness.app.search_last_input_at.is_some(),
+                    "an unchanged list refresh should still schedule another read"
                 );
-                harness.app.maybe_dispatch_search();
+                harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
                 match recv_cmd(&harness.cmd_rx) {
                     CoreCmd::SearchPastes { query, .. } => assert_eq!(query, "rust"),
                     other => panic!("unexpected command: {:?}", other),
@@ -519,7 +496,7 @@ fn maybe_dispatch_search_applies_collection_filters() {
     harness.app.set_search_query("alpha".to_string());
     harness.app.search_last_input_at =
         Some(Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(10));
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     match recv_cmd(&harness.cmd_rx) {
         CoreCmd::SearchPastes {
             collection: crate::backend::SidebarCollection::Code,
@@ -541,7 +518,7 @@ fn maybe_dispatch_search_applies_collection_filters() {
     harness.app.set_search_query("beta".to_string());
     harness.app.search_last_input_at =
         Some(Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(10));
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     match recv_cmd(&harness.cmd_rx) {
         CoreCmd::SearchPastes {
             collection: crate::backend::SidebarCollection::All,
@@ -563,7 +540,7 @@ fn maybe_dispatch_search_applies_collection_filters() {
     harness.app.set_search_query("gamma".to_string());
     harness.app.search_last_input_at =
         Some(Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(10));
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     match recv_cmd(&harness.cmd_rx) {
         CoreCmd::SearchPastes {
             collection: crate::backend::SidebarCollection::Logs,
@@ -599,7 +576,7 @@ fn clearing_search_restores_list_even_after_cached_query_was_invalidated() {
     harness.app.search_last_sent.clear();
 
     harness.app.set_search_query(String::new());
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
 
     assert_eq!(harness.app.pastes.len(), 2);
     assert_eq!(harness.app.pastes[0].id, "alpha");
@@ -650,7 +627,7 @@ fn language_filter_input_is_normalized_before_search_dispatch() {
     harness.app.search_last_input_at =
         Some(Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(10));
 
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     match recv_cmd(&harness.cmd_rx) {
         CoreCmd::SearchPastes {
             collection: crate::backend::SidebarCollection::All,
@@ -688,7 +665,7 @@ fn sidebar_search_failure_retains_rows_and_retries_only_when_requested() {
     harness.app.pastes = vec![test_summary("previous", "Previous result", Some("rust"), 1)].into();
     harness.app.set_active_language_filter(Some("rust".into()));
     harness.app.set_search_scope(SearchScope::Body);
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     let _ = recv_cmd(&harness.cmd_rx);
     for (scope, query, collection, folder_id, language) in [
         (
@@ -752,7 +729,7 @@ fn sidebar_search_failure_retains_rows_and_retries_only_when_requested() {
         Some("Search failed: disk unavailable")
     );
     assert!(harness.app.search_last_input_at.is_none());
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(
         harness.cmd_rx.try_recv().is_err(),
         "failure must not retry every frame"
@@ -761,9 +738,10 @@ fn sidebar_search_failure_retains_rows_and_retries_only_when_requested() {
     let ctx = egui::Context::default();
     let output = run_full_update_with_input(&mut harness.app, &ctx, egui::RawInput::default());
     let retry = rendered_label_center(&output, "Retry search");
-    run_full_update(&mut harness.app, &ctx, primary_pointer_events(retry, true));
-    run_full_update(&mut harness.app, &ctx, primary_pointer_events(retry, false));
-    harness.app.maybe_dispatch_search();
+    click_primary(retry, None, |events| {
+        run_full_update(&mut harness.app, &ctx, events)
+    });
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     assert!(matches!(recv_cmd(&harness.cmd_rx), CoreCmd::SearchPastes {
         scope: SearchScope::Body, query, language, ..
     } if query == "needle" && language.as_deref() == Some("rust")));
@@ -937,7 +915,7 @@ fn retained_sidebar_failure_survives_list_and_save_refreshes() {
     let (mut harness, _event_tx) = make_app_with_event_tx();
     harness.app.set_search_query("needle".into());
     harness.app.search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-    harness.app.maybe_dispatch_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
     let _ = recv_cmd(&harness.cmd_rx);
     harness.app.apply_event(CoreEvent::SearchFailed {
         collection: SidebarCollection::All,
@@ -956,7 +934,7 @@ fn retained_sidebar_failure_survives_list_and_save_refreshes() {
         CoreEvent::PasteSaved { paste },
     ] {
         harness.app.apply_event(event);
-        harness.app.maybe_dispatch_search();
+        harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
         assert_eq!(
             harness.app.search_error.as_deref(),
             Some("disk unavailable")

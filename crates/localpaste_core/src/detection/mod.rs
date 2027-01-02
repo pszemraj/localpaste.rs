@@ -2,12 +2,14 @@
 
 /// Language canonicalization and manual UI option tables.
 pub mod canonical;
+mod comments;
+pub(crate) use comments::commented_source_language;
 mod extensions;
 pub use extensions::preferred_extension;
 mod heuristic;
 mod python;
 mod rust;
-pub(crate) use heuristic::looks_like_python_source;
+pub(crate) use heuristic::{looks_like_json_lines, looks_like_python_source};
 #[cfg(test)]
 mod batch_tests;
 #[cfg(test)]
@@ -17,18 +19,12 @@ mod magika;
 #[cfg(test)]
 mod tests;
 
-/// Trimmed length, in Unicode characters, required alongside
-/// [`AUTO_DETECT_MIN_LINES`] before a paste holds enough text to classify.
+/// Minimum trimmed length, in Unicode characters, for automatic detection.
 const AUTO_DETECT_MIN_CHARS: usize = 64;
-/// Non-blank line count required alongside [`AUTO_DETECT_MIN_CHARS`] before
-/// a paste holds enough text to classify.
-const AUTO_DETECT_MIN_LINES: usize = 3;
 
 /// Whether content holds too little text to classify.
 ///
-/// This is the single definition of the minimum: classification requires both
-/// [`AUTO_DETECT_MIN_CHARS`] trimmed characters and
-/// [`AUTO_DETECT_MIN_LINES`] non-blank lines. A few words are too little
+/// A few words are too little
 /// evidence to tell code from prose, so auto mode leaves such content without a
 /// language ([`auto_detect_language`]) and retrieval files unlabeled content
 /// this short under the Short kind instead of guessing one
@@ -39,18 +35,12 @@ const AUTO_DETECT_MIN_LINES: usize = 3;
 pub(crate) fn too_short_to_classify(content: &str) -> bool {
     let trimmed = content.trim();
     trimmed.chars().take(AUTO_DETECT_MIN_CHARS).count() < AUTO_DETECT_MIN_CHARS
-        || trimmed
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .count()
-            < AUTO_DETECT_MIN_LINES
 }
 
-/// Detect the language that auto mode locks onto a paste.
+/// Detect the language to use while a paste remains in auto mode.
 ///
-/// Auto mode locks whatever it resolves, so content that is too short to
-/// classify (see `too_short_to_classify`) stays unresolved. Larger content is
-/// classified by [`detect_language`].
+/// Content below the minimum stays unresolved. Larger content is classified
+/// by [`detect_language`].
 ///
 /// # Returns
 /// Canonicalized language label when the content is large enough and detection
@@ -67,13 +57,16 @@ pub fn auto_detect_language(content: &str) -> Option<String> {
 /// # Returns
 /// Canonicalized language label when detection succeeds, otherwise `None`.
 pub fn detect_language(content: &str) -> Option<String> {
-    if markdown_fence_override_applies(content) {
+    if standalone_fenced_block(content).is_some() {
         return Some("markdown".to_string());
     }
     if let Some(language) = heuristic::shebang_language(content) {
         return Some(language.to_string());
     }
-    if python::compound_body(content) && heuristic::looks_like_python_source(content) {
+    if heuristic::looks_like_python_source(content, true)
+        || (content.trim_start().starts_with('#')
+            && heuristic::looks_like_python_source(content, false))
+    {
         return Some("python".to_string());
     }
     // Magika reports many short Rust functions as generic text, and some (a
@@ -87,11 +80,24 @@ pub fn detect_language(content: &str) -> Option<String> {
     if crate::semantic::makefile_body_language(content) == Some("makefile") {
         return Some("makefile".to_string());
     }
-    if crate::semantic::commands::looks_like_shell_command_sequence(content) {
+    if crate::semantic::commands::ShellCheck::Either.matches(content) {
         return Some("shell".to_string());
+    }
+    if let Some(language) = crate::semantic::structured_format(content) {
+        return Some(language.to_string());
     }
     if crate::semantic::logs::looks_like_runtime_log(content) {
         return Some("log".to_string());
+    }
+    if crate::semantic::looks_like_chat_template(content) {
+        return None;
+    }
+    if let Some(language) = commented_source_language(content) {
+        return Some(language);
+    }
+    if crate::semantic::has_prose_body(content) {
+        return crate::models::paste::is_markdown_content(crate::semantic::sample_prefix(content))
+            .then(|| "markdown".to_string());
     }
 
     #[cfg(test)]
@@ -106,15 +112,19 @@ pub fn detect_language(content: &str) -> Option<String> {
         }
     }
 
-    detect_heuristically(content)
+    detect_heuristically(content, true)
 }
 
 /// Detect structural language hints without statistical inference or a model lock.
 ///
+/// # Arguments
+/// - `content`: Paste body to inspect.
+/// - `overrides_checked`: Whether the direct detector already ran its structural overrides.
+///
 /// # Returns
 /// A canonical language hint suitable for synchronous metadata derivation.
-pub(crate) fn detect_heuristically(content: &str) -> Option<String> {
-    heuristic::detect(content)
+pub(crate) fn detect_heuristically(content: &str, overrides_checked: bool) -> Option<String> {
+    heuristic::detect(content, overrides_checked)
         .map(|label| canonical::canonicalize(&label))
         .filter(|label| !label.is_empty() && label != "text")
 }
@@ -142,10 +152,6 @@ struct MarkdownFence {
     len: usize,
 }
 
-fn markdown_fence_override_applies(content: &str) -> bool {
-    standalone_fenced_block(content).is_some()
-}
-
 /// Extract the info word and body when the entire paste is one fenced block.
 ///
 /// The borrowed body excludes fence delimiters; surrounding prose prevents a
@@ -164,17 +170,17 @@ pub(crate) fn standalone_fenced_block(content: &str) -> Option<(&str, &str)> {
         }
         offset += line.len();
     };
-    let fence = parse_markdown_fence_opener(first)?;
-    let opener = first.trim();
-    let info = opener
-        .get(fence.len..)?
-        .split_whitespace()
-        .next()
-        .unwrap_or("");
+    let (fence, info) = split_markdown_fence(first)?;
+    if fence.marker == '`' && info.contains('`') {
+        return None;
+    }
+    let info = info.split_whitespace().next().unwrap_or("");
     let body_start = offset + first.len();
     offset = body_start;
     for line in lines {
-        if line_closes_markdown_fence(line, fence) {
+        if split_markdown_fence(line).is_some_and(|(closing, suffix)| {
+            suffix.is_empty() && closing.marker == fence.marker && closing.len >= fence.len
+        }) {
             return trimmed
                 .get(offset + line.len()..)?
                 .trim()
@@ -186,35 +192,19 @@ pub(crate) fn standalone_fenced_block(content: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn parse_markdown_fence_opener(line: &str) -> Option<MarkdownFence> {
-    let trimmed_trailing = line.trim_end();
-    let indent = trimmed_trailing.chars().take_while(|ch| *ch == ' ').count();
-    if indent > 3 {
+fn split_markdown_fence(line: &str) -> Option<(MarkdownFence, &str)> {
+    let line = line.trim_end();
+    let remainder = line.trim_start_matches(' ');
+    if line.len() - remainder.len() > 3 {
         return None;
     }
-    let remainder = &trimmed_trailing[indent..];
     let marker = remainder.chars().next()?;
-    if marker != '`' && marker != '~' {
+    if !matches!(marker, '`' | '~') {
         return None;
     }
-    let len = remainder.chars().take_while(|ch| *ch == marker).count();
-    (len >= 3).then_some(MarkdownFence { marker, len })
-}
-
-fn line_closes_markdown_fence(line: &str, fence: MarkdownFence) -> bool {
-    let trimmed_trailing = line.trim_end();
-    let indent = trimmed_trailing.chars().take_while(|ch| *ch == ' ').count();
-    if indent > 3 {
-        return false;
-    }
-    let remainder = &trimmed_trailing[indent..];
-    let marker_run = remainder
-        .chars()
-        .take_while(|ch| *ch == fence.marker)
-        .count();
-    marker_run >= fence.len
-        && marker_run == remainder.chars().count()
-        && remainder.chars().all(|ch| ch == fence.marker)
+    let suffix = remainder.trim_start_matches(marker);
+    let len = remainder.len() - suffix.len();
+    (len >= 3).then_some((MarkdownFence { marker, len }, suffix))
 }
 
 #[cfg(any(feature = "magika", test))]
@@ -223,9 +213,6 @@ fn refine_magika_label(label: &str, content: &str) -> Option<String> {
         return None;
     }
 
-    if markdown_fence_override_applies(content) {
-        return Some("markdown".to_string());
-    }
     if label == "makefile" && python::compound_body(content) {
         return Some("python".to_string());
     }
@@ -238,12 +225,24 @@ fn refine_magika_label(label: &str, content: &str) -> Option<String> {
         return None;
     }
     if label == "markdown" {
-        if let Some(technical) = crate::semantic::markdown_technical_language(content) {
+        if yaml_scalar_sequence(content) {
+            return Some("yaml".to_string());
+        }
+        if let Some(language) = commented_source_language(content) {
+            return Some(language);
+        }
+        if let Some(technical) =
+            crate::semantic::markdown_technical_language(crate::semantic::sample_prefix(content))
+        {
             return (technical != "text").then(|| technical.to_string());
         }
     }
 
     if label == "python" && heuristic::has_python_document_wrapper(content) {
+        return None;
+    }
+
+    if label == "rst" && !crate::semantic::allows_restructured_text(content) {
         return None;
     }
 
@@ -259,8 +258,13 @@ fn refine_magika_label(label: &str, content: &str) -> Option<String> {
         return None;
     }
 
-    if label == "batch" && crate::semantic::looks_like_batch_prose(content) {
-        return None;
+    if label == "batch" {
+        if crate::semantic::commands::ShellCheck::Standalone.matches(content) {
+            return Some("shell".to_string());
+        }
+        if crate::semantic::looks_like_batch_prose(content) {
+            return None;
+        }
     }
 
     // Magika uses either JSON label for both single values and record streams.
@@ -306,15 +310,42 @@ fn looks_like_gitattributes(content: &str) -> bool {
     })
 }
 
+/// A leading `- |` or `- >` can introduce a fenced example as YAML data.
+/// Require a body and reject surrounding prose before overriding Markdown.
+fn yaml_scalar_sequence(content: &str) -> bool {
+    let mut lines = content
+        .lines()
+        .take(512)
+        .filter(|line| !line.trim().is_empty())
+        .skip_while(|line| line.trim() == "---");
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    let head = first.trim_start();
+    let Some(item) = head.strip_prefix("- ") else {
+        return false;
+    };
+    let indent = first.len() - head.len();
+    let indented = |line: &str| line.len() - line.trim_start().len() > indent;
+    yaml_value_is_block_scalar_header(item.trim())
+        && lines.next().is_some_and(indented)
+        && lines.all(|line| {
+            let text = line.trim();
+            indented(line) || text.starts_with("- ") || text.starts_with('#') || text == "..."
+        })
+}
+
 /// Heuristically checks whether content resembles YAML mapping/sequence syntax.
 ///
 /// # Returns
 /// `true` when line-level patterns strongly indicate YAML.
 pub(crate) fn looks_like_yaml(content: &str) -> bool {
+    if yaml_scalar_sequence(content) {
+        return true;
+    }
     let mut mapping_pairs = 0usize;
     let mut sequence_items = 0usize;
     let mut sequence_mapping_items = 0usize;
-    let mut bare_sequence_items = 0usize;
     let mut has_doc_start = false;
     let mut first_meaningful_seen = false;
     let mut strong_structure = false;
@@ -335,9 +366,7 @@ pub(crate) fn looks_like_yaml(content: &str) -> bool {
         }
         let indent = line.len().saturating_sub(line.trim_start().len());
         if block_scalar_head_indent.is_some_and(|head_indent| indent > head_indent) {
-            strong_structure = true;
-            block_scalar_head_indent = None;
-            continue;
+            return true;
         }
         block_scalar_head_indent = None;
         if let Some(sequence_item) = trimmed.strip_prefix("- ") {
@@ -345,31 +374,35 @@ pub(crate) fn looks_like_yaml(content: &str) -> bool {
             if open_mapping_head_indent.is_some_and(|head_indent| indent > head_indent) {
                 strong_structure = true;
             }
-            if looks_like_yaml_sequence_item(sequence_item) {
+            let item = sequence_item.trim();
+            if let Some((_, value)) = parse_yaml_mapping(item, true) {
                 sequence_mapping_items = sequence_mapping_items.saturating_add(1);
-                if yaml_sequence_item_has_distinctive_structure(sequence_item) {
-                    strong_structure = true;
+                strong_structure |= matches!(value, YamlValue::Flow);
+                // A sibling key at the same column as the first key of
+                // `- script: |` is not part of the scalar body.
+                if matches!(value, YamlValue::BlockScalar) {
+                    block_scalar_head_indent = Some(indent + trimmed.len() - item.len());
                 }
             } else {
-                bare_sequence_items = bare_sequence_items.saturating_add(1);
+                let mapping = item.starts_with('{') || item.ends_with('}');
+                if looks_like_yaml_flow(item, mapping) {
+                    sequence_mapping_items = sequence_mapping_items.saturating_add(1);
+                    strong_structure |= mapping || !item.contains(['{', '}']);
+                }
             }
             open_mapping_head_indent = None;
             continue;
         }
-        if let Some(value) = yaml_mapping_value(trimmed, true) {
+        if let Some((_, value)) = parse_yaml_mapping(trimmed, true) {
             // Block-style mapping heads like `jobs:` and `build:` are still
             // YAML pairs even when the nested value appears on later lines.
             mapping_pairs = mapping_pairs.saturating_add(1);
             if open_mapping_head_indent.is_some_and(|head_indent| indent > head_indent) {
                 strong_structure = true;
             }
-            let block_scalar_header = yaml_value_is_block_scalar_header(value);
-            if !block_scalar_header && yaml_value_has_distinctive_structure(value) {
-                strong_structure = true;
-            }
-            block_scalar_head_indent = block_scalar_header.then_some(indent);
-            open_mapping_head_indent =
-                (value.is_empty() || yaml_value_is_anchor_header(value)).then_some(indent);
+            strong_structure |= matches!(value, YamlValue::Flow);
+            block_scalar_head_indent = matches!(value, YamlValue::BlockScalar).then_some(indent);
+            open_mapping_head_indent = matches!(value, YamlValue::Nested).then_some(indent);
         } else {
             open_mapping_head_indent = None;
         }
@@ -382,50 +415,28 @@ pub(crate) fn looks_like_yaml(content: &str) -> bool {
     strong_structure && (mapping_pairs >= 1 || sequence_items >= 1) || sequence_mapping_items >= 2
 }
 
-fn looks_like_yaml_sequence_item(item: &str) -> bool {
-    let trimmed = item.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if looks_like_single_line_yaml_mapping(trimmed, true) {
-        return true;
-    }
-    if trimmed.starts_with('{') || trimmed.ends_with('}') {
-        return looks_like_yaml_flow_mapping(trimmed);
-    }
-    if trimmed.starts_with('[') || trimmed.ends_with(']') {
-        return looks_like_yaml_flow_sequence(trimmed);
-    }
-    false
-}
-
 /// Heuristically checks whether content is a flat, config-shaped YAML mapping.
 ///
 /// # Returns
 /// `true` when at least two meaningful mapping lines use compact config keys.
 pub(crate) fn looks_like_flat_config_yaml(content: &str) -> bool {
     let mut mapping_pairs = 0usize;
-    let mut meaningful_lines = 0usize;
 
     for line in content.lines().take(512) {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "---" || trimmed == "..." {
             continue;
         }
-        meaningful_lines = meaningful_lines.saturating_add(1);
-        let Some((key, _value)) = trimmed.split_once(':') else {
+        let Some((key, _)) = parse_yaml_mapping(trimmed, false) else {
             return false;
         };
-        let key = key.trim();
-        if !looks_like_single_line_yaml_mapping(trimmed, false)
-            || !yaml_mapping_key_has_config_shape(key)
-        {
+        if !yaml_mapping_key_has_config_shape(key) {
             return false;
         }
         mapping_pairs = mapping_pairs.saturating_add(1);
     }
 
-    meaningful_lines >= 2 && mapping_pairs >= 2
+    mapping_pairs >= 2
 }
 
 fn yaml_mapping_key_has_config_shape(key: &str) -> bool {
@@ -443,53 +454,26 @@ fn yaml_mapping_key_has_config_shape(key: &str) -> bool {
         .is_some_and(|ch| ch.is_ascii_lowercase() || ch == '_' || ch == '-')
 }
 
-fn yaml_sequence_item_has_distinctive_structure(item: &str) -> bool {
-    let trimmed = item.trim();
-    if let Some(value) = yaml_mapping_value(trimmed, true) {
-        return yaml_value_has_distinctive_structure(value);
-    }
-    yaml_value_has_distinctive_structure(trimmed)
-}
-
-fn yaml_mapping_value(line: &str, allow_unquoted_space_keys: bool) -> Option<&str> {
-    if !looks_like_single_line_yaml_mapping(line, allow_unquoted_space_keys) {
-        return None;
-    }
-    line.split_once(':').map(|(_, value)| value.trim())
-}
-
-fn yaml_value_has_distinctive_structure(value: &str) -> bool {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
+/// # Returns
+/// True for a literal or folded scalar indicator with at most one indentation digit and one chomping marker, in either order.
+pub(crate) fn yaml_block_scalar_indicator(token: &str) -> bool {
+    let Some(modifiers) = token.strip_prefix(['|', '>']) else {
         return false;
-    }
-    if trimmed.contains('{') || trimmed.contains('}') {
-        return looks_like_yaml_flow_mapping(trimmed);
-    }
-    if trimmed.contains('[') || trimmed.contains(']') {
-        return looks_like_yaml_flow_sequence(trimmed);
-    }
-    false
+    };
+    matches!(
+        modifiers.as_bytes(),
+        [] | [b'+' | b'-' | b'1'..=b'9'] | [b'+' | b'-', b'1'..=b'9'] | [b'1'..=b'9', b'+' | b'-']
+    )
 }
 
 fn yaml_value_is_block_scalar_header(value: &str) -> bool {
-    let trimmed = value.trim();
-    let Some(indicator) = trimmed.chars().next() else {
-        return false;
+    // A trailing comment needs separation from the indicator and modifiers.
+    let token = match value.split_once([' ', '\t']) {
+        Some((token, tail)) if tail.trim_start_matches([' ', '\t']).starts_with('#') => token,
+        Some(_) => return false,
+        None => value,
     };
-    if indicator != '|' && indicator != '>' {
-        return false;
-    }
-    let mut chomping_seen = false;
-    let mut indent_seen = false;
-    for ch in trimmed.chars().skip(1) {
-        match ch {
-            '+' | '-' if !chomping_seen => chomping_seen = true,
-            '1'..='9' if !indent_seen => indent_seen = true,
-            _ => return false,
-        }
-    }
-    true
+    yaml_block_scalar_indicator(token)
 }
 
 fn yaml_value_is_anchor_header(value: &str) -> bool {
@@ -503,78 +487,64 @@ fn yaml_value_is_anchor_header(value: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
 }
 
-fn looks_like_single_line_yaml_mapping(line: &str, allow_unquoted_space_keys: bool) -> bool {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
+/// What a mapping value tells the detector about the following lines.
+enum YamlValue {
+    Plain,
+    Flow,
+    Nested,
+    BlockScalar,
+}
 
-    let Some((raw_key, raw_value)) = trimmed.split_once(':') else {
-        return false;
-    };
+fn parse_yaml_mapping(line: &str, structured: bool) -> Option<(&str, YamlValue)> {
+    let (raw_key, raw_value) = line.split_once(':')?;
     let key = raw_key.trim();
     if key.is_empty() {
-        return false;
+        return None;
     }
     let quoted_key = (key.starts_with('"') && key.ends_with('"'))
         || (key.starts_with('\'') && key.ends_with('\''));
     if !quoted_key && key.split_whitespace().count() > 3 {
-        return false;
+        return None;
     }
-    if key.contains(char::is_whitespace) && !allow_unquoted_space_keys && !quoted_key {
-        return false;
+    if key.contains(char::is_whitespace) && !structured && !quoted_key {
+        return None;
     }
 
     let value = raw_value.trim();
+    if structured && yaml_value_is_block_scalar_header(value) {
+        return Some((key, YamlValue::BlockScalar));
+    }
     if value.contains(';') {
-        return false;
+        return None;
     }
-    if value.contains('{') || value.contains('}') {
-        return looks_like_yaml_flow_mapping(value);
-    }
-    if value.contains('[') || value.contains(']') {
-        return looks_like_yaml_flow_sequence(value);
+    let mapping = value.contains(['{', '}']);
+    if mapping || value.contains(['[', ']']) {
+        return looks_like_yaml_flow(value, mapping).then_some((key, YamlValue::Flow));
     }
     if value.contains(char::is_control) {
-        return false;
+        return None;
     }
     if !value.starts_with('"') && !value.starts_with('\'') && value.split_whitespace().count() > 3 {
-        return false;
+        return None;
     }
 
-    true
+    let kind = if value.is_empty() || yaml_value_is_anchor_header(value) {
+        YamlValue::Nested
+    } else {
+        YamlValue::Plain
+    };
+    Some((key, kind))
 }
 
-fn looks_like_yaml_flow_mapping(value: &str) -> bool {
-    let trimmed = value.trim();
-    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+fn looks_like_yaml_flow(value: &str, mapping: bool) -> bool {
+    let (open, close) = if mapping { ('{', '}') } else { ('[', ']') };
+    let Some(inner) = value
+        .strip_prefix(open)
+        .and_then(|value| value.strip_suffix(close))
+    else {
         return false;
-    }
-
-    let inner = &trimmed[1..trimmed.len().saturating_sub(1)];
-    let inner = inner.trim();
-    if inner.is_empty() {
-        return true;
-    }
-
-    // Flow-style YAML mappings (`key: {child: value}`) are valid and should
-    // not be dropped by refinement; reject obvious CSS/JS-like shapes.
-    inner.contains(':') && !inner.contains(';')
-}
-
-fn looks_like_yaml_flow_sequence(value: &str) -> bool {
-    let trimmed = value.trim();
-    if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
-        return false;
-    }
-    if trimmed.len() < 2 {
-        return false;
-    }
-    if trimmed.contains(';') {
-        return false;
-    }
-
-    true
+    };
+    !inner.contains(';') && (!mapping || inner.trim().is_empty() || inner.contains(':'))
 }
 
 #[cfg(any(feature = "magika", test))]

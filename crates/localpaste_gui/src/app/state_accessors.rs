@@ -7,11 +7,11 @@ impl LocalPasteApp {
     /// Returns whether a detached version-history or diff window currently owns the workflow.
     ///
     /// # Returns
-    /// `true` when History, Diff, or reset confirmation is open.
+    /// `true` when History, Diff, or restore confirmation is open.
     pub(super) fn version_overlay_open(&self) -> bool {
         self.version_ui.history_modal_open
             || self.version_ui.diff_modal_open
-            || self.version_ui.history_reset_confirm_open
+            || self.version_ui.history_restore_confirm_open
     }
 
     /// Returns whether a modal keyboard overlay should block background editor routing.
@@ -58,6 +58,20 @@ impl LocalPasteApp {
     /// Current content as a new [`String`].
     pub(super) fn active_snapshot(&self) -> String {
         self.virtual_editor_buffer.to_string()
+    }
+
+    /// Snapshot for storage without changing any in-progress IME composition.
+    ///
+    /// # Returns
+    /// The working copy with provisional text replaced by the text it displaced.
+    pub(super) fn draft_for_storage(&self) -> ropey::Rope {
+        let mut draft = self.virtual_editor_buffer.rope().clone();
+        let ime = &self.virtual_editor_state.ime;
+        if let Some(range) = &ime.preedit_range {
+            draft.remove(range.clone());
+            draft.insert(range.start, &ime.original_text);
+        }
+        draft
     }
 
     /// Returns the current selected list/search summary when available.

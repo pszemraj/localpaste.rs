@@ -21,15 +21,14 @@
 
 use clap::Parser;
 use localpaste_core::{
-    config::resolve_db_path_with_explicit_or_env,
+    config::{is_platform_store_path, resolve_db_path_with_explicit_or_env},
     db::{Database, TransactionOps},
-    folder_ops::delete_folder_tree_and_migrate,
+    folder_ops::{delete_folder_tree_and_migrate, verify_folder_paste_counts},
     models::folder::Folder,
     models::paste::Paste,
     AppError,
 };
 use rand::prelude::*;
-use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::time::Instant;
 
@@ -44,7 +43,7 @@ struct Args {
     #[arg(long)]
     db_path: Option<String>,
 
-    /// Allow writing to the platform-default LocalPaste database path.
+    /// Allow writing to the current or former platform-default database directory.
     ///
     /// By default this tool requires `--db-path` or `DB_PATH` so test-data
     /// generation does not silently mutate the main app database.
@@ -573,7 +572,8 @@ fn clear_existing_data(db: &Database) -> Result<(usize, usize), AppError> {
             break;
         }
         for paste_id in paste_ids {
-            if TransactionOps::delete_paste_with_folder(db, &paste_id)? {
+            let folder_guard = TransactionOps::acquire_folder_txn_guard(db)?;
+            if db.pastes.delete(&paste_id, Some(&folder_guard))? {
                 deleted_pastes = deleted_pastes.saturating_add(1);
             }
         }
@@ -590,39 +590,6 @@ fn clear_existing_data(db: &Database) -> Result<(usize, usize), AppError> {
     }
 
     Ok((deleted_pastes, deleted_folders))
-}
-
-fn assert_folder_invariants(db: &Database) -> Result<(), AppError> {
-    let folders = db.folders.list()?;
-    let mut folder_counts: HashMap<String, usize> = HashMap::new();
-    for folder in &folders {
-        folder_counts.insert(folder.id.clone(), 0);
-    }
-
-    db.pastes.scan_canonical_meta(|meta| {
-        if let Some(folder_id) = meta.folder_id {
-            let Some(count) = folder_counts.get_mut(folder_id.as_str()) else {
-                return Err(AppError::StorageMessage(format!(
-                    "paste {} references missing folder {}",
-                    meta.id, folder_id
-                )));
-            };
-            *count += 1;
-        }
-        Ok(())
-    })?;
-
-    for folder in folders {
-        let expected = folder_counts.get(folder.id.as_str()).copied().unwrap_or(0);
-        if folder.paste_count != expected {
-            return Err(AppError::StorageMessage(format!(
-                "folder {} count drift: expected {}, got {}",
-                folder.id, expected, folder.paste_count
-            )));
-        }
-    }
-
-    Ok(())
 }
 
 fn validate_args(args: &Args) -> Result<(), String> {
@@ -645,8 +612,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_target(false)
         .init();
 
-    let db_path =
-        resolve_db_path_with_explicit_or_env(args.db_path.clone(), args.allow_default_db)?;
+    let db_path = fixture_db_path(&args)?;
     println!("Using database at: {}", db_path);
 
     let db = Database::new(&db_path)?;
@@ -654,7 +620,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.clear {
         println!("Clearing existing data...");
         let (deleted_pastes, deleted_folders) = clear_existing_data(&db)?;
-        assert_folder_invariants(&db)?;
+        verify_folder_paste_counts(&db)?;
         println!(
             "Cleared {} pastes and {} folders",
             deleted_pastes, deleted_folders
@@ -747,7 +713,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    assert_folder_invariants(&db)?;
+    verify_folder_paste_counts(&db)?;
 
     let elapsed = start.elapsed();
     let rate = args.count as f64 / elapsed.as_secs_f64();
@@ -760,6 +726,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\nDatabase path: {}", db_path);
 
     Ok(())
+}
+
+/// Resolves the target before opening the store and checks default paths even
+/// when they were supplied explicitly.
+fn fixture_db_path(args: &Args) -> Result<String, String> {
+    let path = resolve_db_path_with_explicit_or_env(args.db_path.clone(), args.allow_default_db)?;
+    if !args.allow_default_db && is_platform_store_path(&path) {
+        return Err(format!(
+            "Database path '{path}' is a platform store. Choose a disposable directory or pass --allow-default-db."
+        ));
+    }
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -802,8 +780,8 @@ mod tests {
         let _db_path = EnvGuard::remove("DB_PATH");
         let args = Args::try_parse_from(["generate-test-data", "--count", "1"])
             .expect("arg parse should succeed");
-        let err = resolve_db_path_with_explicit_or_env(args.db_path.clone(), args.allow_default_db)
-            .expect_err("default db path should require explicit opt-in");
+        let err =
+            fixture_db_path(&args).expect_err("default db path should require explicit opt-in");
         assert!(err.contains("--db-path"));
         assert!(err.contains("--allow-default-db"));
     }
@@ -812,6 +790,11 @@ mod tests {
     fn validate_args_accepts_explicit_db_path_and_default_opt_in() {
         let _lock = env_lock().lock().expect("env lock");
         let _db_path = EnvGuard::remove("DB_PATH");
+        let home = TempDir::new().expect("temp home");
+        let home = home.path().to_str().expect("Unicode path");
+        let _home = EnvGuard::set("HOME", home);
+        let _local = EnvGuard::set("LOCALAPPDATA", home);
+        let _xdg = EnvGuard::remove("XDG_DATA_HOME");
         let explicit = Args::try_parse_from([
             "generate-test-data",
             "--db-path",
@@ -820,24 +803,26 @@ mod tests {
             "1",
         ])
         .expect("explicit db path parse");
-        assert_eq!(
-            resolve_db_path_with_explicit_or_env(
-                explicit.db_path.clone(),
-                explicit.allow_default_db
-            )
-            .expect("explicit path should resolve"),
-            "scratch-db"
-        );
+        assert_eq!(fixture_db_path(&explicit).unwrap(), "scratch-db");
 
         let allow_default =
             Args::try_parse_from(["generate-test-data", "--allow-default-db", "--count", "1"])
                 .expect("default opt-in parse");
-        let resolved = resolve_db_path_with_explicit_or_env(
-            allow_default.db_path.clone(),
-            allow_default.allow_default_db,
-        )
-        .expect("default db path should resolve when explicitly allowed");
-        assert!(!resolved.trim().is_empty());
+        let default = fixture_db_path(&allow_default).expect("default opt-in should resolve");
+        let mut explicit = Args {
+            db_path: Some(default.clone()),
+            ..explicit
+        };
+        assert!(fixture_db_path(&explicit)
+            .unwrap_err()
+            .contains("--allow-default-db"));
+        let _db_path = EnvGuard::set("DB_PATH", &default);
+        explicit.db_path = None;
+        assert!(fixture_db_path(&explicit)
+            .unwrap_err()
+            .contains("--allow-default-db"));
+        explicit.allow_default_db = true;
+        assert_eq!(fixture_db_path(&explicit).unwrap(), default);
     }
 
     #[test]
@@ -890,20 +875,23 @@ mod tests {
         let unfiled = Paste::new("c".to_string(), "c".to_string());
         persist_generated_paste(&db, &unfiled).expect("persist unfiled");
 
-        assert_folder_invariants(&db).expect("invariants after generation");
+        verify_folder_paste_counts(&db).expect("invariants after generation");
 
         let (deleted_pastes, deleted_folders) = clear_existing_data(&db).expect("clear data");
         assert_eq!(deleted_pastes, 3, "all generated pastes should be deleted");
         assert_eq!(deleted_folders, 2, "all folders should be deleted");
 
         assert!(
-            db.pastes.list(10, None).expect("list pastes").is_empty(),
+            db.pastes
+                .list_canonical_ids_batch(10, None)
+                .expect("list pastes")
+                .is_empty(),
             "clear should remove canonical pastes"
         );
         assert!(
             db.folders.list().expect("list folders").is_empty(),
             "clear should remove all folders"
         );
-        assert_folder_invariants(&db).expect("invariants after clear");
+        verify_folder_paste_counts(&db).expect("invariants after clear");
     }
 }

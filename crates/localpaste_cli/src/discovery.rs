@@ -1,11 +1,112 @@
 //! CLI server URL construction and endpoint discovery helpers.
 
 use localpaste_core::{DEFAULT_CLI_SERVER_URL, LOCALPASTE_SERVER_HEADER, LOCALPASTE_SERVER_VALUE};
-use std::io::{Read, Write};
-use std::net::ToSocketAddrs;
-use std::time::Duration;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::time::{Duration, Instant};
 
-fn api_url(server: &str, segments: &[&str]) -> Result<reqwest::Url, String> {
+/// An HTTP client and the only server selected for this invocation.
+pub(super) struct Connection {
+    pub client: reqwest::Client,
+    pub server: String,
+    pub source: ServerResolutionSource,
+}
+
+impl Connection {
+    /// Resolve and validate the endpoint before building a client that connects directly.
+    ///
+    /// # Arguments
+    /// - `server`: Explicit endpoint, when supplied.
+    /// - `allow_discovery`: Whether to require GUI discovery when there is no explicit endpoint.
+    /// - `timeout`: Deadline for each HTTP request, including its response body.
+    /// - `timing`: Whether to print the resolution source.
+    ///
+    /// # Returns
+    /// A client and its resolved server endpoint.
+    ///
+    /// # Errors
+    /// Returns an error if discovery, URL validation or client construction fails.
+    pub(super) fn open(
+        server: Option<String>,
+        allow_discovery: bool,
+        timeout: Duration,
+        timing: bool,
+    ) -> Result<Self, String> {
+        let (server, source) = resolve_server_with_source(server, allow_discovery)?;
+        let server = normalize_server(server);
+        let url = api_url(&server, &[])?;
+        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+            return Err("Server URL must use HTTP or HTTPS and include a host.".to_string());
+        }
+        let client = reqwest::Client::builder()
+            // A paste may contain secrets. Send it directly to the chosen endpoint.
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .build()
+            .map_err(|err| format!("Could not initialize HTTP client: {err}"))?;
+        if timing {
+            eprintln!("[server] resolved via {}", source.as_str());
+        }
+        Ok(Self {
+            client,
+            server,
+            source,
+        })
+    }
+
+    /// Send a request and validate its status before handing off the body.
+    ///
+    /// # Returns
+    /// The successful response and elapsed time through receipt of its headers.
+    ///
+    /// # Errors
+    /// Reports connection details for transport failures and the server message for HTTP errors.
+    pub(super) async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<(reqwest::Response, Duration), String> {
+        let start = Instant::now();
+        let response = request.send().await.map_err(|err| {
+            let connect = err.is_connect();
+            let mut message = request_error(err);
+            if connect {
+                message.push_str(&format!(
+                    "\nCould not connect to '{}' (resolved via {}).",
+                    self.server,
+                    self.source.as_str()
+                ));
+                if let Some(hint) = default_resolution_connect_hint(self.source) {
+                    message.push('\n');
+                    message.push_str(hint);
+                }
+            }
+            message
+        })?;
+        let elapsed = start.elapsed();
+        let status = response.status();
+        if status.is_success() {
+            return Ok((response, elapsed));
+        }
+        let body = response.text().await.unwrap_or_else(|err| {
+            format!("failed to read error response body: {}", request_error(err))
+        });
+        let message = super::output::error_message_for_response(status, &body);
+        Err(format!("({status}): {message}"))
+    }
+}
+
+/// Builds an API URL by appending path segments to a validated server base URL.
+///
+/// # Arguments
+/// - `server`: Server base URL.
+/// - `segments`: Path segments to append to the base URL.
+///
+/// # Returns
+/// A valid API URL.
+///
+/// # Errors
+/// Returns an error when the server base URL is invalid or cannot accept path segments.
+pub(super) fn api_url(server: &str, segments: &[&str]) -> Result<reqwest::Url, String> {
     let mut url = reqwest::Url::parse(server)
         .map_err(|err| format!("Invalid server URL '{}': {}", server, err))?;
     let mut path = url
@@ -60,11 +161,12 @@ pub(super) fn normalize_server(server: String) -> String {
 
 const DISCOVERY_PROBE_MAX_HEADER_BYTES: usize = 16 * 1024;
 
-fn discovery_probe_response_looks_like_localpaste(response: &[u8]) -> bool {
-    let Some(headers_end) = response.windows(4).position(|window| window == b"\r\n\r\n") else {
-        return false;
-    };
-    let headers = String::from_utf8_lossy(&response[..headers_end]);
+/// Checks the status line and identity headers of a complete metadata response.
+///
+/// # Returns
+/// Whether the response identifies a LocalPaste API.
+pub(super) fn matches_api_identity(headers: &[u8]) -> bool {
+    let headers = String::from_utf8_lossy(headers);
     let mut lines = headers.split("\r\n");
     let status = lines.next().unwrap_or_default();
     if !(status.starts_with("HTTP/1.1 200") || status.starts_with("HTTP/1.0 200")) {
@@ -104,24 +206,6 @@ fn discovery_probe_response_looks_like_localpaste(response: &[u8]) -> bool {
     has_json_content_type && has_nosniff && has_frame_deny && has_localpaste_server
 }
 
-fn discovery_probe_host_header(host: &str, port: u16, scheme: &str) -> String {
-    let default_port = match scheme {
-        "http" => 80,
-        "https" => 443,
-        _ => return host.to_string(),
-    };
-    let host = if host.contains(':') && !host.starts_with('[') && !host.ends_with(']') {
-        format!("[{}]", host)
-    } else {
-        host.to_string()
-    };
-    if port == default_port {
-        host
-    } else {
-        format!("{}:{}", host, port)
-    }
-}
-
 fn discovery_server_is_localpaste(url: &reqwest::Url) -> bool {
     if !url.scheme().eq_ignore_ascii_case("http") {
         return false;
@@ -138,10 +222,10 @@ fn discovery_server_is_localpaste(url: &reqwest::Url) -> bool {
     if !localpaste_core::text::is_loopback_host(host) {
         return false;
     }
-    let Some(port) = url.port_or_known_default() else {
-        return false;
+    let host_header = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
     };
-
     let mut request_target = probe_url.path().to_string();
     if request_target.is_empty() {
         request_target.push('/');
@@ -150,17 +234,16 @@ fn discovery_server_is_localpaste(url: &reqwest::Url) -> bool {
         request_target.push('?');
         request_target.push_str(query);
     }
-    let host_header = discovery_probe_host_header(host, port, url.scheme());
     let probe_request = format!(
         "GET {} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
         request_target, host_header
     );
 
     let timeout = Duration::from_millis(250);
-    let Ok(addrs) = (host, port).to_socket_addrs() else {
+    let Ok(addrs) = url.socket_addrs(|| None) else {
         return false;
     };
-    for addr in addrs {
+    'probe: for addr in addrs {
         let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, timeout) else {
             continue;
         };
@@ -169,63 +252,58 @@ fn discovery_server_is_localpaste(url: &reqwest::Url) -> bool {
         if stream.write_all(probe_request.as_bytes()).is_err() {
             continue;
         }
-        let mut response = Vec::with_capacity(1024);
-        let mut chunk = [0_u8; 1024];
-        loop {
-            match stream.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(read) => {
-                    response.extend_from_slice(&chunk[..read]);
-                    if response.windows(4).any(|window| window == b"\r\n\r\n") {
-                        break;
-                    }
-                    if response.len() >= DISCOVERY_PROBE_MAX_HEADER_BYTES {
-                        response.clear();
-                        break;
-                    }
-                }
-                Err(err)
-                    if err.kind() == std::io::ErrorKind::WouldBlock
-                        || err.kind() == std::io::ErrorKind::TimedOut =>
-                {
-                    response.clear();
-                    break;
-                }
-                Err(_) => {
-                    response.clear();
-                    break;
-                }
+        let mut reader = BufReader::new(stream.take(DISCOVERY_PROBE_MAX_HEADER_BYTES as u64));
+        let mut headers = Vec::new();
+        while !headers.ends_with(b"\r\n\r\n") {
+            if !matches!(reader.read_until(b'\n', &mut headers), Ok(1..)) {
+                continue 'probe;
             }
         }
-        if !response.is_empty() && discovery_probe_response_looks_like_localpaste(&response) {
+        if matches_api_identity(&headers) {
             return true;
         }
     }
     false
 }
 
-fn discovered_server_from_file_with_reachability<F>(is_reachable: F) -> Option<String>
+/// Reads the discovery file and returns its URL only when the supplied reachability check accepts it.
+///
+/// # Arguments
+/// - `path`: Discovery file path.
+/// - `is_reachable`: Reachability predicate used to validate the discovered URL.
+///
+/// # Returns
+/// The store-specific URL when the listener answers for the selected directory.
+pub(super) fn discovered_server_from_file_with_reachability<F>(
+    path: std::path::PathBuf,
+    is_reachable: F,
+) -> Option<String>
 where
     F: Fn(&reqwest::Url) -> bool,
 {
-    let path = localpaste_core::config::api_addr_file_path_from_env_or_default();
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = std::fs::read_to_string(&path).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    // Treat stale or hijacked discovery entries as absent so the CLI can
-    // fall back to the default endpoint unless the discovered service
-    // positively identifies as a LocalPaste API.
-    let url = reqwest::Url::parse(trimmed).ok()?;
-    if !is_reachable(&url) {
+    let server = normalize_server(trimmed.to_string());
+    let mut url = reqwest::Url::parse(&server).ok()?;
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
         return None;
     }
-    Some(trimmed.to_string())
+    // A port can be reused even between a successful probe and the real
+    // request. Keep the directory prefix on the base URL used for both.
+    let prefix = localpaste_core::config::api_discovery_prefix(path.parent()?).ok()?;
+    url.set_path(&prefix);
+    is_reachable(&url).then(|| url.to_string())
 }
 
-fn discovered_server_from_file() -> Option<String> {
-    discovered_server_from_file_with_reachability(discovery_server_is_localpaste)
+fn discovered_server_from_file() -> Result<Option<String>, String> {
+    let path = localpaste_core::config::api_addr_file_path_from_env_or_default()?;
+    Ok(discovered_server_from_file_with_reachability(
+        path,
+        discovery_server_is_localpaste,
+    ))
 }
 
 /// Describes how the CLI selected its server endpoint.
@@ -253,7 +331,13 @@ impl ServerResolutionSource {
     }
 }
 
-fn default_resolution_connect_hint(source: ServerResolutionSource) -> Option<&'static str> {
+/// Returns the default-endpoint connection hint when a resolution source benefits from it.
+///
+/// # Returns
+/// A CLI hint for default resolution, or `None` for explicit/discovered endpoints.
+pub(super) fn default_resolution_connect_hint(
+    source: ServerResolutionSource,
+) -> Option<&'static str> {
     match source {
         ServerResolutionSource::Default => Some(
             "Hint: CLI/server default endpoint mismatch is possible across mixed versions. Set --server (or LP_SERVER) explicitly.",
@@ -262,39 +346,15 @@ fn default_resolution_connect_hint(source: ServerResolutionSource) -> Option<&'s
     }
 }
 
-/// Sends a request or exits with connection diagnostics that include endpoint resolution source.
-///
-/// # Arguments
-/// - `request`: Request builder ready to send.
-/// - `action`: User-facing action label for diagnostics.
-/// - `source`: Source used to resolve the server endpoint.
-/// - `server`: Resolved server endpoint string.
+/// Describe request and response-read timeouts explicitly in the CLI.
 ///
 /// # Returns
-/// The HTTP response when the request sends successfully.
-pub(super) async fn send_or_exit(
-    request: reqwest::RequestBuilder,
-    action: &str,
-    source: ServerResolutionSource,
-    server: &str,
-) -> reqwest::Response {
-    match request.send().await {
-        Ok(response) => response,
-        Err(err) => {
-            eprintln!("{} failed: {}", action, err);
-            if err.is_connect() {
-                eprintln!(
-                    "{} failed: could not connect to '{}' (resolved via {}).",
-                    action,
-                    server,
-                    source.as_str()
-                );
-                if let Some(hint) = default_resolution_connect_hint(source) {
-                    eprintln!("{}", hint);
-                }
-            }
-            std::process::exit(1);
-        }
+/// The error text with a timeout prefix when the request exceeded its deadline.
+pub(super) fn request_error(err: reqwest::Error) -> String {
+    if err.is_timeout() {
+        format!("request timed out: {err}")
+    } else {
+        err.to_string()
     }
 }
 
@@ -306,22 +366,27 @@ pub(super) async fn send_or_exit(
 ///
 /// # Returns
 /// The resolved server URL and the source used to choose it.
+///
+/// # Errors
+/// Returns an error if discovery cannot select a store or verify its listener.
 pub(super) fn resolve_server_with_source(
     server: Option<String>,
     allow_discovery: bool,
-) -> (String, ServerResolutionSource) {
+) -> Result<(String, ServerResolutionSource), String> {
     if let Some(explicit) = localpaste_core::text::normalize_optional_nonempty(server) {
-        return (explicit, ServerResolutionSource::Explicit);
+        return Ok((explicit, ServerResolutionSource::Explicit));
     }
     if allow_discovery {
-        if let Some(discovered) = discovered_server_from_file() {
-            return (discovered, ServerResolutionSource::Discovery);
-        }
+        return discovered_server_from_file()?
+            .map(|discovered| (discovered, ServerResolutionSource::Discovery))
+            .ok_or_else(|| {
+                "No verified LocalPaste GUI endpoint for this store. Set --server (or LP_SERVER), or use --no-discovery to choose the default endpoint.".to_string()
+            });
     }
-    (
+    Ok((
         DEFAULT_CLI_SERVER_URL.to_string(),
         ServerResolutionSource::Default,
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -329,69 +394,9 @@ pub(super) fn resolve_server_with_source(
 ///
 /// # Returns
 /// The resolved server URL.
+///
+/// # Panics
+/// Panics if a test selects conflicting default stores.
 pub(super) fn resolve_server(server: Option<String>) -> String {
-    resolve_server_with_source(server, true).0
-}
-
-/// Validates that a resolved server can be used as a base URL, exiting on failure.
-pub(super) fn validate_server_base_or_exit(server: &str) {
-    if let Err(message) = api_url(server, &[]) {
-        eprintln!("Server resolution failed: {}", message);
-        std::process::exit(1);
-    }
-}
-
-#[cfg(test)]
-/// Test-only accessors for private discovery helpers.
-pub(crate) mod test_exports {
-    use super::ServerResolutionSource;
-
-    /// Builds an API URL by appending path segments to a validated server base URL.
-    ///
-    /// # Arguments
-    /// - `server`: Server base URL.
-    /// - `segments`: Path segments to append to the base URL.
-    ///
-    /// # Returns
-    /// A valid API URL.
-    ///
-    /// # Errors
-    /// Returns an error when the server base URL is invalid or cannot accept path segments.
-    pub(crate) fn api_url(server: &str, segments: &[&str]) -> Result<reqwest::Url, String> {
-        super::api_url(server, segments)
-    }
-
-    /// Checks whether a raw HTTP probe response positively identifies a LocalPaste API.
-    ///
-    /// # Returns
-    /// `true` when the response has the expected status and LocalPaste headers.
-    pub(crate) fn discovery_probe_response_looks_like_localpaste(response: &[u8]) -> bool {
-        super::discovery_probe_response_looks_like_localpaste(response)
-    }
-
-    /// Reads the discovery file and returns its URL only when the supplied reachability check accepts it.
-    ///
-    /// # Arguments
-    /// - `is_reachable`: Reachability predicate used to validate the discovered URL.
-    ///
-    /// # Returns
-    /// The discovered URL when the file exists, is non-empty, parses, and passes the predicate.
-    pub(crate) fn discovered_server_from_file_with_reachability<F>(
-        is_reachable: F,
-    ) -> Option<String>
-    where
-        F: Fn(&reqwest::Url) -> bool,
-    {
-        super::discovered_server_from_file_with_reachability(is_reachable)
-    }
-
-    /// Returns the default-endpoint connection hint when a resolution source benefits from it.
-    ///
-    /// # Returns
-    /// A CLI hint for default resolution, or `None` for explicit/discovered endpoints.
-    pub(crate) fn default_resolution_connect_hint(
-        source: ServerResolutionSource,
-    ) -> Option<&'static str> {
-        super::default_resolution_connect_hint(source)
-    }
+    resolve_server_with_source(server, true).unwrap().0
 }

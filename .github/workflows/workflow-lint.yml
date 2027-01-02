@@ -8,6 +8,10 @@ on:
       - ".github/workflows/*.yaml"
       - ".github/scripts/*.py"
       - ".github/scripts/*.sh"
+      - "docs/dev/nav_contract.json"
+      - "tools/nav_probe_assert.py"
+      - "tools/nav_probe_common.py"
+      - "tools/nav_probe_run_windows.ps1"
   # Manual runs cover refs outside PRs without duplicating every squash merge.
   workflow_dispatch:
 permissions:
@@ -41,3 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m unittest discover -s .github/scripts -p 'test_*.py'
+      - name: Check the navigation probe contract
+        run: >-
+          python tools/nav_probe_assert.py --check-spec docs/dev/nav_contract.json
+          --windows-runner tools/nav_probe_run_windows.ps1 --self-test

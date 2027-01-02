@@ -22,26 +22,6 @@ fn make_app_with_request_channel() -> (TestHarness, Receiver<HighlightRequest>) 
     (harness, req_rx)
 }
 
-/// Runs full update frames until egui's own start-up repaints have drained.
-///
-/// # Returns
-/// The repaint delay requested by the last frame.
-fn settled_repaint_delay(app: &mut LocalPasteApp, ctx: &egui::Context) -> Duration {
-    let mut delay = Duration::ZERO;
-    for _ in 0..4 {
-        let output = run_full_update_with_input(
-            app,
-            ctx,
-            egui::RawInput {
-                screen_rect: Some(virtual_editor_focus_support::screen_rect()),
-                ..Default::default()
-            },
-        );
-        delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-    }
-    delay
-}
-
 /// Builds a render of `alpha` that the panel never treats as an exact match.
 fn render_at(revision: u64, text_len: usize) -> HighlightRender {
     HighlightRender {
@@ -67,7 +47,7 @@ fn idle_and_in_flight_highlight_state_schedules_no_wake() {
     );
 
     let ctx = egui::Context::default();
-    let delay = settled_repaint_delay(app, &ctx);
+    let delay = settled_repaint_delay(app, &ctx, 4);
     assert!(
         req_rx.try_recv().is_ok(),
         "the first frames request highlighting"
@@ -122,14 +102,14 @@ fn debounced_highlight_request_wakes_ui_when_the_window_ends() {
     let (mut harness, req_rx) = make_app_with_request_channel();
     let app = &mut harness.app;
     let ctx = egui::Context::default();
-    settled_repaint_delay(app, &ctx);
+    settled_repaint_delay(app, &ctx, 4);
     while req_rx.try_recv().is_ok() {}
 
     // An edit lands while a render exists, so the next request waits out the window.
     insert_active_text(app, "x", 0);
     app.highlight_render = Some(render_at(0, 1));
     app.last_edit_at = Some(Instant::now() + FAR_FUTURE);
-    let delay = settled_repaint_delay(app, &ctx);
+    let delay = settled_repaint_delay(app, &ctx, 4);
     assert!(
         req_rx.try_recv().is_err(),
         "the request stays inside the debounce window"
@@ -140,7 +120,7 @@ fn debounced_highlight_request_wakes_ui_when_the_window_ends() {
     );
 
     app.last_edit_at = Some(Instant::now() - HIGHLIGHT_DEBOUNCE_MEDIUM);
-    let delay = settled_repaint_delay(app, &ctx);
+    let delay = settled_repaint_delay(app, &ctx, 4);
     assert!(
         req_rx.try_recv().is_ok(),
         "the request goes out once the window has ended"
@@ -157,14 +137,14 @@ fn staged_highlight_wakes_ui_when_the_apply_idle_wait_ends() {
     let (mut harness, _req_rx) = make_app_with_request_channel();
     let app = &mut harness.app;
     let ctx = egui::Context::default();
-    settled_repaint_delay(app, &ctx);
+    settled_repaint_delay(app, &ctx, 4);
 
     app.highlight_render = Some(render_at(app.active_revision(), 1));
     insert_active_text(app, "x", 0);
     let staged_revision = app.active_revision();
     app.highlight_staged = Some(render_at(staged_revision, app.active_text_len_bytes()));
     app.last_interaction_at = Some(Instant::now() + FAR_FUTURE);
-    let delay = settled_repaint_delay(app, &ctx);
+    let delay = settled_repaint_delay(app, &ctx, 4);
     assert!(
         app.highlight_staged.is_some(),
         "colors stay staged while the editor was just used"
@@ -175,7 +155,7 @@ fn staged_highlight_wakes_ui_when_the_apply_idle_wait_ends() {
     );
 
     app.last_interaction_at = Some(Instant::now() - HIGHLIGHT_APPLY_IDLE);
-    let delay = settled_repaint_delay(app, &ctx);
+    let delay = settled_repaint_delay(app, &ctx, 4);
     assert!(app.highlight_staged.is_none(), "idle editor applies colors");
     assert_eq!(
         app.highlight_render.as_ref().map(|render| render.revision),

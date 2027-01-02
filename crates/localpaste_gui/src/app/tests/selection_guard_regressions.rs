@@ -209,7 +209,7 @@ fn empty_search_preserves_dirty_content() {
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     assert_eq!(harness.app.save_status, SaveStatus::Dirty);
     assert!(harness.app.locks.is_locked("alpha").unwrap());
-    assert!(harness.app.locks.begin_mutation("alpha").is_err());
+    assert!(harness.app.locks.begin_mutation(["alpha"], None).is_err());
 }
 
 #[test]
@@ -434,6 +434,44 @@ fn stale_selection_failures_preserve_revisited_paste_and_its_draft() {
 }
 
 #[test]
+fn undo_follows_saved_body_across_filters_but_never_an_external_replacement() {
+    for changed in [false, true] {
+        let mut h = make_app();
+        let app = &mut h.app;
+        let ctx = egui::Context::default();
+        app.apply_virtual_commands(
+            &ctx,
+            &[
+                VirtualInputCommand::SelectAll,
+                VirtualInputCommand::InsertText("oops".into()),
+            ],
+        );
+        app.mark_dirty();
+        app.save_now();
+        let mut saved = app.selected_paste.clone().unwrap();
+        saved.content = app.active_snapshot();
+        app.apply_event(CoreEvent::PasteSaved {
+            paste: saved.clone(),
+        });
+        app.set_active_collection(SidebarCollection::Documents);
+        assert!(app.selected_id.is_none());
+        if changed {
+            saved.content = "external change".into();
+        }
+        app.select_loaded_paste(saved);
+        app.apply_virtual_commands(&ctx, &[VirtualInputCommand::Undo]);
+        assert_eq!(
+            app.active_snapshot(),
+            if changed {
+                "external change"
+            } else {
+                "content"
+            }
+        );
+    }
+}
+
+#[test]
 fn empty_collection_clears_saved_selection_and_releases_edit_lock() {
     let mut harness = make_app();
     assert!(harness.app.acquire_paste_lock("alpha"));
@@ -446,7 +484,7 @@ fn empty_collection_clears_saved_selection_and_releases_edit_lock() {
 }
 
 #[test]
-fn hidden_content_draft_remains_locked_until_the_latest_save_ack() {
+fn hidden_content_draft_remains_locked_after_the_latest_save_ack() {
     let mut harness = make_app();
     assert!(harness.app.acquire_paste_lock("alpha"));
     let mut alpha =
@@ -482,13 +520,13 @@ fn hidden_content_draft_remains_locked_until_the_latest_save_ack() {
     harness
         .app
         .apply_event(CoreEvent::PasteSaved { paste: alpha });
-    assert!(harness.app.selected_id.is_none());
+    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     assert_eq!(harness.app.save_status, SaveStatus::Saved);
-    assert!(!harness.app.locks.is_locked("alpha").unwrap());
+    assert!(harness.app.locks.is_locked("alpha").unwrap());
 }
 
 #[test]
-fn hidden_metadata_draft_remains_locked_until_the_latest_save_ack() {
+fn hidden_metadata_draft_remains_locked_after_the_latest_save_ack() {
     let mut harness = make_app();
     assert!(harness.app.acquire_paste_lock("alpha"));
     let mut alpha =
@@ -519,13 +557,13 @@ fn hidden_metadata_draft_remains_locked_until_the_latest_save_ack() {
     harness
         .app
         .apply_event(CoreEvent::PasteMetaSaved { paste: alpha });
-    assert!(harness.app.selected_id.is_none());
+    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
     assert!(!harness.app.metadata_dirty);
-    assert!(!harness.app.locks.is_locked("alpha").unwrap());
+    assert!(harness.app.locks.is_locked("alpha").unwrap());
 }
 
 #[test]
-fn refused_mutating_target_preserves_hidden_document_and_pending_picker_input() {
+fn refused_mutating_target_preserves_hidden_document_and_pending_editor_input() {
     let (mut harness, _event_tx) = make_app_with_event_tx();
     harness.app.picker_selection_pin = Some("alpha".into());
     harness.app.pastes = vec![test_summary("gamma", "Gamma", None, 4)].into();
@@ -533,16 +571,17 @@ fn refused_mutating_target_preserves_hidden_document_and_pending_picker_input() 
     harness.app.pending_selection_id = Some("queued".into());
     harness.app.pending_picker_selection_pin = Some("queued".into());
     harness.app.pending_delete_id = Some("alpha".into());
-    harness.app.pending_picker_open = Some(PendingPickerOpen {
-        id: "alpha".into(),
-        query: "needle".into(),
-        scope: SearchScope::Body,
-        case_sensitive: true,
-        input_events: vec![egui::Event::Text("retained".into())],
-        input_ready: false,
-    });
+    harness.app.pending_editor_open = Some(PendingEditorOpen::new(
+        EditorOpenTarget::Picker {
+            id: "alpha".into(),
+            query: "needle".into(),
+            scope: SearchScope::Body,
+            case_sensitive: true,
+        },
+        vec![egui::Event::Text("retained".into())],
+    ));
     let locks = harness.app.locks.clone();
-    let _mutation = locks.begin_mutation("beta").unwrap();
+    let _mutation = locks.begin_mutation(["beta"], None).unwrap();
     let epoch = harness.app.active_buffer_epoch;
     assert!(!harness.app.select_paste("beta".into()));
     assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
@@ -553,16 +592,23 @@ fn refused_mutating_target_preserves_hidden_document_and_pending_picker_input() 
         Some("queued")
     );
     assert_eq!(harness.app.pending_delete_id.as_deref(), Some("alpha"));
-    let pending = harness.app.pending_picker_open.as_ref().unwrap();
-    assert_eq!(pending.id, "alpha");
-    assert_eq!(pending.query, "needle");
-    assert_eq!(pending.scope, SearchScope::Body);
-    assert!(pending.case_sensitive);
+    let pending = harness.app.pending_editor_open.as_ref().unwrap();
     assert_eq!(
-        pending.input_events,
-        vec![egui::Event::Text("retained".into())]
+        pending.target,
+        EditorOpenTarget::Picker {
+            id: "alpha".into(),
+            query: "needle".into(),
+            scope: SearchScope::Body,
+            case_sensitive: true
+        }
     );
-    assert!(!pending.input_ready);
+    assert_eq!(
+        pending.input_batches,
+        VecDeque::from([EditorInputBatch::Native(vec![egui::Event::Text(
+            "retained".into()
+        )])])
+    );
+    assert_eq!(pending.phase, EditorOpenPhase::Opening);
     // Reconcile the hidden document after unrelated previously accepted work ends.
     harness.app.pending_selection_id = None;
     harness.app.pending_picker_selection_pin = None;
@@ -615,7 +661,7 @@ fn deferred_target_lock_refusal_preserves_hidden_document_after_content_or_metad
                 assert!(matches!(save, CoreCmd::UpdatePasteMeta { .. }) == metadata);
                 assert!(matches!(save, CoreCmd::UpdatePasteVirtual { .. }) != metadata);
                 let locks = harness.app.locks.clone();
-                let _mutation = refused.then(|| locks.begin_mutation("beta").unwrap());
+                let _mutation = refused.then(|| locks.begin_mutation(["beta"], None).unwrap());
                 let expected_content = alpha.content.clone();
                 let epoch = harness.app.active_buffer_epoch;
                 harness.app.apply_event(if metadata {
@@ -632,7 +678,7 @@ fn deferred_target_lock_refusal_preserves_hidden_document_after_content_or_metad
                     );
                     assert!(harness.app.pending_selection_id.is_none());
                     assert!(harness.app.pending_picker_selection_pin.is_none());
-                    assert_eq!(harness.app.pending_picker_open.is_some(), picker);
+                    assert_eq!(harness.app.pending_editor_open.is_some(), picker);
                     assert!(!harness.app.locks.is_locked("alpha").unwrap());
                     assert!(harness.app.locks.is_locked("beta").unwrap());
                     assert!(
@@ -646,7 +692,7 @@ fn deferred_target_lock_refusal_preserves_hidden_document_after_content_or_metad
                 assert_eq!(harness.app.active_snapshot(), expected_content);
                 assert!(harness.app.locks.is_locked("alpha").unwrap());
                 assert!(harness.app.pending_selection_id.is_none());
-                assert!(harness.app.pending_picker_open.is_none());
+                assert!(harness.app.pending_editor_open.is_none());
                 assert!(harness.app.pending_picker_selection_pin.is_none());
                 assert!(harness.cmd_rx.try_recv().is_err());
             }
@@ -685,7 +731,7 @@ fn deferred_picker_target_survives_input_transfer_before_save_ack() {
             }
             harness.app.raw_input_hook(&ctx, &mut input);
             assert_eq!(
-                harness.app.pending_picker_open.is_some(),
+                harness.app.pending_editor_open.is_some(),
                 transfer.is_none()
             );
             harness.app.apply_event(if metadata {
@@ -695,7 +741,7 @@ fn deferred_picker_target_survives_input_transfer_before_save_ack() {
             });
             assert_eq!(harness.app.selected_id.as_deref(), Some("picked"));
             let _ = recv_cmd(&harness.cmd_rx);
-            harness.app.maybe_dispatch_search();
+            harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
             assert!(matches!(
                 recv_cmd(&harness.cmd_rx),
                 CoreCmd::SearchPastes { .. }
@@ -760,14 +806,14 @@ fn native_paste_during_deferred_picker_open_retains_editor_paste_input() {
         assert_eq!(
             harness
                 .app
-                .pending_picker_open
+                .pending_editor_open
                 .as_ref()
                 .unwrap()
-                .input_events,
-            vec![
+                .input_batches,
+            VecDeque::from([EditorInputBatch::Native(vec![
                 key_event(egui::Key::V, modifiers),
                 egui::Event::Paste("native payload".into())
-            ]
+            ])])
         );
         assert!(harness.cmd_rx.try_recv().is_err());
         assert_eq!(harness.app.active_snapshot(), before);

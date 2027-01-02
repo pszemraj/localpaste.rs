@@ -278,16 +278,16 @@ fn review_regression_editor_and_toolbar_copies_supersede_picker_requests() {
             let label = if action == "toolbar link" {
                 // Copy Link lives in the toolbar's More menu.
                 let more = rendered_label_center(&output, MORE_MENU_LABEL);
-                for pressed in [true, false] {
+                click_primary(more, None, |events| {
                     run_full_update_with_input(
                         &mut harness.app,
                         &ctx,
                         egui::RawInput {
-                            events: primary_pointer_events(more, pressed),
+                            events,
                             ..Default::default()
                         },
-                    );
-                }
+                    )
+                });
                 // The menu's first frame is an invisible sizing pass.
                 output =
                     run_full_update_with_input(&mut harness.app, &ctx, egui::RawInput::default());
@@ -296,16 +296,16 @@ fn review_regression_editor_and_toolbar_copies_supersede_picker_requests() {
                 "Copy"
             };
             let pos = rendered_label_center(&output, label);
-            for pressed in [true, false] {
+            click_primary(pos, None, |events| {
                 outputs.push(run_full_update_with_input(
                     &mut harness.app,
                     &ctx,
                     egui::RawInput {
-                        events: primary_pointer_events(pos, pressed),
+                        events,
                         ..Default::default()
                     },
                 ));
-            }
+            });
             outputs.push(run_full_update_with_input(
                 &mut harness.app,
                 &ctx,
@@ -336,7 +336,9 @@ fn review_regression_editor_and_toolbar_copies_supersede_picker_requests() {
         }
         let expected = match action {
             "toolbar copy" => "dirty alpha".to_string(),
-            "toolbar link" => util::api_paste_link_for_copy(harness.app.server_addr, "alpha"),
+            "toolbar link" => {
+                util::api_paste_link_for_copy(harness.app.server.as_ref().unwrap().addr(), "alpha")
+            }
             _ => "alpha".to_string(),
         };
         let mut beta = Paste::new("stale beta".into(), "Beta".into());
@@ -465,7 +467,7 @@ fn command_palette_copies_supersede_a_pending_picker_copy() {
         let expected = if query == "copy paste" {
             "dirty alpha".to_string()
         } else {
-            util::api_paste_link_for_copy(harness.app.server_addr, "alpha")
+            util::api_paste_link_for_copy(harness.app.server.as_ref().unwrap().addr(), "alpha")
         };
         assert!(!harness.app.command_palette_open);
         assert!(harness.app.pending_copy_action.is_none());
@@ -699,7 +701,7 @@ fn repeated_picker_copy_uses_the_latest_requested_snapshot() {
     // A reply produced after the frame's initial drain waits until the next frame.
     // The unselected target remains writable through the embedded API meanwhile.
     assert!(!harness.app.locks.is_locked("beta").unwrap());
-    let mutation = harness.app.locks.begin_mutation("beta").unwrap();
+    let mutation = harness.app.locks.begin_mutation(["beta"], None).unwrap();
     db.pastes
         .update(
             "beta",
@@ -711,6 +713,7 @@ fn repeated_picker_copy_uses_the_latest_requested_snapshot() {
                 folder_id: None,
                 tags: None,
             },
+            None,
         )
         .unwrap();
     drop(mutation);

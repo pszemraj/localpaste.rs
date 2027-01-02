@@ -4,14 +4,44 @@ use crate::error::AppError;
 use crate::DB_OWNER_LOCK_FILE_NAME;
 use fs2::FileExt;
 use std::fs::{self, File, OpenOptions};
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 /// Process-lifetime owner lock guard.
 ///
 /// Keeping this value alive holds an exclusive OS lock on `db.owner.lock`.
 pub struct OwnerLockGuard {
     file: File,
-    lock_path: PathBuf,
+    /// Resolve aliases once so the lock, database and backups use the same directory.
+    pub(super) db_dir: PathBuf,
+}
+
+impl OwnerLockGuard {
+    /// Whether a previous writer successfully initialized this database.
+    ///
+    /// # Returns
+    /// True when the owner file records a completed initialization.
+    ///
+    /// # Errors
+    /// Returns any failure reading the lock file metadata.
+    pub(super) fn store_was_initialized(&self) -> io::Result<bool> {
+        Ok(self.file.metadata()?.len() != 0)
+    }
+
+    /// Mark successful startup without replacing the inode that owns the writer lock.
+    ///
+    /// # Returns
+    /// Success if the marker exists or was written and synced.
+    ///
+    /// # Errors
+    /// Returns any error inspecting, writing or syncing the marker.
+    pub(super) fn mark_store_initialized(&self) -> io::Result<()> {
+        if !self.store_was_initialized()? {
+            (&self.file).write_all(b"initialized\n")?;
+            self.file.sync_data()?;
+        }
+        Ok(())
+    }
 }
 
 impl Drop for OwnerLockGuard {
@@ -19,7 +49,7 @@ impl Drop for OwnerLockGuard {
         if let Err(err) = self.file.unlock() {
             tracing::warn!(
                 "Failed to release owner lock {:?} during drop: {}",
-                self.lock_path,
+                owner_lock_path(&self.db_dir),
                 err
             );
         }
@@ -30,8 +60,8 @@ impl Drop for OwnerLockGuard {
 ///
 /// # Returns
 /// Fully qualified owner-lock path (`<db_path>/db.owner.lock`).
-pub fn owner_lock_path(db_path: &str) -> PathBuf {
-    PathBuf::from(db_path).join(DB_OWNER_LOCK_FILE_NAME)
+pub fn owner_lock_path(db_path: impl AsRef<Path>) -> PathBuf {
+    db_path.as_ref().join(DB_OWNER_LOCK_FILE_NAME)
 }
 
 /// Acquire and hold an exclusive owner lock for the process lifetime.
@@ -42,16 +72,14 @@ pub fn owner_lock_path(db_path: &str) -> PathBuf {
 /// # Errors
 /// Returns an error when lock file creation/open or lock acquisition fails.
 pub fn acquire_owner_lock_for_lifetime(db_path: &str) -> Result<OwnerLockGuard, AppError> {
-    let lock_path = owner_lock_path(db_path);
-    if let Some(parent) = lock_path.parent() {
-        fs::create_dir_all(parent).map_err(|err| {
+    let db_dir = fs::create_dir_all(db_path)
+        .and_then(|()| fs::canonicalize(db_path))
+        .map_err(|err| {
             AppError::StorageMessage(format!(
-                "Failed to prepare owner lock parent '{}': {}",
-                parent.display(),
-                err
+                "Failed to prepare owner lock parent '{db_path}': {err}"
             ))
         })?;
-    }
+    let lock_path = owner_lock_path(&db_dir);
 
     let file = OpenOptions::new()
         .create(true)
@@ -68,7 +96,7 @@ pub fn acquire_owner_lock_for_lifetime(db_path: &str) -> Result<OwnerLockGuard, 
         })?;
 
     match file.try_lock_exclusive() {
-        Ok(()) => Ok(OwnerLockGuard { file, lock_path }),
+        Ok(()) => Ok(OwnerLockGuard { file, db_dir }),
         Err(err) if lock_conflict_error(&err) => Err(AppError::StorageMessage(format!(
             "Database owner lock '{}' is already held by another LocalPaste writer: {}",
             lock_path.display(),

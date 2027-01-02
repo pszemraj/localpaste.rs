@@ -8,7 +8,7 @@
 
 use super::super::*;
 use super::properties_drawer::MetadataTextField;
-use crate::app::util::parse_tags_csv;
+use crate::app::util::{format_tags_csv, parse_tags_csv};
 use eframe::egui;
 
 /// Label of the overflow menu holding the less frequent paste actions.
@@ -98,14 +98,47 @@ impl LocalPasteApp {
     ) -> ToolbarRequests {
         let mut requests = ToolbarRequests::default();
         ui.scope(|ui| {
-            apply_compact_meta_row_style(ui);
+            style::apply_compact_editor_row_spacing(ui, 28.0);
+            let text_styles = &mut ui.style_mut().text_styles;
+            for text_style in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                if let Some(font) = text_styles.get_mut(&text_style) {
+                    font.size = (font.size - 2.0).max(10.0);
+                }
+            }
+            let tags = parse_tags_csv(&self.edit_tags);
+            let chips = TagChips {
+                visible: tags
+                    .iter()
+                    .take(MAX_VISIBLE_TAGS)
+                    .map(|tag| {
+                        let label = format!("#{tag}");
+                        let width = button_width(ui, &label);
+                        (label, width)
+                    })
+                    .collect(),
+                overflow: (0..tags.len().min(MAX_VISIBLE_TAGS + 1))
+                    .map(|visible| {
+                        let hidden = tags.len() - visible;
+                        {
+                            let label = format!("+{hidden}");
+                            let width = button_width(ui, &label);
+                            (label, width)
+                        }
+                    })
+                    .collect(),
+            };
+            let spacing = ui.spacing().item_spacing.x;
+            let overflow_reserve = chips
+                .overflow
+                .first()
+                .map_or(0.0, |(_, width)| width + spacing);
             let actions_width = toolbar_actions_width(ui);
             let metadata_min_width = TITLE_MIN_WIDTH
                 + TITLE_MARGIN.sum().x
                 + LANGUAGE_COMBO_WIDTH
                 + button_width(ui, "Apply")
-                + 2.0 * ui.spacing().item_spacing.x
-                + overflow_chip_reserve(ui, parse_tags_csv(self.edit_tags.as_str()).len());
+                + 2.0 * spacing
+                + overflow_reserve;
             if ui.available_width() >= metadata_min_width + GROUP_GAP + actions_width {
                 let (row_rect, _) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -129,11 +162,13 @@ impl LocalPasteApp {
                         .max_rect(row_rect.with_max_x(metadata_right.max(row_rect.left())))
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
-                self.render_toolbar_metadata(&mut metadata_ui, &mut requests);
+                self.render_toolbar_metadata(&mut metadata_ui, &tags, &chips, &mut requests);
             } else {
                 // A row of its own can still be wider than the pane, as with
                 // Properties open in the minimum window, so each group wraps.
-                ui.horizontal_wrapped(|ui| self.render_toolbar_metadata(ui, &mut requests));
+                ui.horizontal_wrapped(|ui| {
+                    self.render_toolbar_metadata(ui, &tags, &chips, &mut requests)
+                });
                 ui.horizontal_wrapped(|ui| {
                     self.render_toolbar_actions(
                         ui,
@@ -148,15 +183,22 @@ impl LocalPasteApp {
     }
 
     /// Title, language, Apply, and tag chips, laid out left to right.
-    fn render_toolbar_metadata(&mut self, ui: &mut egui::Ui, requests: &mut ToolbarRequests) {
+    fn render_toolbar_metadata(
+        &mut self,
+        ui: &mut egui::Ui,
+        tags: &[String],
+        chips: &TagChips,
+        requests: &mut ToolbarRequests,
+    ) {
         let background_mutation_blocked = self.mutation_shortcut_block_reason().is_some();
         let save_blocked = self.save_block_reason().is_some();
-        let tags = parse_tags_csv(self.edit_tags.as_str());
         let apply_width = button_width(ui, "Apply");
         let spacing = ui.spacing().item_spacing.x;
-        let tags_width = visible_tag_chips(ui, &tags, f32::INFINITY)
+        let tags_width = chips
+            .visible
             .iter()
-            .map(|chip| chip.width + spacing)
+            .chain(chips.overflow.get(chips.visible.len()))
+            .map(|(_, width)| width + spacing)
             .sum::<f32>();
         let title_width = (ui.available_width()
             - TITLE_MARGIN.sum().x
@@ -186,22 +228,30 @@ impl LocalPasteApp {
         {
             requests.apply_metadata = true;
         }
-        for chip in visible_tag_chips(ui, &tags, ui.available_width()) {
-            match chip.tag {
-                Some(tag) => {
-                    if small_toolbar_button(ui, chip.label).clicked() {
-                        requests.tag_search = Some(tag);
-                    }
-                }
-                None => {
-                    if small_toolbar_button(ui, chip.label)
-                        .on_hover_text(tags.join(", "))
-                        .clicked()
-                    {
-                        requests.properties = true;
-                    }
-                }
+        let available = ui.available_width();
+        let mut used = 0.0;
+        let mut shown = 0;
+        for (index, (label, width)) in chips.visible.iter().enumerate() {
+            let reserve = chips
+                .overflow
+                .get(index + 1)
+                .map_or(0.0, |(_, width)| width + spacing);
+            if used + width + spacing + reserve > available {
+                break;
             }
+            used += width + spacing;
+            shown += 1;
+            if small_toolbar_button(ui, label.as_str()).clicked() {
+                requests.tag_search = Some(tags[index].clone());
+            }
+        }
+        if chips.overflow.get(shown).is_some_and(|(label, width)| {
+            used + width <= available
+                && small_toolbar_button(ui, label.as_str())
+                    .on_hover_text(format_tags_csv(tags))
+                    .clicked()
+        }) {
+            requests.properties = true;
         }
     }
 
@@ -294,11 +344,17 @@ impl LocalPasteApp {
     ) -> bool {
         let button = toolbar_button(MORE_MENU_LABEL).small();
         let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
-            if ui.add(toolbar_button("Copy Link")).clicked() {
+            if ui
+                .add_enabled(self.server.is_some(), toolbar_button("Copy Link"))
+                .clicked()
+            {
                 requests.copy_link = true;
             }
             if ui
-                .add_enabled(!background_mutation_blocked, toolbar_button("Duplicate"))
+                .add_enabled(
+                    !background_mutation_blocked && !self.repair_has_queued_input(),
+                    toolbar_button("Duplicate"),
+                )
                 .clicked()
             {
                 requests.duplicate = true;
@@ -314,72 +370,9 @@ impl LocalPasteApp {
     }
 }
 
-/// One tag chip: a tag that searches on click, or the `+N` overflow chip.
-struct TagChip {
-    label: String,
-    tag: Option<String>,
-    width: f32,
-}
-
-/// Chooses the tag chips that fit in `available_width`.
-///
-/// At most [`MAX_VISIBLE_TAGS`] tags show; any tag that does not fit or is
-/// beyond the cap is counted by a trailing `+N` chip.
-fn visible_tag_chips(ui: &egui::Ui, tags: &[String], available_width: f32) -> Vec<TagChip> {
-    let spacing = ui.spacing().item_spacing.x;
-    let overflow_label = |hidden: usize| format!("+{hidden}");
-    let mut chips = Vec::new();
-    let mut used = 0.0;
-    for (index, tag) in tags.iter().enumerate().take(MAX_VISIBLE_TAGS) {
-        let label = format!("#{tag}");
-        let width = button_width(ui, &label);
-        let hidden_after = tags.len() - index - 1;
-        let reserve = if hidden_after > 0 {
-            button_width(ui, &overflow_label(hidden_after)) + spacing
-        } else {
-            0.0
-        };
-        if used + width + spacing + reserve > available_width {
-            break;
-        }
-        used += width + spacing;
-        chips.push(TagChip {
-            label,
-            tag: Some(tag.clone()),
-            width,
-        });
-    }
-    let hidden = tags.len() - chips.len();
-    if hidden > 0 {
-        let label = overflow_label(hidden);
-        let width = button_width(ui, &label);
-        if used + width <= available_width {
-            chips.push(TagChip {
-                label,
-                tag: None,
-                width,
-            });
-        }
-    }
-    chips
-}
-
-/// Room the one-row layout keeps for tags: the widest `+N` chip and its spacing.
-///
-/// Reserving it means a paste with tags always shows tag chips or the `+N`
-/// chip, rather than losing both just above the two-row threshold.
-///
-/// # Arguments
-/// - `ui`: UI in the toolbar's style.
-/// - `tag_count`: Number of tags on the paste.
-///
-/// # Returns
-/// The reserved width, or zero for a paste without tags.
-fn overflow_chip_reserve(ui: &egui::Ui, tag_count: usize) -> f32 {
-    if tag_count == 0 {
-        return 0.0;
-    }
-    button_width(ui, &format!("+{tag_count}")) + ui.spacing().item_spacing.x
+struct TagChips {
+    visible: Vec<(String, f32)>,
+    overflow: Vec<(String, f32)>,
 }
 
 /// Width of a toolbar button showing `label` in the current style.
@@ -413,20 +406,4 @@ fn toolbar_button(label: impl Into<egui::WidgetText>) -> egui::Button<'static> {
 
 fn small_toolbar_button(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>) -> egui::Response {
     ui.add(toolbar_button(label).small())
-}
-
-fn apply_compact_meta_row_style(ui: &mut egui::Ui) {
-    let mut compact_style = (**ui.style()).clone();
-    for text_style in [egui::TextStyle::Body, egui::TextStyle::Button] {
-        if let Some(font) = compact_style.text_styles.get(&text_style).cloned() {
-            compact_style.text_styles.insert(
-                text_style,
-                egui::FontId::new((font.size - 2.0).max(10.0), font.family),
-            );
-        }
-    }
-    compact_style.spacing.button_padding = egui::vec2(8.0, 4.0);
-    compact_style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    compact_style.spacing.interact_size.y = 28.0;
-    ui.set_style(compact_style);
 }

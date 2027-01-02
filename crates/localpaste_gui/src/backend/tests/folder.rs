@@ -9,24 +9,16 @@ fn backend_rejects_assignment_into_delete_marked_folder() {
     let folder_id = folder.id.clone();
     db.folders.create(&folder).expect("create folder");
     db.folders
-        .mark_deleting(std::slice::from_ref(&folder_id))
+        .mark_deleting(&folder_id)
         .expect("mark folder deleting");
 
     let backend = spawn_backend(db, 10 * 1024 * 1024);
-    backend
-        .cmd_tx
-        .send(CoreCmd::CreatePaste {
-            content: "seed".to_string(),
-        })
-        .expect("send create paste");
-    let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
-        other => panic!("unexpected event: {:?}", other),
-    };
+    let paste_id = create_test_paste(&backend, "seed").id;
 
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: None,
             language: None,
@@ -110,20 +102,12 @@ fn backend_folder_commands_enforce_parenting_rules_and_migrate_on_delete() {
         .expect("send missing-parent create");
     expect_error_contains(&backend.evt_rx, "does not exist");
 
-    backend
-        .cmd_tx
-        .send(CoreCmd::CreatePaste {
-            content: "folder-owned".to_string(),
-        })
-        .expect("send create paste");
-    let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
-        other => panic!("unexpected event: {:?}", other),
-    };
+    let paste_id = create_test_paste(&backend, "folder-owned").id;
 
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: Some("folder-owned".to_string()),
             language: None,

@@ -185,9 +185,7 @@ fn help_dismissal_skips_a_properties_field_closed_behind_it() {
     assert!(harness.app.shortcut_help_open);
     // Help leaves the drawer's Close button uncovered and clickable.
     let close = label_rects(&output, "Close", |pos| pos.x > 600.0)[0].center();
-    for pressed in [true, false] {
-        frame(&mut harness.app, primary_pointer_events(close, pressed));
-    }
+    click_primary(close, None, |events| frame(&mut harness.app, events));
     assert!(!harness.app.properties_drawer_open);
     assert!(harness.app.shortcut_help_open);
     frame(&mut harness.app, vec![]);
@@ -264,8 +262,7 @@ fn discovery_overlays_block_background_mutation_and_properties_chords() {
             if key == egui::Key::V {
                 assert_eq!(harness.app.save_status, SaveStatus::Dirty);
             }
-            assert_eq!(harness.app.paste_as_new_pending_frames, 0);
-            assert!(harness.app.paste_as_new_clipboard_requested_at.is_none());
+            assert_eq!(harness.app.paste_as_new_intent, PasteAsNewIntent::Idle);
             assert!(!output.viewport_output.values().any(|viewport| viewport
                 .commands
                 .iter()
@@ -370,13 +367,9 @@ fn open_picker_scope_menu_owns_arrows_enter_and_escape() {
             .last()
             .expect("picker scope menu button")
             .center();
-        for pressed in [true, false] {
-            frame(
-                &mut harness.app,
-                &ctx,
-                primary_pointer_events(scope_button, pressed),
-            );
-        }
+        click_primary(scope_button, None, |events| {
+            frame(&mut harness.app, &ctx, events)
+        });
         assert!(egui::Popup::is_any_open(&ctx), "the scope menu is open");
 
         frame(
@@ -386,7 +379,8 @@ fn open_picker_scope_menu_owns_arrows_enter_and_escape() {
         );
         assert_eq!(harness.app.paste_picker_scope, SearchScope::Title);
         assert_eq!(
-            harness.app.paste_picker_selected, 0,
+            harness.app.paste_picker_selected_id.as_deref(),
+            Some("alpha"),
             "Down moves within the menu, not the results"
         );
 
@@ -412,7 +406,10 @@ fn open_picker_scope_menu_owns_arrows_enter_and_escape() {
             &ctx,
             vec![key_event(egui::Key::ArrowDown, egui::Modifiers::NONE)],
         );
-        assert_eq!(harness.app.paste_picker_selected, 1);
+        assert_eq!(
+            harness.app.paste_picker_selected_id.as_deref(),
+            Some("beta")
+        );
     }
 }
 
@@ -435,13 +432,9 @@ fn opening_discovery_closes_a_menu_left_open_behind_it() {
             .first()
             .expect("sidebar scope menu button")
             .center();
-        for pressed in [true, false] {
-            frame(
-                &mut harness.app,
-                &ctx,
-                primary_pointer_events(sidebar_scope, pressed),
-            );
-        }
+        click_primary(sidebar_scope, None, |events| {
+            frame(&mut harness.app, &ctx, events)
+        });
         assert!(
             egui::Popup::is_any_open(&ctx),
             "the sidebar scope menu is open"
@@ -470,7 +463,8 @@ fn opening_discovery_closes_a_menu_left_open_behind_it() {
                 vec![key_event(egui::Key::ArrowDown, egui::Modifiers::NONE)],
             );
             assert_eq!(
-                harness.app.paste_picker_selected, 1,
+                harness.app.paste_picker_selected_id.as_deref(),
+                Some("beta"),
                 "Down reaches the picker"
             );
             assert_eq!(
@@ -489,7 +483,7 @@ fn failed_picker_search_stays_visible_until_explicit_retry() {
     harness.app.open_paste_picker();
     harness.app.set_paste_picker_query("needle".into());
     harness.app.palette_search_last_input_at = Some(Instant::now() - SEARCH_DEBOUNCE);
-    harness.app.maybe_dispatch_palette_search();
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
     assert!(matches!(
         recv_cmd(&harness.cmd_rx),
         CoreCmd::SearchPalette { .. }
@@ -520,14 +514,8 @@ fn failed_picker_search_stays_visible_until_explicit_retry() {
     );
     assert!(harness.app.palette_search_last_input_at.is_none());
     let retry = rendered_label_center(&output, "Retry");
-    for pressed in [true, false] {
-        frame(
-            &mut harness.app,
-            &ctx,
-            primary_pointer_events(retry, pressed),
-        );
-    }
-    harness.app.maybe_dispatch_palette_search();
+    click_primary(retry, None, |events| frame(&mut harness.app, &ctx, events));
+    harness.app.maybe_dispatch_search(SearchSurface::Picker);
     assert!(
         matches!(recv_cmd(&harness.cmd_rx), CoreCmd::SearchPalette { query, .. } if query == "needle")
     );
@@ -619,7 +607,7 @@ fn delete_shortcut_guard_preserves_editor_delete_ownership_and_global_unfocused_
     for focused in [false, true] {
         let (mut harness, _event_tx) = make_app_with_event_tx();
         let ctx = egui::Context::default();
-        harness.app.version_ui.history_reset_in_flight_paste_id = Some("alpha".into());
+        harness.app.version_ui.history_restore_in_flight_paste_id = Some("alpha".into());
         run_full_update(&mut harness.app, &ctx, vec![]);
         if focused {
             ctx.memory_mut(|memory| memory.request_focus(egui::Id::new(SEARCH_INPUT_ID)));
@@ -652,7 +640,10 @@ fn canceled_clipboard_reply_after_discovery_dismissal_does_not_edit_current_past
         &ctx,
         vec![key_event(egui::Key::F1, egui::Modifiers::NONE)],
     );
-    assert_eq!(harness.app.paste_as_new_pending_frames, 0);
+    assert!(matches!(
+        harness.app.paste_as_new_intent,
+        PasteAsNewIntent::Canceled(_)
+    ));
     run_discovery_frame_once(
         &mut harness.app,
         &ctx,

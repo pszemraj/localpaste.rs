@@ -104,6 +104,70 @@ impl MutedHintExt for egui::TextEdit<'_> {
     }
 }
 
+/// Append installed fonts for scripts missing from the bundled faces. Keep
+/// them last so ordinary code retains its fixed-width metrics.
+fn add_system_fallbacks(fonts: &mut FontDefinitions) {
+    #[cfg(target_os = "macos")]
+    let candidates = [
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+        "/System/Library/Fonts/GeezaPro.ttc",
+        "/System/Library/Fonts/SFHebrew.ttf",
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        "/System/Library/Fonts/Kohinoor.ttc",
+        "/System/Library/Fonts/ThonburiUI.ttc",
+        "/System/Library/Fonts/Apple Symbols.ttf",
+    ];
+    #[cfg(target_os = "windows")]
+    let candidates = [
+        "msyh.ttc",
+        "msgothic.ttc",
+        "segoeui.ttf",
+        "arial.ttf",
+        "malgun.ttf",
+        "nirmala.ttf",
+        "leelawui.ttf",
+        "seguisym.ttf",
+    ];
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let candidates = [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansThai-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
+    ];
+    static FALLBACKS: std::sync::OnceLock<Vec<(&str, std::sync::Arc<FontData>)>> =
+        std::sync::OnceLock::new();
+    let installed = FALLBACKS.get_or_init(|| {
+        candidates
+            .into_iter()
+            .filter_map(|name| {
+                #[cfg(target_os = "windows")]
+                let path = std::path::PathBuf::from(std::env::var_os("WINDIR")?)
+                    .join("Fonts")
+                    .join(name);
+                #[cfg(not(target_os = "windows"))]
+                let path = name;
+                let bytes = std::fs::read(path).ok()?;
+                Some((name, FontData::from_owned(bytes).into()))
+            })
+            .collect()
+    });
+    for (name, data) in installed {
+        fonts.font_data.insert((*name).into(), data.clone());
+        for names in fonts.families.values_mut() {
+            names.push((*name).into());
+        }
+    }
+}
+
 impl LocalPasteApp {
     /// Applies LocalPaste UI theme/fonts once per app lifetime.
     pub(crate) fn ensure_style(&mut self, ctx: &egui::Context) {
@@ -140,6 +204,17 @@ impl LocalPasteApp {
         if !editor_font_ready {
             warn!("0xProto font missing; falling back to monospace in editor");
         }
+        // egui rasterizes outlines. A bitmap-only system emoji font can
+        // provide a character mapping yet leave a blank cell.
+        let emoji = FontData::from_static(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/NotoEmoji/NotoEmoji.ttf"
+        )));
+        fonts.font_data.insert("Noto Emoji".into(), emoji.into());
+        for names in fonts.families.values_mut() {
+            names.push("Noto Emoji".into());
+        }
+        add_system_fallbacks(&mut fonts);
         ctx.set_fonts(fonts);
 
         let mut style = (*ctx.global_style()).clone();
@@ -241,4 +316,16 @@ impl LocalPasteApp {
         ctx.set_global_style(style);
         self.style_applied = true;
     }
+}
+
+/// Applies the spacing shared by the toolbar and Find.
+///
+/// # Arguments
+/// - `ui`: Row to configure.
+/// - `height`: Control height in points.
+pub(super) fn apply_compact_editor_row_spacing(ui: &mut egui::Ui, height: f32) {
+    let spacing = &mut ui.style_mut().spacing;
+    spacing.button_padding = egui::vec2(8.0, 4.0);
+    spacing.item_spacing = egui::vec2(8.0, 6.0);
+    spacing.interact_size.y = height;
 }

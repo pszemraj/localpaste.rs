@@ -3,11 +3,11 @@
 use super::*;
 use crate::db::paste::{CURRENT_PASTES_META_SCHEMA_VERSION, META_SCHEMA_VERSION_KEY};
 use crate::db::tables::{PASTES_META, PASTES_META_STATE};
+use crate::models::paste::SearchScope;
 use chrono::Duration;
-use redb::ReadableDatabase;
 
 #[test]
-fn paste_list_and_list_meta_order_by_updated_and_honor_limit() {
+fn paste_list_meta_orders_by_updated_and_honors_limit() {
     let (db, _temp) = setup_test_db();
     let now = chrono::Utc::now();
 
@@ -22,11 +22,6 @@ fn paste_list_and_list_meta_order_by_updated_and_honor_limit() {
     db.pastes.create(&older).expect("create older");
     db.pastes.create(&newer).expect("create newer");
 
-    let rows = db.pastes.list(1, None).expect("list canonical");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].id, newer_id);
-    assert_ne!(rows[0].id, older_id);
-
     let metas = db.pastes.list_meta(1, None).expect("list");
     assert_eq!(metas.len(), 1);
     assert_eq!(metas[0].id, newer_id);
@@ -36,141 +31,24 @@ fn paste_list_and_list_meta_order_by_updated_and_honor_limit() {
     let every = db.pastes.list_meta(usize::MAX, None).expect("list all");
     let ids: Vec<&str> = every.iter().map(|meta| meta.id.as_str()).collect();
     assert_eq!(ids, [newer_id.as_str(), older_id.as_str()]);
-}
 
-#[test]
-fn paste_search_respects_exact_match_and_top_k_ranking() {
-    enum SearchCase {
-        ExactMatch,
-        TopKRanking,
-    }
-
-    let cases = [SearchCase::ExactMatch, SearchCase::TopKRanking];
-    for case in cases {
-        let (db, _temp) = setup_test_db();
-        match case {
-            SearchCase::ExactMatch => {
-                let paste1 = Paste::new("Rust is awesome".to_string(), "p1".to_string());
-                let paste2 = Paste::new("Python is great".to_string(), "p2".to_string());
-                let paste3 = Paste::new("JavaScript rocks".to_string(), "p3".to_string());
-
-                db.pastes.create(&paste1).expect("create");
-                db.pastes.create(&paste2).expect("create");
-                db.pastes.create(&paste3).expect("create");
-
-                let results = db.pastes.search("rust", 10, None, None).expect("search");
-                assert_eq!(results.len(), 1);
-                assert_eq!(results[0].id, paste1.id);
-            }
-            SearchCase::TopKRanking => {
-                let strongest = Paste::new(
-                    "no query term in body".to_string(),
-                    "needle-name".to_string(),
-                );
-                let medium = Paste::new(
-                    "contains needle in content".to_string(),
-                    "plain-a".to_string(),
-                );
-                let weak = Paste::new("also needle in content".to_string(), "plain-b".to_string());
-
-                db.pastes.create(&strongest).expect("create");
-                db.pastes.create(&medium).expect("create");
-                db.pastes.create(&weak).expect("create");
-
-                let results = db.pastes.search("needle", 1, None, None).expect("search");
-                assert_eq!(results.len(), 1);
-                assert_eq!(results[0].id, strongest.id);
-            }
-        }
-    }
-}
-
-#[test]
-fn paste_search_matches_content_case_insensitively_by_default_and_case_sensitively_when_requested()
-{
-    let (db, _temp) = setup_test_db();
-    let paste = Paste::new(
-        "The Basic Substring Needle lives only in content.".to_string(),
-        "plain-title".to_string(),
-    );
-    db.pastes.create(&paste).expect("create");
-
-    let default_results = db
+    let mut tied = Paste::new("tied".to_string(), "tied".to_string());
+    tied.updated_at = now;
+    let tied_id = tied.id.clone();
+    db.pastes
+        .create(&tied)
+        .expect("create with matching timestamp");
+    let mut first_two = [newer_id.as_str(), tied_id.as_str()];
+    first_two.sort();
+    let page = db.pastes.list_meta(1, None).expect("first page");
+    assert_eq!(page[0].id, first_two[0]);
+    let cursor = (now.timestamp_millis() as u64, page[0].id.as_str());
+    let tail = db
         .pastes
-        .search("basic substring needle", 10, None, None)
-        .expect("default search");
-    assert_eq!(default_results.len(), 1);
-    assert_eq!(default_results[0].id, paste.id);
-
-    let mismatched_case_results = db
-        .pastes
-        .search_with_options(
-            "basic substring needle",
-            10,
-            None,
-            None,
-            SearchOptions {
-                case_sensitive: true,
-            },
-        )
-        .expect("case-sensitive search");
-    assert!(mismatched_case_results.is_empty());
-
-    let exact_case_results = db
-        .pastes
-        .search_with_options(
-            "Basic Substring Needle",
-            10,
-            None,
-            None,
-            SearchOptions {
-                case_sensitive: true,
-            },
-        )
-        .expect("case-sensitive search");
-    assert_eq!(exact_case_results.len(), 1);
-    assert_eq!(exact_case_results[0].id, paste.id);
-}
-
-#[test]
-fn paste_search_combines_full_content_and_metadata_derived_matches() {
-    let (db, _temp) = setup_test_db();
-    let content_only = Paste::new(
-        "plain exact full body marker only in content".to_string(),
-        "plain-title".to_string(),
-    );
-    let derived_terms = Paste::new(
-        "fsdp2 validation failed after cublaslt retry\nfsdp2 validation repeated\n".to_string(),
-        "silent-forest".to_string(),
-    );
-    let mut language_only = Paste::new("hello world".to_string(), "language-note".to_string());
-    language_only.language = Some("python".to_string());
-    language_only.language_is_manual = true;
-
-    db.pastes.create(&content_only).expect("create content");
-    db.pastes.create(&derived_terms).expect("create derived");
-    db.pastes.create(&language_only).expect("create language");
-
-    let content_results = db
-        .pastes
-        .search("exact full body marker", 10, None, None)
-        .expect("content search");
-    assert_eq!(content_results.len(), 1);
-    assert_eq!(content_results[0].id, content_only.id);
-
-    let derived_results = db
-        .pastes
-        .search("fsdp2 cublaslt", 10, None, None)
-        .expect("derived search");
-    assert_eq!(derived_results.len(), 1);
-    assert_eq!(derived_results[0].id, derived_terms.id);
-
-    let language_results = db
-        .pastes
-        .search("python", 10, None, None)
-        .expect("language search");
-    assert_eq!(language_results.len(), 1);
-    assert_eq!(language_results[0].id, language_only.id);
+        .list_meta_after(usize::MAX, None, Some(cursor))
+        .expect("next page");
+    let ids: Vec<&str> = tail.iter().map(|meta| meta.id.as_str()).collect();
+    assert_eq!(ids, [first_two[1], older_id.as_str()]);
 }
 
 #[test]
@@ -195,7 +73,14 @@ fn paste_search_meta_uses_persisted_metadata_and_derived_terms() {
 
     let results = db
         .pastes
-        .search_meta("rust", 10, None, None)
+        .search_scoped_with_options(
+            "rust",
+            10,
+            None,
+            None,
+            SearchOptions::default(),
+            SearchScope::Metadata,
+        )
         .expect("search");
     let ids: Vec<String> = results.into_iter().map(|m| m.id).collect();
     assert!(ids.contains(&by_name.id));
@@ -215,7 +100,7 @@ fn paste_search_meta_case_sensitive_keeps_exact_language_matches() {
 
     let exact_results = db
         .pastes
-        .search_meta_with_options(
+        .search_scoped_with_options(
             "rust",
             10,
             None,
@@ -223,6 +108,7 @@ fn paste_search_meta_case_sensitive_keeps_exact_language_matches() {
             SearchOptions {
                 case_sensitive: true,
             },
+            SearchScope::Metadata,
         )
         .expect("case-sensitive language search");
     assert_eq!(exact_results.len(), 1);
@@ -230,7 +116,7 @@ fn paste_search_meta_case_sensitive_keeps_exact_language_matches() {
 
     let mismatched_results = db
         .pastes
-        .search_meta_with_options(
+        .search_scoped_with_options(
             "Rust",
             10,
             None,
@@ -238,6 +124,7 @@ fn paste_search_meta_case_sensitive_keeps_exact_language_matches() {
             SearchOptions {
                 case_sensitive: true,
             },
+            SearchScope::Metadata,
         )
         .expect("case-sensitive language search");
     assert!(
@@ -272,7 +159,7 @@ fn paste_search_meta_case_sensitive_keeps_exact_derived_metadata_matches() {
 
     let handle_results = db
         .pastes
-        .search_meta_with_options(
+        .search_scoped_with_options(
             "RenderPanel",
             10,
             None,
@@ -280,13 +167,14 @@ fn paste_search_meta_case_sensitive_keeps_exact_derived_metadata_matches() {
             SearchOptions {
                 case_sensitive: true,
             },
+            SearchScope::Metadata,
         )
         .expect("case-sensitive handle search");
     assert!(handle_results.iter().any(|meta| meta.id == handle.id));
 
     let term_results = db
         .pastes
-        .search_meta_with_options(
+        .search_scoped_with_options(
             "fsdp2",
             10,
             None,
@@ -294,13 +182,14 @@ fn paste_search_meta_case_sensitive_keeps_exact_derived_metadata_matches() {
             SearchOptions {
                 case_sensitive: true,
             },
+            SearchScope::Metadata,
         )
         .expect("case-sensitive derived term search");
     assert!(term_results.iter().any(|meta| meta.id == terms.id));
 
     let mismatched_term_results = db
         .pastes
-        .search_meta_with_options(
+        .search_scoped_with_options(
             "FSDP2",
             10,
             None,
@@ -308,6 +197,7 @@ fn paste_search_meta_case_sensitive_keeps_exact_derived_metadata_matches() {
             SearchOptions {
                 case_sensitive: true,
             },
+            SearchScope::Metadata,
         )
         .expect("case-sensitive derived term search");
     assert!(
@@ -319,7 +209,7 @@ fn paste_search_meta_case_sensitive_keeps_exact_derived_metadata_matches() {
 
     let kind_results = db
         .pastes
-        .search_meta_with_options(
+        .search_scoped_with_options(
             "Code",
             10,
             None,
@@ -327,42 +217,10 @@ fn paste_search_meta_case_sensitive_keeps_exact_derived_metadata_matches() {
             SearchOptions {
                 case_sensitive: true,
             },
+            SearchScope::Metadata,
         )
         .expect("case-sensitive kind search");
     assert!(kind_results.iter().any(|meta| meta.id == kind.id));
-}
-
-#[test]
-fn paste_search_meta_multi_term_queries_rank_combined_metadata_hits() {
-    let (db, _temp) = setup_test_db();
-
-    let mut combined = Paste::new("body".to_string(), "docker compose".to_string());
-    combined.language = Some("yaml".to_string());
-    combined.language_is_manual = true;
-    combined.tags = vec!["postgres".to_string()];
-
-    let mut partial = Paste::new("body".to_string(), "docker".to_string());
-    partial.language = Some("yaml".to_string());
-    partial.language_is_manual = true;
-    partial.tags = vec!["misc".to_string()];
-
-    let mut weak = Paste::new("body".to_string(), "plain".to_string());
-    weak.language = Some("yaml".to_string());
-    weak.language_is_manual = true;
-    weak.tags = vec!["postgres".to_string()];
-
-    db.pastes.create(&combined).expect("create combined");
-    db.pastes.create(&partial).expect("create partial");
-    db.pastes.create(&weak).expect("create weak");
-
-    let results = db
-        .pastes
-        .search_meta("docker postgres", 10, None, None)
-        .expect("search");
-    let ids: Vec<String> = results.into_iter().map(|meta| meta.id).collect();
-
-    assert_eq!(ids.first().map(String::as_str), Some(combined.id.as_str()));
-    assert!(ids.iter().position(|id| id == &partial.id) < ids.iter().position(|id| id == &weak.id));
 }
 
 #[test]
@@ -387,7 +245,14 @@ fn paste_search_meta_matches_derived_handle_and_terms() {
 
     let handle_results = db
         .pastes
-        .search_meta("cargo test", 10, None, None)
+        .search_scoped_with_options(
+            "cargo test",
+            10,
+            None,
+            None,
+            SearchOptions::default(),
+            SearchScope::Metadata,
+        )
         .expect("search");
     assert_eq!(
         handle_results.first().map(|meta| meta.id.as_str()),
@@ -396,7 +261,14 @@ fn paste_search_meta_matches_derived_handle_and_terms() {
 
     let term_results = db
         .pastes
-        .search_meta("fsdp2 cublaslt", 10, None, None)
+        .search_scoped_with_options(
+            "fsdp2 cublaslt",
+            10,
+            None,
+            None,
+            SearchOptions::default(),
+            SearchScope::Metadata,
+        )
         .expect("search");
     let ids: Vec<String> = term_results.into_iter().map(|meta| meta.id).collect();
     assert_eq!(ids.first().map(String::as_str), Some(terms.id.as_str()));
@@ -433,47 +305,20 @@ fn paste_search_meta_normalizes_query_terms_like_derived_terms() {
     ] {
         let ids: Vec<String> = db
             .pastes
-            .search_meta(query, 10, None, None)
+            .search_scoped_with_options(
+                query,
+                10,
+                None,
+                None,
+                SearchOptions::default(),
+                SearchScope::Metadata,
+            )
             .expect("search")
             .into_iter()
             .map(|meta| meta.id)
             .collect();
         assert_eq!(ids, [expected.as_str()], "{query}");
     }
-}
-
-#[test]
-fn paste_search_meta_keeps_name_above_tags_above_language() {
-    let (db, _temp) = setup_test_db();
-
-    let mut by_name = Paste::new("body".to_string(), "python-guide".to_string());
-    by_name.language = None;
-    by_name.tags = Vec::new();
-
-    let mut by_tag = Paste::new("body".to_string(), "misc".to_string());
-    by_tag.language = None;
-    by_tag.tags = vec!["python".to_string()];
-
-    let mut by_language = Paste::new("body".to_string(), "plain".to_string());
-    by_language.language = Some("python".to_string());
-    by_language.language_is_manual = true;
-    by_language.tags = Vec::new();
-
-    db.pastes.create(&by_name).expect("create by_name");
-    db.pastes.create(&by_tag).expect("create by_tag");
-    db.pastes.create(&by_language).expect("create by_language");
-
-    let results = db
-        .pastes
-        .search_meta("python", 10, None, None)
-        .expect("search");
-    let ids: Vec<String> = results.into_iter().map(|meta| meta.id).collect();
-
-    assert_eq!(ids.first().map(String::as_str), Some(by_name.id.as_str()));
-    assert!(
-        ids.iter().position(|id| id == &by_tag.id)
-            < ids.iter().position(|id| id == &by_language.id)
-    );
 }
 
 #[test]
@@ -501,7 +346,14 @@ fn search_language_filters_are_case_insensitive_and_trimmed_for_full_and_meta_qu
 
                 let results = db
                     .pastes
-                    .search("run", 10, None, Some("  PyThOn  ".to_string()))
+                    .search_scoped_with_options(
+                        "run",
+                        10,
+                        None,
+                        Some("  PyThOn  ".to_string()),
+                        SearchOptions::default(),
+                        SearchScope::All,
+                    )
                     .expect("search");
                 assert_eq!(results.len(), 1);
                 assert_eq!(results[0].id, python.id);
@@ -522,7 +374,14 @@ fn search_language_filters_are_case_insensitive_and_trimmed_for_full_and_meta_qu
 
                 let results = db
                     .pastes
-                    .search_meta("tips", 10, None, Some(" PYTHON ".to_string()))
+                    .search_scoped_with_options(
+                        "tips",
+                        10,
+                        None,
+                        Some(" PYTHON ".to_string()),
+                        SearchOptions::default(),
+                        SearchScope::Metadata,
+                    )
                     .expect("search");
                 assert_eq!(results.len(), 1);
                 assert_eq!(results[0].id, python.id);
@@ -541,14 +400,28 @@ fn search_language_filters_are_case_insensitive_and_trimmed_for_full_and_meta_qu
             let labels: Vec<_> = match case {
                 SearchKind::Full => db
                     .pastes
-                    .search("record", 10, None, Some(language.into()))
+                    .search_scoped_with_options(
+                        "record",
+                        10,
+                        None,
+                        Some(language.into()),
+                        SearchOptions::default(),
+                        SearchScope::All,
+                    )
                     .expect("search record")
                     .into_iter()
                     .map(|paste| paste.language)
                     .collect(),
                 SearchKind::Meta => db
                     .pastes
-                    .search_meta("record", 10, None, Some(language.into()))
+                    .search_scoped_with_options(
+                        "record",
+                        10,
+                        None,
+                        Some(language.into()),
+                        SearchOptions::default(),
+                        SearchScope::Metadata,
+                    )
                     .expect("search record metadata")
                     .into_iter()
                     .map(|paste| paste.language)
@@ -565,18 +438,55 @@ fn paste_search_ignores_empty_or_whitespace_queries() {
     let paste = Paste::new("hello world".to_string(), "note".to_string());
     db.pastes.create(&paste).expect("create");
 
-    let empty = db.pastes.search("", 10, None, None).expect("search");
+    let empty = db
+        .pastes
+        .search_scoped_with_options(
+            "",
+            10,
+            None,
+            None,
+            SearchOptions::default(),
+            SearchScope::All,
+        )
+        .expect("search");
     assert!(empty.is_empty());
 
-    let whitespace = db.pastes.search("   ", 10, None, None).expect("search");
+    let whitespace = db
+        .pastes
+        .search_scoped_with_options(
+            "   ",
+            10,
+            None,
+            None,
+            SearchOptions::default(),
+            SearchScope::All,
+        )
+        .expect("search");
     assert!(whitespace.is_empty());
 
-    let meta_empty = db.pastes.search_meta("", 10, None, None).expect("search");
+    let meta_empty = db
+        .pastes
+        .search_scoped_with_options(
+            "",
+            10,
+            None,
+            None,
+            SearchOptions::default(),
+            SearchScope::Metadata,
+        )
+        .expect("search");
     assert!(meta_empty.is_empty());
 
     let meta_whitespace = db
         .pastes
-        .search_meta("   ", 10, None, None)
+        .search_scoped_with_options(
+            "   ",
+            10,
+            None,
+            None,
+            SearchOptions::default(),
+            SearchScope::Metadata,
+        )
         .expect("search");
     assert!(meta_whitespace.is_empty());
 }
@@ -597,7 +507,7 @@ fn meta_indexes_stay_consistent_after_update_and_delete() {
         tags: Some(vec!["tag".to_string()]),
     };
     db.pastes
-        .update(&paste_id, update)
+        .update(&paste_id, update, None)
         .expect("update")
         .expect("row");
 
@@ -607,7 +517,7 @@ fn meta_indexes_stay_consistent_after_update_and_delete() {
     assert_eq!(updated.content_len, "updated body".len());
     assert_eq!(updated.tags, vec!["tag".to_string()]);
 
-    db.pastes.delete(&paste_id).expect("delete");
+    db.pastes.delete(&paste_id, None).expect("delete");
     let metas_after_delete = db.pastes.list_meta(10, None).expect("list");
     assert!(!metas_after_delete.into_iter().any(|m| m.id == paste_id));
 }
@@ -743,7 +653,14 @@ fn database_new_rebuilds_stale_schema_meta_rows_for_semantic_handle_changes() {
 
     let search_results = reopened
         .pastes
-        .search_meta("export const renderPanel", 10, None, None)
+        .search_scoped_with_options(
+            "export const renderPanel",
+            10,
+            None,
+            None,
+            SearchOptions::default(),
+            SearchScope::Metadata,
+        )
         .expect("search rebuilt handle");
     assert_eq!(
         search_results.first().map(|meta| meta.id.as_str()),

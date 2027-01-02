@@ -11,6 +11,8 @@ use syntect::parsing::{Scope, SyntaxDefinition, SyntaxSet};
 /// opener tries its alternation of marker and padding widths.
 const ITEM_GUARD: &str = r"(?=[ \t]*(?:[-+*]|[0-9]{1,9}[.)])[ \t])";
 
+const TAB_STOP_PATTERN: &str = r"(?: {4}| {0,3}\t)";
+
 /// Matches whitespace occupying exactly `columns` from a starting tab column.
 ///
 /// # Arguments
@@ -27,7 +29,7 @@ fn indentation_pattern(columns: usize, start_column: usize) -> String {
     let mut pattern = format!(r"(?: {{{first_stop}}}| {{0,{}}}\t)", first_stop - 1);
     let remaining = columns - first_stop;
     for _ in 0..remaining / 4 {
-        pattern.push_str(r"(?: {4}| {0,3}\t)");
+        pattern.push_str(TAB_STOP_PATTERN);
     }
     pattern.push_str(&" ".repeat(remaining % 4));
     pattern
@@ -49,7 +51,7 @@ fn indentation_range_pattern(columns: usize) -> String {
     let rest = columns - 4 * stops;
     let mut pattern = String::from("(?:");
     if stops > 0 {
-        pattern.push_str(&format!(r"(?: {{4}}| {{0,3}}\t){{{stops}}}"));
+        pattern.push_str(&format!("{TAB_STOP_PATTERN}{{{stops}}}"));
     }
     pattern.push_str(&format!(r"(?: {{{rest},{}}}| {{0,3}}\t", rest + 3));
     if rest > 1 {
@@ -88,30 +90,30 @@ pub(super) fn settings() -> SyntectSettings {
             format!("[0-9]{{{}}}[.)]", width - 1)
         };
         for residue in 0..4 {
-            for padding in 1..=4 {
-                root_openings
-                    .entry(residue + width + padding)
-                    .or_default()
-                    .push(format!(
-                        "{}{marker}{}",
-                        " ".repeat(residue),
-                        " ".repeat(padding)
-                    ));
-            }
-            // A gap of at most four columns has at most one tab. Spaces before
-            // it share the same next stop; trailing spaces determine the indent.
-            let stop = 4 - (residue + width) % 4;
-            for trailing in 0..=4 - stop {
-                root_openings
-                    .entry(residue + width + stop + trailing)
-                    .or_default()
-                    .push(format!(
-                        r"{}{marker} {{0,{}}}\t{}",
-                        " ".repeat(residue),
-                        stop - 1,
-                        " ".repeat(trailing)
-                    ));
-            }
+            let indent = " ".repeat(residue);
+            let item_column = residue + width;
+            let add_openings =
+                |openings: &mut BTreeMap<usize, Vec<String>>, prefix: &str, prefix_width: usize| {
+                    for padding in 1..=4 {
+                        openings
+                            .entry(item_column + padding)
+                            .or_default()
+                            .push(format!("{prefix}{indent}{marker}{}", " ".repeat(padding)));
+                    }
+                    // A gap up to four columns has at most one tab.
+                    let stop = 4 - (prefix_width + item_column) % 4;
+                    for trailing in 0..=4 - stop {
+                        openings
+                            .entry(item_column + stop + trailing)
+                            .or_default()
+                            .push(format!(
+                                r"{prefix}{indent}{marker} {{0,{}}}\t{}",
+                                stop - 1,
+                                " ".repeat(trailing)
+                            ));
+                    }
+                };
+            add_openings(&mut root_openings, "", 0);
             for leading in 0..4 {
                 for separator in 0..=1 {
                     let quote = format!(
@@ -119,28 +121,7 @@ pub(super) fn settings() -> SyntectSettings {
                         " ".repeat(leading),
                         if separator == 1 { " " } else { "(?! )" }
                     );
-                    for padding in 1..=4 {
-                        quoted_openings
-                            .entry(residue + width + padding)
-                            .or_default()
-                            .push(format!(
-                                "{quote}{}{marker}{}",
-                                " ".repeat(residue),
-                                " ".repeat(padding)
-                            ));
-                    }
-                    let stop = 4 - (leading + 1 + separator + residue + width) % 4;
-                    for trailing in 0..=4 - stop {
-                        quoted_openings
-                            .entry(residue + width + stop + trailing)
-                            .or_default()
-                            .push(format!(
-                                r"{quote}{}{marker} {{0,{}}}\t{}",
-                                " ".repeat(residue),
-                                stop - 1,
-                                " ".repeat(trailing)
-                            ));
-                    }
+                    add_openings(&mut quoted_openings, &quote, leading + 1 + separator);
                 }
             }
         }
@@ -188,10 +169,7 @@ pub(super) fn settings() -> SyntectSettings {
                 // three spaces and a tab. Its continuation repeats it exactly.
                 variants.push((
                     format!("{item_name}-nested"),
-                    format!(
-                        r"{start}((?: {{4}}| {{0,3}}\t)+)(?:{})()",
-                        openings.join("|")
-                    ),
+                    format!(r"{start}({TAB_STOP_PATTERN}+)(?:{})()", openings.join("|")),
                     format!(r"\1{prefix}"),
                     prefix,
                     false,

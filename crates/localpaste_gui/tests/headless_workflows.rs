@@ -63,7 +63,6 @@ fn backend_shutdown_drains_queued_update_and_persists_across_reopen() {
         .send(CoreCmd::UpdatePasteVirtual {
             id: paste_id.clone(),
             content: Rope::from_str("after-close"),
-            protected_version_id_ms: None,
         })
         .expect("send update before shutdown");
 
@@ -100,6 +99,7 @@ fn backend_delete_undo_restores_content_and_version_history_headlessly() {
                 folder_id: None,
                 tags: None,
             },
+            None,
         )
         .expect("update seed paste")
         .expect("paste should exist for update");
@@ -252,11 +252,12 @@ fn backend_delete_rejects_foreign_lock_holder_and_preserves_paste() {
     backend
         .cmd_tx
         .send(CoreCmd::CreatePaste {
+            request_id: 1,
             content: "locked body".to_string(),
         })
         .expect("create paste");
     let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
+        CoreEvent::PasteCreated { paste, .. } => paste.id,
         other => panic!("unexpected event: {:?}", other),
     };
 
@@ -312,11 +313,12 @@ fn backend_update_paths_reject_foreign_lock_holder_and_preserve_paste() {
     backend
         .cmd_tx
         .send(CoreCmd::CreatePaste {
+            request_id: 1,
             content: "locked body".to_string(),
         })
         .expect("create paste");
     let baseline = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste,
+        CoreEvent::PasteCreated { paste, .. } => paste,
         other => panic!("unexpected event: {:?}", other),
     };
     let paste_id = baseline.id.clone();
@@ -331,7 +333,6 @@ fn backend_update_paths_reject_foreign_lock_holder_and_preserve_paste() {
         .send(CoreCmd::UpdatePasteVirtual {
             id: paste_id.clone(),
             content: Rope::from_str("mutated-body"),
-            protected_version_id_ms: None,
         })
         .expect("send content update");
     match recv_event(&backend.evt_rx) {
@@ -348,6 +349,7 @@ fn backend_update_paths_reject_foreign_lock_holder_and_preserve_paste() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: Some("mutated-name".to_string()),
             language: None,
@@ -409,17 +411,19 @@ fn locked_descendant_blocks_backend_folder_delete() {
     backend
         .cmd_tx
         .send(CoreCmd::CreatePaste {
+            request_id: 1,
             content: "locked body".to_string(),
         })
         .expect("create paste");
     let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
+        CoreEvent::PasteCreated { paste, .. } => paste.id,
         other => panic!("unexpected event: {:?}", other),
     };
 
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: None,
             language: None,
@@ -494,17 +498,19 @@ fn metadata_update_persists_and_manual_auto_language_transitions_work() {
     backend
         .cmd_tx
         .send(CoreCmd::CreatePaste {
+            request_id: 1,
             content: "print('hello')".to_string(),
         })
         .expect("create paste");
     let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
+        CoreEvent::PasteCreated { paste, .. } => paste.id,
         other => panic!("unexpected event: {:?}", other),
     };
 
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: Some("script-one".to_string()),
             language: Some("python".to_string()),
@@ -530,6 +536,7 @@ fn metadata_update_persists_and_manual_auto_language_transitions_work() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: Some("script-one".to_string()),
             language: None,
@@ -665,8 +672,9 @@ fn list_and_search_latency_stay_within_reasonable_headless_budget() {
         .cmd_tx
         .send(CoreCmd::ListPastes { folder_id: None })
         .expect("send list");
+    let list_reply = recv_event(&backend.evt_rx);
     let list_elapsed = list_start.elapsed();
-    match recv_event(&backend.evt_rx) {
+    match list_reply {
         CoreEvent::PasteList { items } => assert_eq!(items.len(), 1500, "every paste is listed"),
         other => panic!("unexpected event: {:?}", other),
     }
@@ -683,9 +691,11 @@ fn list_and_search_latency_stay_within_reasonable_headless_budget() {
             language: None,
         })
         .expect("send search");
+    let search_reply = recv_event(&backend.evt_rx);
     let search_elapsed = search_start.elapsed();
-    match recv_event(&backend.evt_rx) {
-        CoreEvent::SearchResults { items, .. } => {
+    match search_reply {
+        CoreEvent::SearchResults { query, items, .. } => {
+            assert_eq!(query, "needle");
             assert!(!items.is_empty());
             assert!(items.len() <= 32);
         }

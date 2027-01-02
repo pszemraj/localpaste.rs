@@ -32,6 +32,8 @@ pub fn preferred_extension(language: Option<&str>) -> &'static str {
         "csv" => "csv",
         "dart" => "dart",
         "diff" => "diff",
+        "bibtex" => "bib",
+        "dotenv" => "env",
         "dm" => "dm",
         "dockerfile" => "dockerfile",
         "dxf" => "dxf",

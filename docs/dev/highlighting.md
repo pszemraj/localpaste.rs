@@ -1,81 +1,85 @@
 # GUI Highlight Pipeline
 
-User-visible highlighting and the mapping from language labels to grammars are in [Language Detection And Highlighting](../language-detection.md#gui-highlight-resolution).
+[Grammar lookup and plain-text fallback](../language-detection.md#gui-highlight-resolution)
 
-Source map:
-
-- [`highlight_flow.rs`](../../crates/localpaste_gui/src/app/highlight_flow.rs): request, staging, and apply lifecycle on the UI side.
-- [`highlight/worker.rs`](../../crates/localpaste_gui/src/app/highlight/worker.rs): the background worker and its incremental passes.
-- [`highlight/reuse.rs`](../../crates/localpaste_gui/src/app/highlight/reuse.rs): line hashing and cache alignment shared by the worker and its tests.
-- [`virtual_ops_apply.rs`](../../crates/localpaste_gui/src/app/virtual_ops_apply.rs): edit hint capture.
-- [`ui/editor_panel.rs`](../../crates/localpaste_gui/src/app/ui/editor_panel.rs): per-frame request dispatch and render selection.
-- [`highlight/markdown.rs`](../../crates/localpaste_gui/src/app/highlight/markdown.rs): Markdown grammar loading and theme mappings.
-- [`app/mod.rs`](../../crates/localpaste_gui/src/app/mod.rs): the `HIGHLIGHT_*` policy constants referenced below.
-
-## Overview
-
-Syntect runs on a worker thread, and the editor never waits for it. Each frame draws the best render available, and results arrive later as either a full render or a patch covering only the changed lines. Because results land asynchronously while edits continue, most of the pipeline decides whether a result is still valid and whether it is safe to show yet.
+| Component | Responsibility |
+| --- | --- |
+| [`highlight_flow.rs`](../../crates/localpaste_gui/src/app/highlight_flow.rs) | request, staging, and apply lifecycle on the UI side |
+| [`highlight/worker.rs`](../../crates/localpaste_gui/src/app/highlight/worker.rs) | the background worker and its incremental passes |
+| [`highlight/reuse.rs`](../../crates/localpaste_gui/src/app/highlight/reuse.rs) | line hashing and cache alignment shared by the worker and its tests |
+| [`virtual_ops_apply.rs`](../../crates/localpaste_gui/src/app/virtual_ops_apply.rs) | edit hint capture |
+| [`ui/editor_panel.rs`](../../crates/localpaste_gui/src/app/ui/editor_panel.rs) | requests and selection of the displayed render |
+| [`highlight/markdown.rs`](../../crates/localpaste_gui/src/app/highlight/markdown.rs) | Markdown grammar loading and theme mappings |
+| [`app/mod.rs`](../../crates/localpaste_gui/src/app/mod.rs) | the `HIGHLIGHT_*` policy constants referenced below |
 
 ## Requests
 
-Each frame, the editor panel decides whether to ask the worker for a new render. No request is sent when the buffer has reached `HIGHLIGHT_PLAIN_THRESHOLD`, when an identical request is already pending, or when a current or staged render already matches the buffer exactly. A request is also withheld during the debounce window after an edit, but only when a request is pending or a render already exists, so the first paint of a paste is never delayed.
+At the [plain-text threshold](../language-detection.md#plain-text-threshold) and above, the editor clears pending, staged, and current highlight state. Matching pending work and exact current or staged renders suppress duplicate requests. During debounce, edits postpone new requests only while work is pending or the editor has an applied render.
 
 The debounce window depends on buffer size and edit size. A small edit, at most `HIGHLIGHT_TINY_EDIT_MAX_CHARS` inserted plus deleted characters across at most two lines, in a buffer below `HIGHLIGHT_DEBOUNCE_LARGE_BYTES` uses the short `HIGHLIGHT_DEBOUNCE_TINY` window. Every other edit uses `HIGHLIGHT_DEBOUNCE_MEDIUM`, or `HIGHLIGHT_DEBOUNCE_LARGE` once the buffer reaches the large size, which avoids snapshotting a large buffer on every keystroke.
 
-A request carries a cheap clone of the editor's rope and the identity the UI needs to judge the reply: paste id, buffer epoch, revision, byte length, language hint, and theme key. It also names the newest render the UI already holds for the same paste, language, and theme, which is the base a patch may be applied to, and an optional edit hint. The buffer epoch identifies one lifetime of the editor buffer. Revision numbers restart when a paste is reloaded, so the same paste can legitimately show the same revision and length twice, and only the epoch distinguishes the replies.
+A request holds a cheap clone of the editor rope, the paste ID, buffer epoch, revision, byte length, language hint, and theme key. It can include an edit hint and the revision and length of the newest render for that paste, language, and theme. Those values identify the base for a patch. The buffer epoch identifies one lifetime of the editor buffer. Revision numbers restart when a paste is reloaded, so the same paste can legitimately show the same revision and length twice, and only the epoch distinguishes the replies.
 
-## Edit Hints
+## Edit hints
 
-Each applied edit records a hint holding the start of the edit, the number of lines it touched, and the characters inserted and deleted. The start is a UTF-8 byte offset taken before the edit, not a character index. The worker maps it to a line through the rope, so line numbers agree with the editor's own lines: Ropey treats LF, CRLF, bare CR, VT, FF, NEL, and the Unicode line and paragraph separators as line breaks. The worker begins one byte before the offset, because an edit can move a CRLF boundary behind the edit position and the preceding line then needs to be rechecked.
+Direct text replacements record the starting UTF-8 byte offset in the original text, the number of lines touched and the counts of inserted and deleted characters. Undo and Redo clear this hint. The worker maps the offset to a line through the same rope the editor uses. Ropey treats LF, CRLF, bare CR, VT, FF, NEL and the Unicode line and paragraph separators as line breaks. The worker begins one byte before the offset, because an edit can move a CRLF boundary behind the edit position and the preceding line then needs to be rechecked.
 
 Syntect grammars expect LF-terminated lines. A line ending in a bare CR, VT, FF, NEL, or a Unicode separator is given to the parser with that terminator replaced by LF, while LF and CRLF lines pass unchanged, and the resulting spans are mapped back onto the original bytes, including the terminator.
 
 ## Worker
 
-The worker is a single thread that drains its queue and keeps only the newest request, so a burst of typing costs one pass. Grammars load lazily on the first request. The worker caches the last pass for one language and theme: for every line, the text hash, the byte length, the spans, and the parser and highlighter state at the end of the line. Changing language or theme discards the cache.
+The syntect worker drains its queue and processes the newest request. Grammars load lazily on the first request. The worker caches the last pass for one language and theme: for every line, the text hash, the byte length, the spans, and the parser and highlighter state at the end of the line. Changing language or theme discards the cache.
 
-A cached parser state can own copies of earlier lines: syntect gives a context that uses external backreferences, such as an open Markdown list item or fence, a copy of the whole line that opened it, so a long opening line would otherwise be retained once for every line after it. Consecutive lines with equal end states share one, but a state holding such a copy never equals its own copy, because onig compares capture regions by address; for the same reason, cached lines inside such a context fail the state checks below and are parsed again rather than reused. The cache therefore bounds the parser state it retains to `HIGHLIGHT_STATE_BYTES_PER_TEXT_BYTE` times the text length, and at least `HIGHLIGHT_STATE_BUDGET_FLOOR`. Each distinct state is measured before it is copied. A pass that would exceed the budget finishes with only its live parser and returns a full render, and the worker clears its cache, so nothing from that pass can seed or patch a later one; each later pass tries caching again and keeps its cache once the text fits.
+A syntect context with external backreferences, such as an open Markdown list or fence, copies its entire opening line. Consecutive equal end states share a copy. Onig compares capture regions by address, so states with backreferences compare unequal to their own copies. When reuse requires comparing one of these states with its copy, the worker parses the line again.
 
-Cached lines are reused in one of two ways. The single-edit fast path applies when the request's base matches the cache, the line count is unchanged, the revision is exactly one past the cached revision, and an edit hint is present. Lines before the hint are taken from the cache without inspection, and highlighting restarts at the edit line. Once past the lines the edit can touch, the first line whose hash and starting parser state both match the cache lets the worker take the remaining tail from the cache. A matching line inside the edit span proves nothing about the lines after it: indenting a block, for example, can leave a blank line in the middle unchanged.
+The parser cache budget is the larger of `HIGHLIGHT_STATE_BUDGET_FLOOR` and the text length times `HIGHLIGHT_STATE_BYTES_PER_TEXT_BYTE`. The worker measures each distinct state before copying it. On overflow it clears the cache and finishes with the live parser, returning a full render. That pass cannot seed later patches. The next pass tries caching again.
 
-Every other request takes the general path. Cached lines are aligned to the new text by matching the common prefix and suffix of line hashes, and each reused line keeps its original index. A line is reused only when its hash matches and the parser state entering it equals the state its original predecessor left. Without that check, deleting a line could splice on a suffix carrying the state of the deleted line, such as the state inside a removed Markdown code fence.
+The single-edit fast path requires a matching cache base, an unchanged line count, one revision since the cached render and an edit hint. The worker reuses earlier lines and resumes highlighting at the edit. It can reuse the remaining lines once the line hash and both starting states (parser and highlighter) match past the edit span. A blank line inside a block can stay unchanged even when the rest of the block is indented.
 
-The worker replies with a patch when the request's base matches the cache, the line count is unchanged, and the changed range is smaller than the whole buffer. Otherwise it sends a full render that carries a best-effort changed range for the UI to use. The invariant behind both paths is that an incremental result must equal a cold parse of the same text, which the worker tests assert across CR, CRLF, and the Unicode separators.
+Every other request takes the general path. Cached lines are aligned to the new text by matching the common prefix and suffix of line hashes, and each reused line keeps its original index. Reuse requires a matching hash and matching parser and highlighter states at the start of the line. If the worker just reused the original predecessor, both states already match. Otherwise it checks them before reusing a line. This prevents a deleted Markdown fence from leaving the following lines styled as code.
 
-## Staging And Applying
+The worker replies with a patch when the request's base matches the cache, the line count is unchanged, and the changed range is smaller than the whole buffer. Otherwise it sends a full render with a changed range when it can determine one. The invariant behind both paths is that an incremental result must equal a cold parse of the same text, which the worker tests assert across CR, CRLF, and the Unicode separators.
 
-A reply is first checked against the buffer epoch, and replies from a replaced buffer are dropped before they can touch pending or staged state. A reply that passes clears the matching pending marker even if validation then rejects it, so the same request can be retried rather than suppressed indefinitely.
+## Staging and applying
 
-A full render is staged unless it is no newer than the current or staged render for the same paste, language, and theme, or is older than the active text while a render is already displayed. A patch is merged into the staged render in place when that render is the patch's base, and otherwise into a copy of the displayed render when that is the base. A patch with an unknown base, a stale revision, or a mismatched line count is dropped, and the next request returns a full render.
+The UI discards replies from earlier buffer epochs without touching pending or staged work. For the active epoch, it clears only the pending request that matches the reply. This lets the editor retry a rejected result while preserving newer requests. It then checks that the paste ID matches the selection.
 
-A staged render is applied only while it still matches the active text by paste id, revision, and byte length, and is discarded otherwise. It is applied immediately when no render is displayed, and otherwise once the editor has been idle for `HIGHLIGHT_APPLY_IDLE`. This is what keeps colors from changing while typing continues.
+A patch needs a base with the same paste, language, theme, base revision, and base byte length. The patch must be newer than its base, comparing revision first and byte length second. Both must have the same total line count, and the replacement lines must match the length of the in-bounds changed range. The UI merges a valid patch into its staged base in place or builds a new render from a copy of its displayed base. If the next request's base no longer matches the worker cache, the worker sends a full render.
 
-Between applies, the editor draws the render that matches the buffer exactly if it has one, and otherwise the latest render for the same paste, language, and theme even when it is slightly stale. Plain text is used only when no such render exists or the buffer is above the plain-render threshold. Applying a render evicts cached text layouts only for the lines it changed, taken from the merged patch ranges or from the render's changed range when its base lines up with the displayed render, and evicts everything when the context or line count differs or the base is unknown.
+A full render or a patched copy of the displayed render must be newer than any current or staged render for the same paste, language, and theme. Either result is also dropped if its revision is older than the active text while a render is displayed.
 
-## Waking The UI
+At apply time, a staged render must still match the active paste ID, revision, and byte length. An equal or newer displayed render for the same paste, language, and theme also supersedes it. The UI applies an eligible render immediately when none is displayed, or after `HIGHLIGHT_APPLY_IDLE` without app input. Input events anywhere in the app and a held pointer button restart this wait. This keeps colors stable while typing.
 
-eframe repaints only on input or an explicit request, so every wait in this pipeline that ends without input needs its own wake. There are three, and a state with none of them pending schedules nothing.
+Between applies, the editor keeps drawing the applied render for the same paste, language, and theme, even if the text has changed. It uses plain text when no matching applied render exists. Applying a render evicts cached text layouts only for the lines it changed, taken from the merged patch ranges or from the render's changed range when its base lines up with the displayed render, and evicts everything when the context or line count differs or the base is unknown. The renderer styles the visible Rope slice for each wrapped row and clips spans to valid UTF-8 boundaries.
 
-The worker holds a clone of the window's `egui::Context`, attached at startup, and calls `request_repaint` after queueing each reply. A request in flight therefore needs no polling timer. A worker without an attached context, as in headless tests, wakes nothing.
+## Waking the UI
 
-When the debounce window withholds a request, the editor panel records the instant the window ends, and the frame schedules its repaint for that instant so the request goes out on time instead of at the next input or caret blink. The record is cleared when the request is sent, when nothing is withheld, and once it has fired, so it cannot keep the app awake.
+Startup gives the worker an `egui::Context` clone. After a successful reply send, the worker requests a repaint. This delivers replies without polling. Headless workers can run without a context.
 
-While a staged render is held back for `HIGHLIGHT_APPLY_IDLE`, the frame schedules a repaint for the end of the idle wait, measured from the last input, so the colors appear when typing stops. The end-of-frame scheduling for the debounce and idle waits is `highlight_repaint_after`, which returns the nearer deadline.
+`highlight_repaint_after` schedules the earlier of two wakeups. Debounce wakes at the end of the edit window, and its deadline clears when the request is sent, unblocked, or due. A held render wakes once the app has been idle long enough.
 
-## Large Buffers
+## Markdown grammar
 
-The editor compares the buffer's byte length with `HIGHLIGHT_PLAIN_THRESHOLD`. At or above it, no requests are sent, any pending, staged, and current highlight state is cleared the moment a buffer crosses the threshold, and the buffer is drawn plain. The [user-visible rule](../language-detection.md#virtual-editor-async-highlight-flow) covers the sidebar and picker labels.
+[Static Markdown rules](../../crates/localpaste_gui/assets/LocalPaste-Markdown.sublime-syntax) handle the base grammar. [`settings()`](../../crates/localpaste_gui/src/app/highlight/markdown.rs) generates list contexts for each possible content column. A backreference can repeat exact whitespace but cannot calculate the width of an ordered marker or expand tabs.
 
-## Markdown Grammar
+A tab advances to the next multiple of four columns. Continuation lines stay in the item once their spaces and tabs reach its content column. This keeps tab-nested lists from Obsidian and Logseq out of indented code blocks. For items nested by whole tab stops, a backreference requires continuation lines to repeat the leading whitespace exactly.
 
-Markdown uses a project-owned grammar rather than syntect's bundled one. The static rules live in [`LocalPaste-Markdown.sublime-syntax`](../../crates/localpaste_gui/assets/LocalPaste-Markdown.sublime-syntax), and `settings()` in `highlight/markdown.rs` appends the list contexts when the grammar loads. They are generated because a backreference can repeat an item's exact whitespace but cannot turn a variable-width ordered marker into a column count or measure tab stops, so one set of contexts is produced for each content column an item can have. As in CommonMark, a tab advances to the next multiple of four columns, so a continuation line indented with spaces, tabs, or both stays in the item once it reaches that column; the default tab nesting of Obsidian and Logseq therefore stays list content rather than becoming indented code. Items nested by whole tab stops keep that leading whitespace through a backreference, and their continuation lines repeat it exactly.
+A fence closes on the same delimiter character repeated at least as many times as in the opener. The body uses one code color without embedded-language highlighting.
 
-The grammar follows CommonMark for the cases that matter to a paste. A fence closes on a delimiter of the same character that is at least as long as the opener. At the top level the closer may be indented by up to three spaces and may not carry a quote or list prefix, inside a list item that allowance is relative to the item's indentation, and a quoted fence ends where its blockquote ends: its closer carries exactly the opener's quote depth (a fence opened by ```` > > ```rust ```` closes on ```` > > ``` ````), a line with fewer quote markers ends it without a closer, and a deeper-quoted line inside it stays code. The opener captures up to six quote markers, each in its own group, so a fence nested deeper than that is not recognized. Fenced bodies take one code color with no embedded-language highlighting. Footnote markers end at the reference or definition boundary, inline code spans may cross lines within a paragraph or list item but end at a blank line or an interrupting block, and structural rules accept both LF and CRLF. The comments in the grammar and the tests in `markdown.rs` and `highlight/tests.rs` pin each of these rules.
+- At the top level the closer accepts up to three spaces of indentation and no quote or list prefix. In a list, the three spaces are relative to the item.
+- A quoted closer must match the opener's depth, up to six quote markers. A line with fewer markers ends the fence. A deeper quote stays code. The grammar does not recognize deeper openers.
+- Footnote markers end at the reference or definition boundary. Inline code spans can cross lines within a paragraph or list item, ending at a blank line or interrupting block. Structural rules accept LF and CRLF.
 
 At load time the module also appends scope mappings to every bundled theme so that Markdown structure stays readable: prose uses the theme's default foreground, code and link text use its string color, headings and fence or reference markers use its keyword color, and list and quote markers use its numeric-constant color.
 
-## Tracing And Validation
+## Tracing and validation
 
-`LOCALPASTE_HIGHLIGHT_TRACE=1` logs request, queue, drop, and apply events from the UI and a timing line for each worker pass, under the `localpaste_gui::highlight` target; see [gui-notes.md](gui-notes.md).
+The [performance runbook](gui-perf-protocol.md#runbook) enables highlight tracing. At info level, `localpaste_gui::highlight` logs request, queue, drop, and apply events and timing for each worker pass.
 
-Tests for this pipeline are `localpaste_gui::app::tests::highlight_behaviors` for debounce, staging, and the plain threshold, `localpaste_gui::app::tests::highlight_repaint` for the repaint wakes, `localpaste_gui::app::highlight::worker::resolver_tests` for the worker's incremental passes and grammar resolution, and the tests in `highlight/markdown.rs` for the grammar. Manual typing and large-paste checks are in [gui-perf-protocol.md](gui-perf-protocol.md).
+Run the GUI highlight tests for debounce, staging, repaint, grammar resolution, and parity between incremental and cold parsing.
+
+```bash
+cargo test --locked -p localpaste_gui --lib highlight
+```
+
+For manual checks, use the [language fixtures](gui-notes.md#language-and-highlighting-checks) and [performance protocol](gui-perf-protocol.md).

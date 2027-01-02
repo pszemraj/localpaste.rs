@@ -2,7 +2,6 @@
 
 use crate::error::AppError;
 use crate::Database;
-use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use tempfile::TempDir;
 
@@ -53,6 +52,23 @@ pub(crate) fn open_test_database(path: &str) -> Database {
     open_test_database_result(path).expect("db")
 }
 
+/// Create a temporary path for a database without opening it.
+///
+/// # Arguments
+/// - `name`: Database directory name inside the temporary directory.
+///
+/// # Returns
+/// Temporary directory owner and a path to its child.
+///
+/// # Panics
+/// Panics if temporary directory creation fails or the path is not UTF-8.
+pub(crate) fn setup_temp_db_path(name: &str) -> (TempDir, String) {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let db_path = temp_dir.path().join(name);
+    let db_path_str = db_path.to_str().expect("db path").to_string();
+    (temp_dir, db_path_str)
+}
+
 /// Creates an isolated temporary database and returns it with the temp dir.
 ///
 /// Keep the [`TempDir`] alive for the full test to preserve the backing files.
@@ -64,43 +80,8 @@ pub(crate) fn open_test_database(path: &str) -> Database {
 /// Panics if temp-dir creation, path conversion, or database initialization
 /// fails in the test environment.
 pub(crate) fn setup_temp_db() -> (Database, TempDir) {
-    let temp_dir = TempDir::new().expect("temp dir");
-    let db_path = temp_dir.path().join("test.db");
-    let db = open_test_database(db_path.to_str().expect("db path"));
-    (db, temp_dir)
-}
-
-/// Asserts that folder `paste_count` values match canonical metadata rows.
-///
-/// This catches drift between denormalized folder counters and source-of-truth
-/// paste metadata.
-///
-/// # Panics
-/// Panics when metadata scanning fails or when folder counts are inconsistent.
-pub(crate) fn assert_folder_counts_match_canonical(db: &Database) {
-    let mut canonical_counts: HashMap<String, usize> = HashMap::new();
-    db.pastes
-        .scan_canonical_meta(|meta| {
-            if let Some(folder_id) = meta.folder_id {
-                *canonical_counts.entry(folder_id).or_insert(0) += 1;
-            }
-            Ok(())
-        })
-        .expect("scan canonical meta");
-
-    for folder in db.folders.list().expect("list folders") {
-        let expected = canonical_counts.remove(folder.id.as_str()).unwrap_or(0);
-        assert_eq!(
-            folder.paste_count, expected,
-            "folder count drift for folder {}",
-            folder.id
-        );
-    }
-    assert!(
-        canonical_counts.is_empty(),
-        "canonical rows must not reference missing folders: {:?}",
-        canonical_counts.keys().collect::<Vec<_>>()
-    );
+    let (temp_dir, db_path) = setup_temp_db_path("test.db");
+    (open_test_database(&db_path), temp_dir)
 }
 
 /// The kind `derive` gives `content` stored under `language` when the body

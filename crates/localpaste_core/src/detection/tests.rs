@@ -6,7 +6,7 @@ use super::heuristic;
 use super::looks_like_flat_config_yaml;
 use super::looks_like_yaml;
 use super::refine_magika_label;
-use crate::semantic::commands::looks_like_shell_command_sequence;
+use crate::semantic::commands::ShellCheck;
 use crate::semantic::logs::looks_like_runtime_log;
 
 #[test]
@@ -39,7 +39,7 @@ fn review_regression_commented_python_and_unlabeled_fences() {
         "from totals import total, discount\n# Calculate remaining\ntotal - discount",
     ] {
         for source in [source.to_owned(), source.replace('\n', "\r\n")] {
-            assert_eq!(heuristic::detect(&source).as_deref(), Some("python"), "{source}");
+            assert_eq!(heuristic::detect(&source, false).as_deref(), Some("python"), "{source}");
             assert_eq!(refine_magika_label("markdown", &source).as_deref(), Some("python"));
             assert_eq!(detect_language(&source).as_deref(), Some("python"), "{source}");
             assert_eq!(derive(&source, Some("python")).kind, PasteKind::Code);
@@ -97,7 +97,7 @@ fn review_regression_shell_control_flow_and_python_tracebacks() {
         ("Traceback (most recent call last):\n  File \"demo.py\", line 1, in <module>\n    fetch()\n> requests.exceptions.HTTPError: failed request", "log", PasteKind::Log),
     ] {
         for content in [content.to_owned(), content.replace('\n', "\r\n")] {
-            assert_eq!(heuristic::detect(&content).as_deref(), Some(language), "{content}");
+            assert_eq!(heuristic::detect(&content, false).as_deref(), Some(language), "{content}");
             assert_eq!(refine_magika_label("markdown", &content).as_deref(), Some(language));
             assert_eq!(detect_language(&content).as_deref(), Some(language), "{content}");
             assert_eq!(derive(&content, Some(language)).kind, kind);
@@ -143,8 +143,8 @@ fn review_regression_prose_imports_and_command_wrappers_stay_documents() {
         "# Python notes\nfrom pathlib import Path\n1) Read the input.\n2) Write the output.",
         "# Python notes\nfrom pathlib import Path\n[Reference][1]\n\n[1]: https://example.com/docs",
     ].into_iter().flat_map(|content| [content.to_owned(), content.replace('\n', "\r\n")]) {
-        assert!(!looks_like_shell_command_sequence(&content), "{content}");
-        assert!(!matches!(heuristic::detect(&content).as_deref(), Some("shell" | "python")), "{content}");
+        assert!(!ShellCheck::Sequence.matches(&content), "{content}");
+        assert!(!matches!(heuristic::detect(&content, false).as_deref(), Some("shell" | "python")), "{content}");
         let language = detect_language(&content);
         assert_eq!(derive(&content, language.as_deref()).kind, crate::test_support::kind_unless_short(&content, language.as_deref(), PasteKind::Document), "{content}: {language:?}");
     }
@@ -201,7 +201,10 @@ fn comment_prefixed_commands_and_log_wrappers_avoid_markdown_locks() {
             refine_magika_label("markdown", &content).as_deref(),
             Some("python")
         );
-        assert_eq!(heuristic::detect(&content).as_deref(), Some("python"));
+        assert_eq!(
+            heuristic::detect(&content, false).as_deref(),
+            Some("python")
+        );
     }
     for (content, language) in [
         ("# install\npip install foo", "shell"),
@@ -233,7 +236,7 @@ fn comment_prefixed_commands_and_log_wrappers_avoid_markdown_locks() {
         for content in [content.to_owned(), content.replace('\n', "\r\n")] {
             assert_eq!(refine_magika_label("markdown", &content), None, "{content}");
             assert_ne!(
-                heuristic::detect(&content).as_deref(),
+                heuristic::detect(&content, false).as_deref(),
                 Some("markdown"),
                 "{content}"
             );
@@ -256,7 +259,10 @@ fn comment_prefixed_commands_and_log_wrappers_avoid_markdown_locks() {
             refine_magika_label("markdown", content).as_deref(),
             Some("markdown")
         );
-        assert_eq!(heuristic::detect(content).as_deref(), Some("markdown"));
+        assert_eq!(
+            heuristic::detect(content, false).as_deref(),
+            Some("markdown")
+        );
     }
 }
 
@@ -270,7 +276,7 @@ fn shell_sequence_sampling_drops_only_a_cut_final_line() {
                 format!("git push origin main{ending}").repeat(2)
             );
             assert_eq!(
-                heuristic::detect(&long_row).as_deref(),
+                heuristic::detect(&long_row, false).as_deref(),
                 Some("shell"),
                 "offset {offset} {ending:?}"
             );
@@ -292,7 +298,7 @@ fn shell_sequence_sampling_drops_only_a_cut_final_line() {
                 format!("git push origin main{ending}").repeat(4_000)
             );
             assert!(
-                looks_like_shell_command_sequence(&content),
+                ShellCheck::Sequence.matches(&content),
                 "offset {offset} {ending:?}"
             );
             assert_eq!(
@@ -362,11 +368,17 @@ fn yaml_shape_helper_requires_supporting_structure_for_marker_values() {
     assert!(!looks_like_yaml("cmd: &background\nmode: async\n"));
     assert!(!looks_like_yaml("rule: >threshold\nstatus: active\n"));
     assert!(!looks_like_yaml("script: |\nstatus: active\n"));
+    assert!(!looks_like_yaml("script: | # comment\nstatus: active\n"));
+    assert!(!looks_like_yaml("- script: |\n  sibling: value\n"));
+    assert!(looks_like_yaml("---\n- |\n  echo hi\n"));
     assert!(looks_like_yaml("script: |-\n  echo hi\n"));
     assert!(looks_like_yaml("script: |2\n  echo hi\n"));
     assert!(looks_like_yaml("script: >2-\n  echo hi\n"));
+    assert!(looks_like_yaml("script: >2-\t# [x]; y\n  echo hi\n"));
     assert!(!looks_like_yaml("script: |0\n  echo hi\n"));
     assert!(!looks_like_yaml("script: >0\n  echo hi\n"));
+    assert!(!looks_like_yaml("script: |#missing-space\n  echo hi\n"));
+    assert!(!looks_like_yaml("script: | invalid # comment\n  echo hi\n"));
     assert!(looks_like_yaml("defaults: &defaults\n  timeout: 30\n"));
 }
 
@@ -452,8 +464,11 @@ fn shell_command_sequences_override_leading_setup_comments() {
         "cd repo\ngit submodule update\n",
         "git rev-parse HEAD\ngit blame README.md\n",
         "cd 'my repo'\r\ngit submodule update\r\n",
+        "for f in *.c; do cc \"$f\"; done # compile each source\n",
+        "for f in *.c; do\n    cc \"$f\"\ndone; # finished\n",
+        "for logfile in /var/log/app/*.log; do\n  while IFS= read -r line \\\n    && test -n \"$line\"; do\n    printf '%s\\n' \"$line\"\n  done < \"$logfile\"\ndone",
     ] {
-        assert!(looks_like_shell_command_sequence(content), "{content}");
+        assert!(ShellCheck::Sequence.matches(content), "{content}");
         assert_eq!(
             detect_language(content).as_deref(),
             Some("shell"),
@@ -469,8 +484,16 @@ fn shell_command_sequences_override_leading_setup_comments() {
         "export markets are down 5% this quarter\ncargo check\n",
         "source code is at https://example.com\ncargo check\n",
         "cd albums are on the shelf/desk\ncargo check\n",
+        "for item in a b; do\n  if true; then\n    echo \"$item\"\ndone",
+        "for item in a b; do\n  if true; then # ignored; fi\n    echo \"$item\"\ndone",
+        "for f in *.c; do cc \"$f\" # ignored; done",
+        "for f in *.csv; do\n  awk '\n    { print $1 }\ndone",
+        "for f in *.csv; do\n  cat <<'EOF'\n  EOF\ndone",
+        "for f in *.csv; do\n  cat <<'EOF'\nEOF \ndone",
+        "for f in *.csv; do\n  cat <<-'EOF'\n\t EOF\ndone",
+        "for f in *.csv; do\n  cat <<'EOF'\n  echo This is data inside the here-document.\n  done\nEOF",
     ] {
-        assert!(!looks_like_shell_command_sequence(content), "{content}");
+        assert!(!ShellCheck::Sequence.matches(content), "{content}");
     }
 }
 
@@ -533,12 +556,25 @@ fn shell_heredoc_with_fenced_example_stays_shell() {
 fn yaml_block_scalar_with_indented_fences_stays_yaml() {
     let content = "script: |\n  ```bash\n  echo hi\n  ```\ntimeout: 30\n";
     assert_eq!(detect_language(content).as_deref(), Some("yaml"));
+    for header in ["script: | # note", "- script: |", "- |", "- >- # note"] {
+        let content = format!("{header}\n    ```bash\n    echo hi\n    ```\n");
+        assert_detection_cases(&[(&content, Some("yaml"))]);
+    }
 }
 
 #[test]
 fn markdown_bullet_list_prefers_markdown_over_yaml_sequence() {
     let content = "- alpha\n- beta\n";
     assert_eq!(detect_language(content).as_deref(), Some("markdown"));
+    let prose = "- |\n  description\n\nThis is a Markdown paragraph.\n";
+    assert!(!looks_like_yaml(prose));
+    for note in ["- |\n- name: x\n- name: y\n", prose] {
+        assert_eq!(
+            refine_magika_label("markdown", note).as_deref(),
+            Some("markdown"),
+            "{note}"
+        );
+    }
 }
 
 #[test]
@@ -577,7 +613,7 @@ fn json_lines_keep_format_identity_through_detection_and_export() {
         large_records.as_str(),
         two_large_records.as_str(),
     ] {
-        assert_eq!(heuristic::detect(content).as_deref(), Some("jsonl"));
+        assert_eq!(heuristic::detect(content, false).as_deref(), Some("jsonl"));
         for label in ["json", "jsonl"] {
             assert_eq!(
                 refine_magika_label(label, content).as_deref(),
@@ -593,7 +629,7 @@ fn json_lines_keep_format_identity_through_detection_and_export() {
         );
     }
     assert_eq!(
-        heuristic::detect("{\n\"name\":\"Ada\"\n}").as_deref(),
+        heuristic::detect("{\n\"name\":\"Ada\"\n}", false).as_deref(),
         Some("json")
     );
     for malformed in [
@@ -601,7 +637,10 @@ fn json_lines_keep_format_identity_through_detection_and_export() {
         "{\"name\":\"Ada\"}\n42",
         "{\"name\":\"Ada\"}\nnot a record",
     ] {
-        assert_ne!(heuristic::detect(malformed).as_deref(), Some("jsonl"));
+        assert_ne!(
+            heuristic::detect(malformed, false).as_deref(),
+            Some("jsonl")
+        );
     }
     for content in [
         large_records.replace('\n', "\r\n"),
@@ -697,7 +736,7 @@ impl Display for AppError {
         write!(f, "panic: {self}")
     }
 }"#;
-    assert_eq!(heuristic::detect(content).as_deref(), Some("rust"));
+    assert_eq!(heuristic::detect(content, false).as_deref(), Some("rust"));
     assert_eq!(detect_language(content).as_deref(), Some("rust"));
     assert_eq!(
         crate::semantic::derive(content, Some("rust")).kind,
@@ -772,42 +811,32 @@ fn magika_refinement_rejects_weak_yaml_shape() {
     assert_eq!(refine_magika_label("yaml", "status report:\ndone\n"), None);
     assert_eq!(refine_magika_label("yaml", "- item\n"), None);
     assert_eq!(refine_magika_label("yaml", "---\njust a separator\n"), None);
-    assert_eq!(
-        refine_magika_label("yaml", "---\nname: app\n"),
-        Some("yaml".to_string())
-    );
     assert_eq!(refine_magika_label("yaml", "name: app"), None);
-    assert_eq!(
-        refine_magika_label("yaml", "name: app\nversion: 1\nport: 8080\n"),
-        Some("yaml".to_string())
-    );
-    assert_eq!(
-        refine_magika_label("yaml", "apiVersion: v1\nkind: Pod\n"),
-        Some("yaml".to_string())
-    );
-    assert_eq!(
-        refine_magika_label("yaml", "name: app\nservices:\n  - web\n"),
-        Some("yaml".to_string())
-    );
+    for content in [
+        "---\nname: app\n",
+        "name: app\nversion: 1\nport: 8080\n",
+        "apiVersion: v1\nkind: Pod\n",
+        "name: app\nservices:\n  - web\n",
+        "services:\n  web:\n    image: nginx\n",
+        "root: {child: value}\n",
+        "services: [web]\nversion: 3\n",
+        "script: | # a long comment\n  echo hi\n",
+        "- script: | # example\n    echo hi\n",
+        "- >- # example\n  hello\n",
+    ] {
+        assert_eq!(
+            refine_magika_label("yaml", content).as_deref(),
+            Some("yaml"),
+            "{content}"
+        );
+    }
     assert_eq!(
         refine_magika_label("yaml", "display name: api\nport: 8080\n"),
         None
     );
-    assert_eq!(
-        refine_magika_label("yaml", "services:\n  web:\n    image: nginx\n"),
-        Some("yaml".to_string())
-    );
-    assert_eq!(
-        refine_magika_label("yaml", "root: {child: value}\n"),
-        Some("yaml".to_string())
-    );
-    assert_eq!(
-        refine_magika_label("yaml", "services: [web]\nversion: 3\n"),
-        Some("yaml".to_string())
-    );
     assert_eq!(refine_magika_label("yaml", "status report: done\n"), None);
     assert_eq!(
-        refine_magika_label("yaml", "```json\n{\"k\":1}\n```\n"),
+        detect_language("```json\n{\"k\":1}\n```\n"),
         Some("markdown".to_string())
     );
 }

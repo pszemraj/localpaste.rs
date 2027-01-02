@@ -62,6 +62,7 @@ pub(super) fn scope_selector(
         .width(width)
         .truncate()
         .show_ui(ui, |ui| {
+            super::InputCombo::Scope.remember(ui, combo_id);
             if close {
                 ui.close();
             }

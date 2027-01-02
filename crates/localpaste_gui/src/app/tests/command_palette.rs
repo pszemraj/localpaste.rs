@@ -70,7 +70,117 @@ fn command_palette_has_toolbar_actions_and_never_dispatches_paste_search() {
         vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)],
     );
     assert!(
-        matches!(recv_cmd(&harness.cmd_rx), CoreCmd::CreatePaste { content } if content == "unsaved body")
+        matches!(recv_cmd(&harness.cmd_rx), CoreCmd::CreatePaste { content, .. } if content == "unsaved body")
     );
     assert!(!harness.app.command_palette_open);
+}
+
+#[test]
+fn palette_save_follows_the_highlighted_command_when_duplicate_appears() {
+    let (mut h, _tx) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    let app = &mut h.app;
+    app.select_paste("picked".into());
+    let _ = recv_cmd(&h.cmd_rx);
+    run_discovery_frame_once(app, &ctx, vec![command_key_event(egui::Key::K)]);
+    let index = app
+        .command_palette_actions()
+        .iter()
+        .position(|item| item.label == "Save now")
+        .unwrap();
+    for _ in 0..index {
+        run_discovery_frame_once(
+            app,
+            &ctx,
+            vec![key_event(egui::Key::ArrowDown, egui::Modifiers::NONE)],
+        );
+    }
+    assert_eq!(app.command_palette_selected, index);
+    let mut paste = Paste::new("draft".into(), "Picked".into());
+    paste.id = "picked".into();
+    app.apply_event(CoreEvent::PasteLoaded {
+        paste,
+        selection_epoch: app.active_buffer_epoch,
+    });
+    app.mark_dirty();
+    run_discovery_frame_once(
+        app,
+        &ctx,
+        vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)],
+    );
+    assert!(matches!(recv_cmd(&h.cmd_rx), CoreCmd::UpdatePasteVirtual{id,..} if id == "picked"));
+    assert!(app.confirmation.is_none());
+}
+
+#[test]
+fn backup_palette_available_without_a_selection_and_waits_for_saves() {
+    let mut harness = make_app();
+    let app = &mut harness.app;
+    app.clear_selection();
+    app.command_palette_query = "backup".into();
+    let labels: Vec<_> = app
+        .command_palette_actions()
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+    assert_eq!(labels, ["Backup database", "Open backup location"]);
+
+    for (status, metadata_dirty, saving) in [
+        (SaveStatus::Dirty, false, false),
+        (SaveStatus::Saved, true, false),
+        (SaveStatus::Saving, false, true),
+    ] {
+        app.save_status = status;
+        app.metadata_dirty = metadata_dirty;
+        app.metadata_save_in_flight = saving;
+        app.request_database_backup();
+        assert!(!app.backup_pending);
+        assert!(harness.cmd_rx.is_empty());
+        assert!(app.status.as_ref().is_some_and(|status| status.alert));
+    }
+
+    app.save_status = SaveStatus::Saved;
+    app.metadata_save_in_flight = false;
+    app.request_database_backup();
+    assert!(matches!(recv_cmd(&harness.cmd_rx), CoreCmd::BackupDatabase));
+    assert!(app.backup_pending);
+    app.request_database_backup();
+    assert!(harness.cmd_rx.is_empty());
+    app.apply_event(CoreEvent::DatabaseBackupFinished {
+        result: Ok("finished.redb".into()),
+    });
+    assert!(!app.backup_pending);
+    assert_eq!(
+        app.status.as_ref().expect("success status").text,
+        "Backup saved to finished.redb"
+    );
+
+    app.open_backup_location();
+    assert!(matches!(
+        recv_cmd(&harness.cmd_rx),
+        CoreCmd::OpenBackupLocation
+    ));
+}
+
+#[test]
+fn backup_failure_and_backend_disconnect_clear_the_pending_request() {
+    let mut harness = make_app();
+    let app = &mut harness.app;
+    app.request_database_backup();
+    app.apply_event(CoreEvent::DatabaseBackupFinished {
+        result: Err("write failed".into()),
+    });
+    assert!(!app.backup_pending);
+    assert_eq!(
+        app.status.as_ref().expect("failure status").text,
+        "Backup failed: write failed"
+    );
+    app.request_database_backup();
+    assert!(app.backup_pending);
+    app.handle_backend_event_channel_disconnected();
+    assert!(!app.backup_pending);
+    assert_eq!(
+        app.status.as_ref().expect("failure status").text,
+        "Backup failed: backend unavailable"
+    );
 }

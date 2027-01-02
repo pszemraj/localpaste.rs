@@ -1,19 +1,16 @@
 //! Paste CRUD command handlers for the GUI backend worker.
 
-use super::{send_error, WorkerState, DELETE_UNDO_TTL};
+use super::{send_error, PendingDeletedPaste, WorkerState, DELETE_UNDO_TTL};
 use crate::backend::{CoreErrorSource, CoreEvent};
 use chrono::{Duration as ChronoDuration, Utc};
 use localpaste_core::{
     db::TransactionOps,
-    detection::auto_detect_language,
-    diff::{unified_diff_lines, DiffResponse},
+    diff::DiffResponse,
     error::AppError,
-    folder_ops::map_missing_folder_for_optional_request,
     models::paste::{self, UpdatePasteRequest},
     naming,
     validation::paste_content_size_error,
 };
-use ropey::Rope;
 use tracing::{error, warn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,15 +18,6 @@ enum PasteLoadRoute {
     Selection(u64),
     Copy(u64),
     DiffTarget,
-}
-
-enum DeletePasteOutcome {
-    WithUndo(bool),
-    WithoutUndo(bool),
-}
-
-fn delete_undo_staging_can_fallback(err: &AppError) -> bool {
-    matches!(err, AppError::VersionContentMissing { .. })
 }
 
 /// Fetches a paste by id and emits load/missing/error events.
@@ -123,244 +111,83 @@ fn handle_get_paste_for_route(state: &mut WorkerState, id: String, route: PasteL
 ///
 /// # Arguments
 /// - `state`: Worker state containing db and event channel handles.
+/// - `request_id`: Editor creation request to acknowledge.
 /// - `content`: Paste body content.
-pub(super) fn handle_create_paste(state: &mut WorkerState, content: String) {
+pub(super) fn handle_create_paste(state: &mut WorkerState, request_id: u64, content: String) {
     if let Some(message) = paste_content_size_error(content.len(), state.max_paste_size) {
-        send_error(&state.evt_tx, CoreErrorSource::Other, message);
+        let _ = state.evt_tx.send(CoreEvent::PasteCreateFailed {
+            request_id,
+            content,
+            message,
+        });
         return;
     }
-    let inferred = auto_detect_language(&content);
-    let inferred_is_locked = inferred.is_some();
-    let name = naming::generate_name();
-    let paste = paste::Paste::new_with_language(content, name, inferred, inferred_is_locked);
+    let paste = paste::Paste::new(content, naming::generate_name());
     match state.db.pastes.create(&paste) {
         Ok(()) => {
             state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteCreated { paste });
+            let _ = state.evt_tx.send(CoreEvent::PasteCreated {
+                request_id: Some(request_id),
+                paste,
+            });
         }
         Err(err) => {
             error!("backend create failed: {}", err);
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::Other,
-                format!("Create failed: {}", err),
-            );
+            let _ = state.evt_tx.send(CoreEvent::PasteCreateFailed {
+                request_id,
+                content: paste.content,
+                message: format!("Create failed: {}", err),
+            });
         }
     }
 }
 
-fn apply_content_update(
+/// Apply a content or metadata command and acknowledge its save channel.
+///
+/// # Arguments
+/// - `state`: Worker handling the save.
+/// - `id`: Paste to update.
+/// - `content`: Optional editor snapshot, checked before materializing a string.
+/// - `update`: Metadata patch to apply in the same transaction.
+pub(super) fn handle_update_paste(
     state: &mut WorkerState,
     id: String,
-    content: String,
-    protected_version_id_ms: Option<u64>,
-    log_label: &str,
+    content: Option<ropey::Rope>,
+    mut update: UpdatePasteRequest,
 ) {
-    if let Some(message) = paste_content_size_error(content.len(), state.max_paste_size) {
-        send_error(&state.evt_tx, CoreErrorSource::SaveContent, message);
-        return;
+    if let Some(content) = content {
+        if let Some(message) = paste_content_size_error(content.len_bytes(), state.max_paste_size) {
+            send_error(&state.evt_tx, CoreErrorSource::SaveContent, message);
+            return;
+        }
+        update.content = Some(content.to_string());
     }
-    let update = UpdatePasteRequest {
-        content: Some(content),
-        name: None,
-        language: None,
-        language_is_manual: None,
-        folder_id: None,
-        tags: None,
-    };
-    let _mutation_guard = match localpaste_server::locks::acquire_paste_mutation_guard(
-        state.locks.as_ref(),
-        id.as_str(),
-        "Paste is currently open for editing.",
+    let saves_content = update.content.is_some();
+    let result = localpaste_server::locks::update_paste_guarded(
+        &state.db,
+        &state.locks,
+        &id,
+        update,
         Some(&state.lock_owner_id),
-    ) {
-        Ok(guard) => guard,
-        Err(err) => {
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveContent,
-                format!("Update failed: {}", err),
-            );
-            return;
-        }
-    };
-    let update_result = if let Some(protected_version_id_ms) = protected_version_id_ms {
-        state
-            .db
-            .pastes
-            .update_preserving_version(&id, update, protected_version_id_ms)
-    } else {
-        state.db.pastes.update(&id, update)
-    };
-    match update_result {
-        Ok(Some(paste)) => {
-            state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteSaved { paste });
-        }
-        Ok(None) => {
-            state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
-        }
-        Err(err) => {
-            error!("{}: {}", log_label, err);
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveContent,
-                format!("Update failed: {}", err),
-            );
-        }
-    }
-}
-
-/// Saves updated paste content from the virtual-editor rope buffer.
-///
-/// # Arguments
-/// - `state`: Worker state containing db, locks, and event channel handles.
-/// - `id`: Target paste id.
-/// - `content`: Replacement content stored as a rope buffer.
-pub(super) fn handle_update_paste_virtual(
-    state: &mut WorkerState,
-    id: String,
-    content: Rope,
-    protected_version_id_ms: Option<u64>,
-) {
-    if let Some(message) = paste_content_size_error(content.len_bytes(), state.max_paste_size) {
-        send_error(&state.evt_tx, CoreErrorSource::SaveContent, message);
-        return;
-    }
-    apply_content_update(
-        state,
-        id,
-        content.to_string(),
-        protected_version_id_ms,
-        "backend virtual update failed",
     );
-}
-
-#[allow(clippy::too_many_arguments)]
-/// Updates mutable paste metadata fields and emits meta save/missing/error events.
-///
-/// # Arguments
-/// - `state`: Worker state containing db, locks, and event channel handles.
-/// - `id`: Target paste id.
-/// - `name`: Optional replacement name.
-/// - `language`: Optional replacement language.
-/// - `language_is_manual`: Optional manual-language intent override.
-/// - `folder_id`: Optional replacement folder id (`Some("")` clears folder).
-/// - `tags`: Optional replacement tag set.
-pub(super) fn handle_update_paste_meta(
-    state: &mut WorkerState,
-    id: String,
-    name: Option<String>,
-    language: Option<String>,
-    language_is_manual: Option<bool>,
-    folder_id: Option<String>,
-    tags: Option<Vec<String>>,
-) {
-    let _existing = match state.db.pastes.get(&id) {
-        Ok(Some(paste)) => paste,
-        Ok(None) => {
-            let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
-            return;
-        }
-        Err(err) => {
-            error!("backend metadata load failed: {}", err);
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveMetadata,
-                format!("Metadata update failed: {}", err),
-            );
-            return;
-        }
-    };
-
-    let normalized_folder_id = folder_id.map(|fid| {
-        let trimmed = fid.trim().to_string();
-        if trimmed.is_empty() {
-            String::new()
-        } else {
-            trimmed
-        }
-    });
-
-    let update = UpdatePasteRequest {
-        content: None,
-        name,
-        language,
-        language_is_manual,
-        folder_id: normalized_folder_id.clone(),
-        tags,
-    };
-
-    let result = if normalized_folder_id.is_some() {
-        let (folder_guard, _mutation_guard) =
-            match localpaste_server::locks::acquire_folder_scoped_mutation_guards(
-                &state.db,
-                state.locks.as_ref(),
-                id.as_str(),
-                "Paste is currently open for editing.",
-                Some(&state.lock_owner_id),
-            ) {
-                Ok(guards) => guards,
-                Err(err) => {
-                    send_error(
-                        &state.evt_tx,
-                        CoreErrorSource::SaveMetadata,
-                        format!("Metadata update failed: {}", err),
-                    );
-                    return;
-                }
-            };
-        let new_folder_id =
-            normalized_folder_id
-                .clone()
-                .and_then(|f| if f.is_empty() { None } else { Some(f) });
-        TransactionOps::move_paste_between_folders_locked(
-            &state.db,
-            &folder_guard,
-            &id,
-            new_folder_id.as_deref(),
-            update,
-        )
-        .map_err(|err| {
-            map_missing_folder_for_optional_request(err, new_folder_id.as_deref(), "Folder")
-        })
-    } else {
-        let _mutation_guard = match localpaste_server::locks::acquire_paste_mutation_guard(
-            state.locks.as_ref(),
-            id.as_str(),
-            "Paste is currently open for editing.",
-            Some(&state.lock_owner_id),
-        ) {
-            Ok(guard) => guard,
-            Err(err) => {
-                send_error(
-                    &state.evt_tx,
-                    CoreErrorSource::SaveMetadata,
-                    format!("Metadata update failed: {}", err),
-                );
-                return;
-            }
-        };
-        state.db.pastes.update(&id, update)
-    };
-
     match result {
-        Ok(Some(paste)) => {
+        Ok(saved) => {
             state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteMetaSaved { paste });
-        }
-        Ok(None) => {
-            state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
+            let event = match saved {
+                Some(paste) if saves_content => CoreEvent::PasteSaved { paste },
+                Some(paste) => CoreEvent::PasteMetaSaved { paste },
+                None => CoreEvent::PasteMissing { id },
+            };
+            let _ = state.evt_tx.send(event);
         }
         Err(err) => {
-            error!("backend metadata update failed: {}", err);
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveMetadata,
-                format!("Metadata update failed: {}", err),
-            );
+            let (source, label) = if saves_content {
+                (CoreErrorSource::SaveContent, "Update")
+            } else {
+                (CoreErrorSource::SaveMetadata, "Metadata update")
+            };
+            error!("backend {label} failed: {err}");
+            send_error(&state.evt_tx, source, format!("{label} failed: {err}"));
         }
     }
 }
@@ -371,7 +198,12 @@ pub(super) fn handle_update_paste_meta(
 /// - `state`: Worker state containing db, locks, and event channel handles.
 /// - `id`: Paste id to delete.
 pub(super) fn handle_delete_paste(state: &mut WorkerState, id: String) {
-    let undo_token = state.next_deleted_paste_undo_token();
+    state.delete_undo_seq = state.delete_undo_seq.wrapping_add(1);
+    let undo_token = format!(
+        "delete-{}-{}",
+        Utc::now().timestamp_millis(),
+        state.delete_undo_seq
+    );
     let expires_at = std::time::Instant::now() + DELETE_UNDO_TTL;
     let expires_at_ms = (Utc::now()
         + ChronoDuration::from_std(DELETE_UNDO_TTL)
@@ -403,36 +235,37 @@ pub(super) fn handle_delete_paste(state: &mut WorkerState, id: String) {
             undo_token.as_str(),
             expires_at_ms,
         ) {
-            Ok(deleted) => Ok(DeletePasteOutcome::WithUndo(deleted)),
-            Err(err) if delete_undo_staging_can_fallback(&err) => {
+            Ok(deleted) => Ok((deleted, Some(undo_token))),
+            Err(err @ AppError::VersionContentMissing { .. }) => {
                 warn!(
                     paste_id = id.as_str(),
                     "delete undo staging could not copy historical version content; deleting without undo: {}",
                     err
                 );
-                TransactionOps::delete_paste_with_folder_locked(&state.db, &folder_guard, &id)
-                    .map(DeletePasteOutcome::WithoutUndo)
+                state
+                    .db
+                    .pastes
+                    .delete(&id, Some(&folder_guard))
+                    .map(|deleted| (deleted, None))
             }
             Err(err) => Err(err),
         }
     };
     match deleted {
-        Ok(DeletePasteOutcome::WithUndo(true)) => {
+        Ok((true, undo_token)) => {
             state.query_cache.invalidate();
-            state.register_deleted_paste_undo(undo_token.clone(), expires_at);
-            let _ = state.evt_tx.send(CoreEvent::PasteDeleted {
-                id,
-                undo_token: Some(undo_token),
-            });
+            if let Some(token) = &undo_token {
+                state.deleted_paste_undo.push_back(PendingDeletedPaste {
+                    token: token.clone(),
+                    expires_at,
+                });
+                state.prune_delete_undo_queue();
+            }
+            let _ = state
+                .evt_tx
+                .send(CoreEvent::PasteDeleted { id, undo_token });
         }
-        Ok(DeletePasteOutcome::WithoutUndo(true)) => {
-            state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteDeleted {
-                id,
-                undo_token: None,
-            });
-        }
-        Ok(DeletePasteOutcome::WithUndo(false) | DeletePasteOutcome::WithoutUndo(false)) => {
+        Ok((false, _)) => {
             state.query_cache.invalidate();
             let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
         }
@@ -452,25 +285,28 @@ pub(super) fn handle_delete_paste(state: &mut WorkerState, id: String) {
 /// - `state`: Worker state containing db, undo buffer, and event channel handles.
 /// - `undo_token`: Token emitted by a prior delete event.
 pub(super) fn handle_restore_deleted_paste(state: &mut WorkerState, undo_token: String) {
-    if !state.pending_deleted_paste_token(undo_token.as_str()) {
-        let _ = state.evt_tx.send(CoreEvent::PasteRestoreFailed {
-            undo_token,
-            message: "Undo delete expired.".to_string(),
-            retryable: false,
-        });
-        return;
-    }
-
-    match TransactionOps::restore_deleted_paste_by_token(&state.db, undo_token.as_str()) {
+    state.prune_delete_undo_queue();
+    let restored = if let Some(index) = state
+        .deleted_paste_undo
+        .iter()
+        .position(|entry| entry.token == undo_token)
+    {
+        let result = TransactionOps::restore_deleted_paste_by_token(&state.db, &undo_token);
+        if result.is_ok() {
+            state.deleted_paste_undo.remove(index);
+        }
+        result
+    } else {
+        Ok(None)
+    };
+    match restored {
         Ok(Some(paste)) => {
             state.query_cache.invalidate();
-            state.discard_deleted_paste_undo(undo_token.as_str());
             let _ = state
                 .evt_tx
                 .send(CoreEvent::PasteRestored { paste, undo_token });
         }
         Ok(None) => {
-            state.discard_deleted_paste_undo(undo_token.as_str());
             let _ = state.evt_tx.send(CoreEvent::PasteRestoreFailed {
                 undo_token,
                 message: "Undo delete expired.".to_string(),
@@ -515,180 +351,120 @@ pub(super) fn handle_list_paste_versions(state: &mut WorkerState, id: String, li
     }
 }
 
-/// Loads one historical version snapshot and emits version load/missing events.
-///
-/// # Arguments
-/// - `state`: Worker state containing db and event channel handles.
-/// - `id`: Paste id to inspect.
-/// - `version_id_ms`: Historical version id to load.
-pub(super) fn handle_get_paste_version(state: &mut WorkerState, id: String, version_id_ms: u64) {
-    match state.db.pastes.get_version(id.as_str(), version_id_ms) {
-        Ok(Some(snapshot)) => {
-            let _ = state
-                .evt_tx
-                .send(CoreEvent::PasteVersionLoaded { snapshot });
-        }
-        Ok(None) => match state.db.pastes.get(id.as_str()) {
-            Ok(Some(_)) => {
-                let message = format!("Version {} not found for paste {}.", version_id_ms, id);
-                let _ = state.evt_tx.send(CoreEvent::PasteVersionLoadFailed {
-                    paste_id: id,
-                    version_id_ms,
-                    message,
-                });
-            }
-            Ok(None) => {
-                let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
-            }
-            Err(err) => {
-                let _ = state.evt_tx.send(CoreEvent::PasteVersionLoadFailed {
-                    paste_id: id,
-                    version_id_ms,
-                    message: format!("Get version failed: {}", err),
-                });
-            }
-        },
-        Err(err) => {
-            error!("backend get version failed: {}", err);
-            let _ = state.evt_tx.send(CoreEvent::PasteVersionLoadFailed {
-                paste_id: id,
-                version_id_ms,
-                message: format!("Get version failed: {}", err),
-            });
-        }
-    }
+/// Requested use of a historical snapshot.
+pub(super) enum VersionRequest {
+    /// Load the version for display.
+    Load,
+    /// Create a paste with an optional explicit name.
+    Duplicate(Option<String>),
 }
 
-/// Resets current paste content to a historical version.
+/// Resolve a version request and distinguish a missing paste from a missing version.
 ///
 /// # Arguments
-/// - `state`: Worker state containing db, locks, and event channel handles.
-/// - `id`: Target paste id.
-/// - `version_id_ms`: Historical version id used as reset target.
-pub(super) fn handle_reset_paste_hard_to_version(
+/// - `state` owns the store, query cache and event sender.
+/// - `id` identifies the source paste.
+/// - `version_id_ms` selects the saved snapshot.
+/// - `request` selects display or duplication with an optional name.
+pub(super) fn handle_version_request(
     state: &mut WorkerState,
     id: String,
     version_id_ms: u64,
-    preserve_current_head: bool,
+    request: VersionRequest,
 ) {
-    let reset_result = {
-        let _mutation_guard = match localpaste_server::locks::acquire_paste_mutation_guard(
-            state.locks.as_ref(),
-            id.as_str(),
-            "Paste is currently open for editing.",
-            Some(&state.lock_owner_id),
-        ) {
-            Ok(guard) => guard,
-            Err(err) => {
-                send_error(
-                    &state.evt_tx,
-                    CoreErrorSource::SaveContent,
-                    format!("Reset hard failed: {}", err),
-                );
+    let loading = matches!(request, VersionRequest::Load);
+    let result = match request {
+        VersionRequest::Load => state
+            .db
+            .pastes
+            .get_version(&id, version_id_ms)
+            .map(|snapshot| snapshot.map(|snapshot| CoreEvent::PasteVersionLoaded { snapshot })),
+        VersionRequest::Duplicate(name) => state
+            .db
+            .pastes
+            .duplicate_from_version(&id, version_id_ms, state.max_paste_size, name)
+            .map(|paste| {
+                paste.map(|paste| {
+                    state.query_cache.invalidate();
+                    CoreEvent::PasteCreated {
+                        request_id: None,
+                        paste,
+                    }
+                })
+            }),
+    };
+    let failure = match result {
+        Ok(Some(event)) => {
+            let _ = state.evt_tx.send(event);
+            return;
+        }
+        Ok(None) => match state.db.pastes.get(&id) {
+            Ok(None) => {
+                let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
                 return;
             }
-        };
-        if preserve_current_head {
-            state
-                .db
-                .pastes
-                .reset_hard_to_version_preserving_current_head(
-                    id.as_str(),
-                    version_id_ms,
-                    state.max_paste_size,
-                )
-        } else {
-            state
-                .db
-                .pastes
-                .reset_hard_to_version(id.as_str(), version_id_ms, state.max_paste_size)
+            Ok(Some(_)) => format!("version {version_id_ms} not found for paste {id}."),
+            Err(err) => err.to_string(),
+        },
+        Err(err) => {
+            error!("backend version request for {id} at {version_id_ms} failed: {err}");
+            err.to_string()
         }
     };
+    if loading {
+        let _ = state.evt_tx.send(CoreEvent::PasteVersionLoadFailed {
+            paste_id: id,
+            version_id_ms,
+            message: format!("Get version failed: {failure}"),
+        });
+    } else {
+        send_error(
+            &state.evt_tx,
+            CoreErrorSource::Other,
+            format!("Duplicate version failed: {failure}"),
+        );
+    }
+}
 
-    match reset_result {
-        Ok(Some(paste)) => {
+/// Restore a historical snapshot under the editor's existing lock.
+///
+/// # Arguments
+/// - `state`: Database and backend event channel.
+/// - `id`: Paste being edited.
+/// - `version_id_ms`: Confirmed snapshot.
+/// - `draft`: Editor changes to preserve before replacing the head.
+pub(super) fn handle_restore_version(
+    state: &mut WorkerState,
+    id: String,
+    version_id_ms: u64,
+    draft: Option<paste::RestoreDraft>,
+) {
+    let result = localpaste_server::locks::acquire_paste_mutation_guard(
+        state.locks.as_ref(),
+        &id,
+        "Paste is currently open for editing.",
+        Some(&state.lock_owner_id),
+    )
+    .and_then(|_guard| {
+        state
+            .db
+            .pastes
+            .restore_version(&id, version_id_ms, state.max_paste_size, draft)?
+            .ok_or(AppError::NotFound)
+    });
+
+    match result {
+        Ok(paste) => {
             state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteResetToVersion { paste });
-            // This is the user's configured retained history depth, not the
-            // default page size. Without paging, the recovery workflow must keep
-            // every retained snapshot reachable after a reset refresh.
+            let _ = state.evt_tx.send(CoreEvent::PasteVersionRestored { paste });
             let limit = state.db.paste_version_retention_limit();
             handle_list_paste_versions(state, id, limit);
         }
-        Ok(None) => match state.db.pastes.get(id.as_str()) {
-            Ok(Some(_)) => send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveContent,
-                format!("Reset hard failed: version {} not found.", version_id_ms),
-            ),
-            Ok(None) => {
-                let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
-            }
-            Err(err) => send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveContent,
-                format!("Reset hard failed: {}", err),
-            ),
-        },
         Err(err) => {
-            error!("backend reset hard failed: {}", err);
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::SaveContent,
-                format!("Reset hard failed: {}", err),
-            );
-        }
-    }
-}
-
-/// Duplicates a historical version into a new paste.
-///
-/// # Arguments
-/// - `state`: Worker state containing db and event channel handles.
-/// - `id`: Source paste id.
-/// - `version_id_ms`: Source historical version id.
-/// - `name`: Optional explicit name for the duplicate.
-pub(super) fn handle_duplicate_paste_version(
-    state: &mut WorkerState,
-    id: String,
-    version_id_ms: u64,
-    name: Option<String>,
-) {
-    match state.db.pastes.duplicate_from_version(
-        id.as_str(),
-        version_id_ms,
-        state.max_paste_size,
-        name,
-    ) {
-        Ok(Some(paste)) => {
-            state.query_cache.invalidate();
-            let _ = state.evt_tx.send(CoreEvent::PasteCreated { paste });
-        }
-        Ok(None) => match state.db.pastes.get(id.as_str()) {
-            Ok(Some(_)) => send_error(
-                &state.evt_tx,
-                CoreErrorSource::Other,
-                format!(
-                    "Duplicate version failed: version {} not found.",
-                    version_id_ms
-                ),
-            ),
-            Ok(None) => {
-                let _ = state.evt_tx.send(CoreEvent::PasteMissing { id });
-            }
-            Err(err) => send_error(
-                &state.evt_tx,
-                CoreErrorSource::Other,
-                format!("Duplicate version failed: {}", err),
-            ),
-        },
-        Err(err) => {
-            error!("backend duplicate version failed: {}", err);
-            send_error(
-                &state.evt_tx,
-                CoreErrorSource::Other,
-                format!("Duplicate version failed: {}", err),
-            );
+            let _ = state.evt_tx.send(CoreEvent::PasteVersionRestoreFailed {
+                id,
+                message: format!("Restore failed: {err}"),
+            });
         }
     }
 }
@@ -706,15 +482,7 @@ pub(super) fn handle_compute_diff_preview(
     left_text: String,
     right_text: String,
 ) {
-    let equal = left_text == right_text;
-    let diff = DiffResponse {
-        equal,
-        unified: if equal {
-            Vec::new()
-        } else {
-            unified_diff_lines(left_text.as_str(), right_text.as_str())
-        },
-    };
+    let diff = DiffResponse::from_text(&left_text, &right_text);
     let _ = state
         .evt_tx
         .send(CoreEvent::DiffPreviewComputed { request_id, diff });

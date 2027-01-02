@@ -26,7 +26,7 @@ fn assert_row_segments(
 
     let mut previous_end = None;
     for (row, expected) in expected_segments.iter().enumerate() {
-        let range = cache.row_char_range(&buffer, row);
+        let range = cache.line_row(&buffer, 0, row).chars;
         if let Some(prev) = previous_end {
             assert_eq!(prev, range.start);
         }
@@ -95,7 +95,12 @@ fn apply_delta_matches_full_rebuild_matrix() {
         assert_eq!(cache.total_rows(), rebuilt.total_rows());
         assert_eq!(cache.wrap_columns(), rebuilt.wrap_columns());
         for row in 0..cache.total_rows() {
-            assert_eq!(cache.row_to_line(row), rebuilt.row_to_line(row));
+            let (line, in_line) = cache.row_to_line(row);
+            assert_eq!((line, in_line), rebuilt.row_to_line(row));
+            assert_eq!(
+                cache.line_row(&buffer, line, in_line).chars,
+                rebuilt.line_row(&buffer, line, in_line).chars,
+            );
         }
     }
 }
@@ -156,49 +161,45 @@ fn splice_vec_by_delta_preserves_unaffected_prefix_and_suffix() {
 
 #[test]
 fn unicode_columns_measurement_uses_wide_char_width() {
-    let (_buffer, cache) = rebuild_cache_for("abc\n你好\n🦀\n\t\tx\n", 200.0, 10.0, 5.0);
-    assert_eq!(cache.line_metrics[0].columns, 3);
-    assert_eq!(cache.line_metrics[1].columns, 4);
-    assert_eq!(cache.line_metrics[2].columns, 2);
+    let (buffer, cache) = rebuild_cache_for("abc\n你好\n🦀\n\t\tx\n", 200.0, 10.0, 5.0);
+    for (line, expected) in [3, 4, 2, 9].into_iter().enumerate() {
+        let row = cache.line_row(&buffer, line, 0);
+        assert_eq!(row.display_column(&buffer, row.chars.end), expected);
+    }
     // epaint draws a tab as four spaces, so a tab line is not 1:1.
-    assert_eq!(cache.line_metrics[3].columns, 9);
-    assert!(!cache.line_metrics[3].ascii_only);
+    assert!(!cache.line_metrics[3].unit_width);
 }
 
 #[test]
-fn line_column_conversions_round_trip_for_wide_content() {
-    let text = "🦀a你b\n";
-    let (buffer, cache) = rebuild_cache_for(text, 200.0, 10.0, 5.0);
-    assert_eq!(cache.line_columns(&buffer, 0), 6);
-    assert_eq!(cache.line_char_to_display_column(&buffer, 0, 0), 0);
-    assert_eq!(cache.line_char_to_display_column(&buffer, 0, 1), 2);
-    assert_eq!(cache.line_char_to_display_column(&buffer, 0, 2), 3);
-    assert_eq!(cache.line_char_to_display_column(&buffer, 0, 3), 5);
-    assert_eq!(cache.line_char_to_display_column(&buffer, 0, 4), 6);
-
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 0), 0);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 2), 1);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 3), 2);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 4), 2);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 6), 4);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 7), 4);
+fn row_column_conversions_round_trip_for_wide_content() {
+    let (buffer, cache) = rebuild_cache_for("🦀a你b\n", 200.0, 10.0, 5.0);
+    let row = cache.line_row(&buffer, 0, 0);
+    assert_eq!(row.display_column(&buffer, row.chars.end), 6);
+    for (cursor, column) in [(0, 0), (1, 2), (2, 3), (3, 5), (4, 6)] {
+        assert_eq!(row.display_column(&buffer, cursor), column);
+    }
+    for (column, cursor) in [(0, 0), (2, 1), (3, 2), (4, 2), (6, 4), (7, 4)] {
+        assert_eq!(row.cursor_for_column(&buffer, column), cursor);
+    }
 
     let (buffer, cache) = rebuild_cache_for("\t\t\tfoo\n", 200.0, 10.0, 5.0);
-    assert_eq!(cache.line_columns(&buffer, 0), 15);
-    assert_eq!(cache.line_char_to_display_column(&buffer, 0, 3), 12);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 12), 3);
+    let row = cache.line_row(&buffer, 0, 0);
+    assert_eq!(row.display_column(&buffer, row.chars.end), 15);
+    assert_eq!(row.display_column(&buffer, 3), 12);
+    assert_eq!(row.cursor_for_column(&buffer, 12), 3);
     // A column inside a tab rounds down, like one inside a wide character.
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 6), 1);
+    assert_eq!(row.cursor_for_column(&buffer, 6), 1);
 }
 
 #[test]
 fn missing_metrics_fallback_uses_buffer_line_length_for_ascii_lines() {
     let buffer = RopeBuffer::new("abcdef\n");
     let cache = VisualRowLayoutCache::default();
+    let row = cache.line_row(&buffer, 0, 0);
 
-    assert_eq!(cache.line_columns(&buffer, 0), 6);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 3), 3);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 8), 6);
+    assert_eq!(row.display_column(&buffer, row.chars.end), 6);
+    assert_eq!(row.cursor_for_column(&buffer, 3), 3);
+    assert_eq!(row.cursor_for_column(&buffer, 8), 6);
 }
 
 #[test]
@@ -223,7 +224,7 @@ fn row_char_ranges_reassemble_original_line_for_mixed_width_content() {
     let mut rebuilt = String::new();
     let mut previous_end = None;
     for row in 0..rows {
-        let range = cache.row_char_range(&buffer, row);
+        let range = cache.line_row(&buffer, 0, row).chars;
         if let Some(prev) = previous_end {
             assert_eq!(prev, range.start);
         }
@@ -234,28 +235,41 @@ fn row_char_ranges_reassemble_original_line_for_mixed_width_content() {
 }
 
 #[test]
-fn line_display_column_to_char_preserves_leading_zero_width_prefix() {
+fn row_column_conversion_preserves_leading_zero_width_prefix() {
     let text = "\u{0301}a\u{200D}b\n";
     let (buffer, cache) = rebuild_cache_for(text, 200.0, 10.0, 5.0);
+    let row = cache.line_row(&buffer, 0, 0);
 
-    assert_eq!(cache.line_columns(&buffer, 0), 2);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 0), 0);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 1), 3);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 2), 4);
+    assert_eq!(row.display_column(&buffer, row.chars.end), 2);
+    assert_eq!(row.cursor_for_column(&buffer, 0), 0);
+    assert_eq!(row.cursor_for_column(&buffer, 1), 3);
+    assert_eq!(row.cursor_for_column(&buffer, 2), 4);
+
+    let (buffer, cache) = rebuild_cache_for("\u{0301}\u{200D}\n", 200.0, 10.0, 5.0);
+    let row = cache.line_row(&buffer, 0, 0);
+    assert_eq!(row.display_column(&buffer, row.chars.end), 0);
+    assert_eq!(row.cursor_for_column(&buffer, 1), 0);
+
+    let (buffer, cache) = rebuild_cache_for("a \u{0301}b", 2.0, 10.0, 1.0);
+    assert_eq!(
+        cache.line_row(&buffer, 0, 1).cursor_for_column(&buffer, 0),
+        3
+    );
 }
 
 #[test]
 fn mixed_width_equal_totals_do_not_trigger_unit_width_shortcuts() {
     let text = "你\u{0301}a\n";
     let (buffer, cache) = rebuild_cache_for(text, 200.0, 10.0, 5.0);
+    let row = cache.line_row(&buffer, 0, 0);
     assert_eq!(cache.line_chars(0), 3);
-    assert_eq!(cache.line_columns(&buffer, 0), 3);
+    assert_eq!(row.display_column(&buffer, row.chars.end), 3);
 
-    assert_eq!(cache.line_char_to_display_column(&buffer, 0, 1), 2);
-    assert_eq!(cache.line_char_to_display_column(&buffer, 0, 2), 2);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 1), 0);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 2), 2);
-    assert_eq!(cache.line_display_column_to_char(&buffer, 0, 3), 3);
+    assert_eq!(row.display_column(&buffer, 1), 2);
+    assert_eq!(row.display_column(&buffer, 2), 2);
+    assert_eq!(row.cursor_for_column(&buffer, 1), 0);
+    assert_eq!(row.cursor_for_column(&buffer, 2), 2);
+    assert_eq!(row.cursor_for_column(&buffer, 3), 3);
 }
 
 #[test]
@@ -265,14 +279,11 @@ fn long_ascii_line_metrics_and_column_mappings_track_full_line() {
     assert_eq!(cache.line_chars(0), buffer.line_len_chars(0));
 
     let target = 10_400usize;
-    assert_eq!(
-        cache.line_char_to_display_column(&buffer, 0, target),
-        target
-    );
-    assert_eq!(
-        cache.line_display_column_to_char(&buffer, 0, target),
-        target
-    );
+    let row_index = cache.line_row_for_char(0, target, WrapBoundaryAffinity::Downstream);
+    let row = cache.line_row(&buffer, 0, row_index);
+    assert_eq!(row_index, 5);
+    assert_eq!(row.display_column(&buffer, target), 400);
+    assert_eq!(row.cursor_for_column(&buffer, 400), target);
 }
 
 #[test]
@@ -280,18 +291,13 @@ fn long_non_ascii_line_column_mappings_track_full_line() {
     let text = format!("{}\n", "🦀".repeat(10_300));
     let (buffer, cache) = rebuild_cache_for(text.as_str(), 40_000.0, 10.0, 1.0);
 
+    let row = cache.line_row(&buffer, 0, 0);
     let target_chars = 10_200usize;
-    let target_columns = target_chars.saturating_mul(2);
+    let target_columns = target_chars * 2;
     assert_eq!(cache.line_chars(0), 10_300);
-    assert_eq!(cache.line_columns(&buffer, 0), 20_600);
-    assert_eq!(
-        cache.line_char_to_display_column(&buffer, 0, target_chars),
-        target_columns
-    );
-    assert_eq!(
-        cache.line_display_column_to_char(&buffer, 0, target_columns),
-        target_chars
-    );
+    assert_eq!(row.display_column(&buffer, row.chars.end), 20_600);
+    assert_eq!(row.display_column(&buffer, target_chars), target_columns);
+    assert_eq!(row.cursor_for_column(&buffer, target_columns), target_chars);
 }
 
 #[test]
@@ -302,7 +308,7 @@ fn deep_ascii_wrapped_rows_map_directly_to_char_ranges() {
     assert_eq!(cache.wrap_columns(), 10);
 
     let deep_row = 123usize;
-    let range = cache.row_char_range(&buffer, deep_row);
+    let range = cache.line_row(&buffer, 0, deep_row).chars;
     assert_eq!(range.end.saturating_sub(range.start), 10);
     assert_eq!(buffer.slice_chars(range), "a".repeat(10));
 }

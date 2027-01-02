@@ -1,28 +1,12 @@
 # LocalPaste Architecture
 
----
-
-- [1) System At A Glance](#1-system-at-a-glance)
-- [2) Runtime Topologies](#2-runtime-topologies)
-- [3) Storage Design](#3-storage-design)
-- [4) Consistency Model](#4-consistency-model)
-- [5) Read And Write Paths](#5-read-and-write-paths)
-- [6) Locking And Concurrency](#6-locking-and-concurrency)
-- [7) HTTP Layer And Security Boundaries](#7-http-layer-and-security-boundaries)
-- [8) Language Detection And Highlighting](#8-language-detection-and-highlighting)
-- [9) GUI Save Pipeline](#9-gui-save-pipeline)
-- [10) Discovery And Trust](#10-discovery-and-trust)
-- [11) Validation Strategy](#11-validation-strategy)
-
-## 1) System At A Glance
-
-LocalPaste is a local-first paste manager: one core library shared by several frontends.
+## System at a glance
 
 | Crate | Binaries | Role |
 | --- | --- | --- |
 | [`localpaste_core`](../crates/localpaste_core) | library only | Config, models, storage, transaction helpers, invariants, detection and classification |
-| [`localpaste_gui`](../crates/localpaste_gui) | `localpaste-gui` | Desktop app and primary interface: app shell, backend worker, editor flows, embedded API |
-| [`localpaste_server`](../crates/localpaste_server) | `localpaste` | Headless HTTP API for automation; Axum routing, middleware, handlers, and the embedded server helper |
+| [`localpaste_gui`](../crates/localpaste_gui) | `localpaste-gui` | Desktop interface, background workers, editor and embedded API |
+| [`localpaste_server`](../crates/localpaste_server) | `localpaste` | Headless HTTP API, shared Axum routes and middleware, embedded server helper |
 | [`localpaste_cli`](../crates/localpaste_cli) | `lpaste` | HTTP client that can discover the GUI's embedded API |
 | [`localpaste_tools`](../crates/localpaste_tools) | `generate-test-data`, `check-loc`, `check-ast-dupes` | Test fixtures, line-count policy, duplicate and dead-symbol audit |
 
@@ -30,116 +14,103 @@ LocalPaste is a local-first paste manager: one core library shared by several fr
 flowchart LR
     GUI["localpaste-gui"] -->|"commands/events"| GUIB["GUI backend worker"]
     GUI -->|"embedded API"| ES["EmbeddedServer (axum)"]
+    ES -->|"committed change"| GUI
+    GUIB -->|"latest queries"| SEARCH["Sidebar and picker workers"]
+    SEARCH --> CORE
     CLI["lpaste"] -->|"HTTP"| ES
     CLI -->|"HTTP"| HS["localpaste (headless server)"]
-    TOOLS["generate-test-data / check-loc / check-ast-dupes"] --> CORE["localpaste_core"]
+    TOOLS["generate-test-data"] --> CORE["localpaste_core"]
     ES --> CORE
     HS --> CORE
     GUIB --> CORE
     CORE --> DB[("redb (data.redb)")]
-    GUI --> DISC[".api-addr discovery file"]
-    CLI --> DISC
+    ES -->|"publish"| DISC[".api-addr discovery file"]
+    CLI -->|"read"| DISC
 ```
 
-## 2) Runtime Topologies
+## Runtime topologies
 
-### GUI-Primary Topology
+Run [one writer per database](storage.md#operational-expectations). Both processes share the [Axum routes and middleware](../crates/localpaste_server/src/lib.rs) and [access policy](security.md).
 
-`localpaste-gui`:
+For invalid or disallowed [listener addresses](config_reference.env), [`resolve_bind_address`](../crates/localpaste_server/src/lib.rs) returns a `BindError`. The GUI uses the error's loopback fallback. The [standalone server](deployment.md#quick-start) exits before opening the store.
 
-1. Acquires the process-lifetime owner lock at `DB_PATH`.
-2. Opens the database.
-3. Starts the embedded API on `BIND` or loopback `PORT`, falling back to a free port when that one is taken.
-4. Writes embedded API endpoint to `DB_PATH/.api-addr`.
-5. Runs UI and backend worker in-process.
+### GUI-primary topology
 
-CLI endpoint selection follows [Discovery And Trust](#10-discovery-and-trust).
+`localpaste-gui` runs the UI, [backend workers](#gui-save-pipeline) and [embedded API](../crates/localpaste_server/src/embedded.rs) in one process. If API startup fails, the GUI reports the outage in the status bar. Local editing and saving still work. Copy Link and CLI access require a working listener.
 
-### Headless Topology
+### Headless topology
 
-`localpaste`:
+`localpaste` binds the configured address and serves requests until shutdown. The shared HTTP server stops accepting connections on shutdown and gives active requests two seconds to drain before closing stalled connections. See [running the server as a service](deployment.md).
 
-1. Acquires the process-lifetime owner lock at `DB_PATH`.
-2. Opens the database.
-3. Binds HTTP listener (`BIND` or loopback default).
-4. Serves API requests until shutdown.
+## Read and write paths
 
-DB ownership rules for both topologies are in [storage.md#operational-expectations](storage.md#operational-expectations).
+The [HTTP handlers](../crates/localpaste_server/src/handlers/paste.rs), GUI backend and fixture generator use the same [storage transactions](storage.md#durability-and-atomicity).
 
-## 3) Storage Design
+### Paste routes
 
-The core persists [paste rows, projections, and version history](storage.md) in redb.
+| Request | Behavior |
+| --- | --- |
+| `POST /api/paste` | [Create a paste](#creating-and-updating-a-paste) from JSON with a required `content` string. Optional fields include `name`, `tags` and [language settings](language-detection.md#api-language-settings). |
+| `GET /api/paste/:id` | Return the full paste, including its body. |
+| `PUT /api/paste/:id` | [Apply the supplied fields](#creating-and-updating-a-paste) to the current paste. An edit and a [folder move](dev/locking-model.md#write-order) can share the same request. |
+| `DELETE /api/paste/:id` | [Permanently delete the paste and its history](storage.md#delete-undo-staging). |
+| `GET /api/pastes` or `GET /api/pastes/meta` | List pastes by most recent update. |
+| `GET /api/search?q=...` or `GET /api/search/meta?q=...` | [Search](language-detection.md#search-matching-and-ranking) using `q` and optional `language` and `case_sensitive`. Only the first route searches bodies. |
 
-- [`../crates/localpaste_core/src/db/mod.rs`](../crates/localpaste_core/src/db/mod.rs)
-- [`../crates/localpaste_core/src/db/paste/mod.rs`](../crates/localpaste_core/src/db/paste/mod.rs)
-- [`../crates/localpaste_core/src/db/folder.rs`](../crates/localpaste_core/src/db/folder.rs)
+List and search return [metadata](storage.md#tables-and-projections) as arrays of [`PasteMeta`](../crates/localpaste_core/src/models/paste.rs). Each row includes `content_len` in UTF-8 bytes and `derived` search metadata. Fetch the individual paste for `content` and `language_is_manual`. The list and search routes without `/meta` also return `x-localpaste-response-shape: meta-only`.
 
-## 4) Consistency Model
+List and search accept `limit` (default 50). The server caps each response at 100 rows. Zero returns an empty array.
 
-The [storage atomicity contract](storage.md#durability-and-atomicity) applies to paste, metadata, recency-index, and folder updates.
+List responses include `X-LocalPaste-List-Pagination: cursor-v1` even when the result is empty or fits on one page. With more rows available, pass the value of `X-LocalPaste-Next-Cursor` as the URL-encoded `cursor` query parameter on the next request with the same filter. Stop when that cursor header is absent. Each page reflects the store when requested.
 
-Core transaction helper:
+### Creating and updating a paste
 
-- [`../crates/localpaste_core/src/db/transactions.rs`](../crates/localpaste_core/src/db/transactions.rs)
+Send `Content-Type: application/json` and observe the [request size limit](security.md#request-size). Create and update reject unknown fields with `422 Unprocessable Entity` before writing. Both accept an empty `content` string. Names on create, update and duplicate can be up to 1,024 UTF-8 bytes.
 
-Folder shared operations and invariant repair:
+To create a named paste with two tags, send this body to `POST /api/paste`.
 
-- [`../crates/localpaste_core/src/folder_ops.rs`](../crates/localpaste_core/src/folder_ops.rs)
+```json
+{"name":"build notes","content":"cargo test --workspace","tags":["rust","build"]}
+```
 
-## 5) Read And Write Paths
+Use the returned `id` in `PUT /api/paste/:id`. Sending `{"tags":["rust","ci"]}` replaces the complete tag list and keeps the title and body. Send `{"tags":[]}` to remove all tags. JSON `null` has the same effect as omitting an optional field. To unpin a language, use [`language_is_manual`](language-detection.md#api-language-settings).
 
-Write surfaces:
+Reads return the saved state even when the GUI holds an [edit lock](dev/locking-model.md#error-surface-contract).
 
-- API handlers (`localpaste_server`),
-- GUI backend worker (`localpaste_gui`),
-- tooling (`localpaste_tools`).
+### Deprecated folder routes
 
-Folder API pathways remain for compatibility and emit deprecation headers; the GUI organizes pastes through smart filters and search. Folder assignment/delete invariants stay in shared core helpers so API and GUI backend paths enforce equivalent behavior.
+Use tags, search and smart filters for new workflows. The [folder handlers](../crates/localpaste_server/src/handlers/folder.rs) support `GET /api/folders`, `POST /api/folder`, `PUT /api/folder/:id` and `DELETE /api/folder/:id`. See [folder moves and subtree deletion](dev/locking-model.md#write-order).
 
-Version and diff surfaces:
+Folder routes, nonblank `folder_id` filters on list or search, and paste writes supplying a `folder_id` value return [deprecation headers](../crates/localpaste_server/src/handlers/deprecation.rs) on success. The advertised sunset is December 31, 2027.
 
-- `/api/paste/:id/versions*` supports list/get/reset-hard/duplicate for historical snapshots.
-- `/api/diff` and `/api/equal` compare head or historical paste references. Distinct references with combined content above 1 MiB return `413 Payload Too Large`; identical references resolve existence and return equality without that size gate. Diff generation has a one-second time budget, so very large inputs that share almost no lines get a correct but possibly non-minimal diff (the unmatched region comes back as one block of `-` lines followed by `+` lines); the GUI Diff window uses the same function.
-- Content-changing writes may persist an older-head snapshot. Snapshot interval and retention behavior are defined in [storage.md#version-history-storage](storage.md#version-history-storage).
+### Versions and comparisons
 
-Read behavior:
+`GET /api/paste/:id/versions` lists [snapshot metadata](storage.md#version-history-storage) newest first (default 50, maximum 1,000). Fetch a snapshot at `GET /api/paste/:id/versions/:version_id_ms`. Append one of these suffixes to that snapshot path for [recovery](cli-gui-workflows.md#compare-and-recover-versions).
 
-- List and search responses contain metadata rows; fetch `/api/paste/:id` for full content.
-- Lists read metadata and recency projections backed by atomic write consistency.
-- The API searches All fields (`/api/search`) or Metadata (`/api/search/meta`); the GUI adds Title and Body scopes. Title and Metadata read only the projection, while All fields and Body also read paste bodies. Every scope filters and ranks the full store before applying the result limit; metadata matching follows [filter and search semantics](language-detection.md#filter-and-search-semantics).
-- Projection updates commit with authoritative writes; reads need no stale-index fallback.
+| Method and suffix | Result |
+| --- | --- |
+| `POST /restore` | Restore in place and return the paste. No request body is needed. |
+| `POST /duplicate` | Return a new paste. Send an empty body or a JSON object such as `{"name":"recovered-snapshot"}`. The duplicate route reads only `name` and ignores extra fields. Other payload shapes, malformed JSON and invalid name types return `400`. |
+| `GET /reset-hard` | Preview the number of snapshots to remove in `snapshots_to_remove`. |
+| `POST /reset-hard` | Apply the reset and return the updated paste. |
 
-## 6) Locking And Concurrency
+`POST /api/diff` and `POST /api/equal` take JSON objects named `left` and `right`, each containing `paste_id` and optionally `version_id_ms`. Both [resolve the pair in one read transaction](../crates/localpaste_core/src/db/paste/compare.rs). Distinct references above 1 MiB combined return `413 Payload Too Large`. Identical references require an existence check but bypass the size limit.
 
-See the [lock layers and mutation guards](dev/locking-model.md).
+Both return `equal`. Only `diff` computes the `unified` array. Each line begins with a space for context, `-` for a removal or `+` for an addition and retains its original line ending. An `@@` entry marks the gap between groups of changes. Identical bodies return an empty array. The GUI and API use the same [one-second diff budget](../crates/localpaste_core/src/diff.rs). A large unmatched region may appear as one block of removed lines followed by one block of added lines.
 
-## 7) HTTP Layer And Security Boundaries
+## GUI save pipeline
 
-Axum router and middleware live in:
+The sidebar and picker each have a read-only worker with room for one pending query. Changing the input replaces that query and cancels the previous scan at the next row. Refreshing the same query lets the scan finish and queues one follow-up.
 
-- [`../crates/localpaste_server/src/lib.rs`](../crates/localpaste_server/src/lib.rs)
+For a [manual backup](deployment.md#backups), the backend captures a read transaction in command order. A separate thread writes and publishes that snapshot while the backend continues to open and save pastes. Later edits stay out of the snapshot. Shutdown waits for publication before releasing the database lock.
 
-HTTP requests use [loopback binding, size limits, and browser security headers](security.md).
+[Committed API writes](../crates/localpaste_gui/src/app/api_refresh.rs) invalidate query caches, wake the UI and refresh the sidebar and open picker. See [picker refresh behavior](dev/gui-notes.md#search-and-paste-picker) for local edits. The GUI requests a sidebar refresh 30 seconds after the last request, or immediately on regaining focus if at least two seconds have passed since that request. Only one list request can be pending at a time. Local writes invalidate older list and search results. Searches also discard results for outdated queries or filters.
 
-## 8) Language Detection And Highlighting
+[Autosave](../crates/localpaste_gui/src/app/state_ops/save.rs) sends changes after the editing delay, including while the window is covered or minimized. [Manual Save](../crates/localpaste_gui/src/app/deferred_saves.rs) keeps the latest requested snapshot while an earlier write is pending. Later typing and Undo leave that snapshot intact and stay unsaved until their own write. When both the body and language change, the GUI saves them in one transaction so the previous version retains its language and Auto examines the new text. Other metadata can save independently. The [backend worker](../crates/localpaste_gui/src/backend/worker.rs) checks the editor rope's byte length against [`MAX_PASTE_SIZE`](config_reference.env) before allocating a string for storage.
 
-The core [detects and normalizes languages](language-detection.md#detection-flow); the GUI [resolves grammars and stages highlighting](language-detection.md#gui-highlight-resolution).
+On Wayland the compositor can withhold redraws while the window is hidden. The [native event loop](../crates/localpaste_gui/src/wayland.rs) wakes at the next edit deadline and checks outstanding write replies on the UI thread. It uses the same editor and save rules as a rendered frame. With no edit or write pending, autosave adds no timer.
 
-## 9) GUI Save Pipeline
-
-The GUI uses a command/event backend worker so UI rendering stays non-blocking.
-
-Key properties:
-
-- autosave and keyboard-triggered manual saves dispatch through backend commands,
-- metadata save path is separate from content save path,
-- shutdown attempts to drain saves, enqueue final dirty snapshots, and wait for the backend to finish; editor input accepted for a paste that is still loading waits for that load and is saved with the rest. Failures and timeouts are logged, so this is best effort.
-
-Relevant code:
-
-- [`../crates/localpaste_gui/src/app/state_ops.rs`](../crates/localpaste_gui/src/app/state_ops.rs)
-- [`../crates/localpaste_gui/src/app/shutdown.rs`](../crates/localpaste_gui/src/app/shutdown.rs)
-- [`../crates/localpaste_gui/src/backend/worker.rs`](../crates/localpaste_gui/src/backend/worker.rs)
+[Closing the window](dev/gui-notes.md#closing-the-window) gives the live editor a chance to finish its work. Once the framework begins [shutdown](../crates/localpaste_gui/src/app/shutdown.rs), the final flush is best effort. If input is still queued, the flush stops at the first Cut because the clipboard can no longer receive the selection. The GUI waits up to five seconds for the worker to acknowledge shutdown.
 
 ```mermaid
 sequenceDiagram
@@ -147,21 +118,26 @@ sequenceDiagram
     participant W as Backend Worker
     participant DB as redb
 
-    UI->>UI: detect dirty content/metadata on exit
-    UI->>W: enqueue final content save (forced)
-    UI->>W: enqueue final metadata save (forced)
-    UI->>W: send Shutdown{flush=true} (compatibility flag)
-    alt saves and shutdown complete before timeout
-        W->>DB: process queued saves and commit each mutation
+    loop while saves are pending and time remains
+        UI->>W: send dirty content or metadata
+        W->>DB: commit each save
+        W-->>UI: save result
+    end
+    break native close with unsaved edits
+        UI->>UI: cancel close and retain draft
+    end
+    UI->>W: request shutdown
+    W->>DB: finish queued writes
+    alt worker acknowledges shutdown
         W-->>UI: ShutdownComplete
-    else dispatch, save, or shutdown fails
-        UI->>UI: log failure or pending unsaved state
+    else failure or timeout
+        UI->>UI: log shutdown failure
     end
 ```
 
-## 10) Discovery And Trust
+## Discovery and trust
 
-`lpaste` resolves its endpoint as follows; [CLI workflows](cli-gui-workflows.md#connect-to-the-running-gui) covers the flags that pin or disable discovery.
+The [CLI resolver](../crates/localpaste_cli/src/discovery.rs) chooses an endpoint for each command. See [connection examples](cli-gui-workflows.md#connect-to-the-running-gui).
 
 ```mermaid
 sequenceDiagram
@@ -172,30 +148,29 @@ sequenceDiagram
     CLI->>CLI: check --server / LP_SERVER
     alt explicit endpoint provided
         CLI->>API: send request to explicit endpoint
-    else no explicit endpoint
-        CLI->>FS: read .api-addr
-        CLI->>API: probe /api/pastes/meta?limit=1
-        CLI->>CLI: validate LocalPaste identity headers
-        alt probe valid
-            CLI->>API: use discovered endpoint
-        else probe invalid/stale
-            CLI->>CLI: fall back to default local endpoint
+    else --no-discovery
+        CLI->>API: use default loopback endpoint
+    else discovery enabled
+        CLI->>FS: resolve database directory
+        alt store selection fails
+            CLI->>CLI: report error and stop
+        else directory selected
+            CLI->>FS: read .api-addr
+            opt loopback HTTP candidate
+                CLI->>API: probe /store/{id}/api/pastes/meta?limit=1
+                API-->>CLI: status and identity headers
+            end
+            alt probe valid
+                CLI->>API: send request under the same /store/{id} prefix
+            else missing, invalid or stale
+                CLI->>CLI: report error and stop
+            end
         end
     end
 ```
 
-Discovered endpoints must use HTTP with a loopback host and return `200` from `/api/pastes/meta?limit=1` with JSON content type, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `x-localpaste-server: 1` headers.
+The GUI publishes its listener URL in [`DB_PATH/.api-addr`](storage.md#backend-and-file-layout). Only then does the [embedded server](../crates/localpaste_server/src/embedded.rs) enable the `/store/{id}` routes. If publication fails, it logs a warning and still serves `/api` at the [explicit server URL](cli-gui-workflows.md#connect-to-the-running-gui).
 
-The probe uses 250 ms connection/read/write timeouts. These checks reject stale or unrelated endpoints; the headers identify a compatible API but do not authenticate a local process.
+Both processes [derive the ID](../crates/localpaste_core/src/config.rs) from the canonical database directory. Keeping the prefix on every discovered request prevents another LocalPaste store that takes over the port from handling the command.
 
-Relevant code:
-
-- [`../crates/localpaste_server/src/embedded.rs`](../crates/localpaste_server/src/embedded.rs)
-- [`../crates/localpaste_cli/src/discovery.rs`](../crates/localpaste_cli/src/discovery.rs)
-
-## 11) Validation Strategy
-
-- [dev/devlog.md#validation-loop](dev/devlog.md#validation-loop)
-- [dev/devlog.md#runtime-smoke-test-server-cli](dev/devlog.md#runtime-smoke-test-server-cli)
-- [dev/gui-notes.md#manual-gui-human-step-checklist-comprehensive](dev/gui-notes.md#manual-gui-human-step-checklist-comprehensive)
-- [dev/gui-perf-protocol.md](dev/gui-perf-protocol.md)
+The probe requires a `200` response with JSON content type, [the API's content type and frame protections](security.md#default-security-settings) and `x-localpaste-server: 1`. Headers must fit in 16 KiB. Connection, read and write operations each have a 250 ms timeout. These checks identify a compatible API without authenticating the process. The CLI ignores proxy settings and refuses redirects.

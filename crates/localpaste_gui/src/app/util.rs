@@ -101,7 +101,7 @@ pub(super) fn format_fenced_code_block(content: &str, language: Option<&str>) ->
 ///
 /// # Returns
 /// A link retaining the original URL spelling, or `None` for ordinary pasted text,
-/// for a whitespace-only selection, and for a selection that is itself a URL,
+/// for multiline or whitespace-only selections, or when selecting a URL,
 /// which the paste replaces in full. When creating a link, whitespace and line
 /// breaks at either end of the selection (including a triple-clicked line's
 /// newline) stay outside the link.
@@ -118,7 +118,7 @@ pub(super) fn format_markdown_link(selection: &str, clipboard: &str) -> Option<S
         return None;
     }
     let label = selection.trim();
-    if label.is_empty() {
+    if label.is_empty() || label.contains(['\r', '\n']) {
         return None;
     }
     let lead = &selection[..selection.len() - selection.trim_start().len()];
@@ -143,21 +143,14 @@ pub(super) fn format_markdown_link(selection: &str, clipboard: &str) -> Option<S
     let mut chars = label.char_indices().peekable();
     while let Some((offset, ch)) = chars.next() {
         if let Some(&end) = (ch == '`').then(|| code_ends.get(&offset)).flatten() {
-            // Escapes are literal inside code. Code-span line endings render
-            // as spaces; keep the generated link within a single paragraph.
-            link.push_str(
-                &label[offset..end]
-                    .replace("\r\n", " ")
-                    .replace(['\r', '\n'], " "),
-            );
+            // Escapes are literal inside code.
+            link.push_str(&label[offset..end]);
             while chars.peek().is_some_and(|(offset, _)| *offset < end) {
                 chars.next();
             }
             continue;
         }
         match ch {
-            '\n' => link.push_str("&#10;"),
-            '\r' => link.push_str("&#13;"),
             '\\' => {
                 link.push(ch);
                 if let Some((_, escaped)) = chars.peek().filter(|(_, ch)| ch.is_ascii_punctuation())
@@ -177,12 +170,30 @@ pub(super) fn format_markdown_link(selection: &str, clipboard: &str) -> Option<S
         }
     }
     link.push_str("](");
-    for ch in destination.chars() {
-        // CommonMark decodes escapes and entities in link destinations.
-        if matches!(ch, '\\' | '(' | ')' | '<' | '>' | '&') {
+    // Angle brackets allow unbalanced parentheses in a destination without
+    // changing the URL spelling. Escape only actual Markdown metacharacters.
+    let balanced = destination.chars().try_fold(0usize, |depth, ch| match ch {
+        '(' => Some(depth + 1),
+        ')' => depth.checked_sub(1),
+        _ => Some(depth),
+    }) == Some(0);
+    if !balanced {
+        link.push('<');
+    }
+    for (i, ch) in destination.char_indices() {
+        let entity = ch == '&'
+            && destination[i + 1..]
+                .bytes()
+                .take(33)
+                .find(|b| !b.is_ascii_alphanumeric() && *b != b'#')
+                == Some(b';');
+        if matches!(ch, '\\' | '<' | '>') || entity {
             link.push('\\');
         }
         link.push(ch);
+    }
+    if !balanced {
+        link.push('>');
     }
     link.push(')');
     link.push_str(trail);
@@ -203,24 +214,75 @@ fn web_url(text: &str) -> Option<&str> {
     Some(url)
 }
 
-/// Parses comma-separated tags, trimming whitespace and removing case-insensitive duplicates.
+/// Formats API tags for the single-line Properties field. Quote values that splitting,
+/// trimming or deduplication would change. JSON strings also escape line breaks.
 ///
 /// # Returns
-/// Ordered unique tag list preserving first-seen casing.
-pub(super) fn parse_tags_csv(input: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for tag in input.split(',') {
-        let trimmed = tag.trim();
-        if trimmed.is_empty() {
+/// Editable text that round-trips through `parse_tags_csv`.
+///
+/// # Panics
+/// Serializing a Rust string to a JSON string cannot fail.
+pub(super) fn format_tags_csv(tags: &[String]) -> String {
+    let mut seen = std::collections::HashSet::new();
+    tags.iter()
+        .map(|tag| {
+            if !seen.insert(tag.to_ascii_lowercase())
+                || tag.is_empty()
+                || tag.trim() != tag
+                || tag.contains([',', '"'])
+                || tag.chars().any(char::is_control)
+            {
+                serde_json::to_string(tag).expect("strings always serialize to JSON")
+            } else {
+                tag.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Reads a quoted tag only if the entire field is one JSON string. Incomplete
+/// quotes and text following a closing quote stay literal while editing.
+///
+/// # Returns
+/// Decoded tag and the remaining fields, or None for ordinary text.
+fn quoted_tag(input: &str) -> Option<(String, &str)> {
+    if !input.starts_with('"') {
+        return None;
+    }
+    let mut values = serde_json::Deserializer::from_str(input).into_iter::<String>();
+    let tag = values.next()?.ok()?;
+    let rest = input.get(values.byte_offset()..)?.trim_start();
+    let rest = if rest.is_empty() {
+        rest
+    } else {
+        rest.strip_prefix(',')?
+    };
+    Some((tag, rest))
+}
+
+/// Parses comma-separated tags. Unquoted fields keep the usual trimming
+/// and ASCII case-insensitive deduplication. Quoted tags are exact values.
+///
+/// # Returns
+/// Tags in input order.
+pub(super) fn parse_tags_csv(mut input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut unquoted = std::collections::HashSet::new();
+    while !input.is_empty() {
+        input = input.trim_start();
+        if let Some((tag, rest)) = quoted_tag(input) {
+            // Exact fields should not suppress an ordinary tag after reordering.
+            out.push(tag);
+            input = rest;
             continue;
         }
-        if out
-            .iter()
-            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
-        {
-            continue;
+        let (field, rest) = input.split_once(',').unwrap_or((input, ""));
+        let tag = field.trim_end();
+        if !tag.is_empty() && unquoted.insert(tag.to_ascii_lowercase()) {
+            out.push(tag.to_string());
         }
-        out.push(trimmed.to_string());
+        input = rest;
     }
     out
 }
@@ -257,10 +319,20 @@ enum WordSelectionClass {
     Punctuation,
 }
 
-fn classify_for_word_selection(ch: char) -> Option<WordSelectionClass> {
+fn classify_for_word_selection(text: &str, offset: usize, ch: char) -> Option<WordSelectionClass> {
     if ch.is_whitespace() {
         None
-    } else if super::is_editor_word_char(ch) {
+    } else if super::is_editor_word_char(ch)
+        || (matches!(ch, '\'' | '’')
+            && text[..offset]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+            && text[offset + ch.len_utf8()..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric))
+    {
         Some(WordSelectionClass::Word)
     } else {
         Some(WordSelectionClass::Punctuation)
@@ -296,12 +368,12 @@ pub(super) fn word_range_at(text: &str, char_index: usize) -> Option<(usize, usi
 
     let target_char_index = char_index.min(total_chars.saturating_sub(1));
     let (byte_index, current) = text.char_indices().nth(target_char_index)?;
-    let class = classify_for_word_selection(current)?;
+    let class = classify_for_word_selection(text, byte_index, current)?;
 
     // Expand left (without crossing whitespace boundaries).
     let mut start_byte = byte_index;
     for ch in text[..byte_index].chars().rev() {
-        if classify_for_word_selection(ch) == Some(class) {
+        if classify_for_word_selection(text, start_byte - ch.len_utf8(), ch) == Some(class) {
             start_byte = start_byte.saturating_sub(ch.len_utf8());
         } else {
             break;
@@ -311,7 +383,7 @@ pub(super) fn word_range_at(text: &str, char_index: usize) -> Option<(usize, usi
     // Expand right.
     let mut end_byte = byte_index + current.len_utf8();
     for ch in text[end_byte..].chars() {
-        if classify_for_word_selection(ch) == Some(class) {
+        if classify_for_word_selection(text, end_byte, ch) == Some(class) {
             end_byte = end_byte.saturating_add(ch.len_utf8());
         } else {
             break;
@@ -327,7 +399,7 @@ pub(super) fn word_range_at(text: &str, char_index: usize) -> Option<(usize, usi
 mod tests {
     use super::{
         api_paste_link_for_copy, count_label, display_language_label, format_fenced_code_block,
-        format_markdown_link, parse_tags_csv, word_range_at,
+        format_markdown_link, format_tags_csv, parse_tags_csv, word_range_at,
     };
 
     #[test]
@@ -419,6 +491,30 @@ mod tests {
         assert_eq!(parsed, vec!["rust".to_string(), "CLI".to_string()]);
     }
 
+    #[test]
+    fn tag_field_round_trips_api_values_on_one_line() {
+        let tags = [
+            "Rust",
+            "rust",
+            "rust",
+            "",
+            "  café  ",
+            "東京, 日本",
+            "a\nb",
+            r#"quote"\"#,
+        ]
+        .map(str::to_owned);
+        let text = format_tags_csv(&tags);
+        assert!(!text.contains('\n'));
+        assert_eq!(parse_tags_csv(&text), tags);
+        assert_eq!(format_tags_csv(&["rust".into(), "CLI".into()]), "rust, CLI");
+        assert_eq!(parse_tags_csv(r#""cli", CLI, Cli"#), ["cli", "CLI"]);
+        assert_eq!(
+            parse_tags_csv(r#"  "z, x" , rust, Rust, "Rust", "x"y, "z"#),
+            ["z, x", "rust", "Rust", "\"x\"y", "\"z"]
+        );
+    }
+
     fn selected(text: &str, range: (usize, usize)) -> String {
         text.chars()
             .skip(range.0)
@@ -428,6 +524,7 @@ mod tests {
 
     #[test]
     fn word_range_at_selects_identifier_tokens() {
+        assert_eq!(word_range_at("'can't'", 2), Some((1, 6)));
         let text = "foo_bar$9 baz";
         let range = word_range_at(text, 4).expect("identifier range");
         assert_eq!(selected(text, range), "foo_bar$9");

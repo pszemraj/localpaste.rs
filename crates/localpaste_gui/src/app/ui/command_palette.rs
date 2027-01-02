@@ -7,7 +7,7 @@ use crate::backend::CoreCmd;
 use eframe::egui;
 
 /// Executable actions exposed by the command palette.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CommandPaletteAction {
     NewPaste,
     PasteAsNew,
@@ -20,6 +20,8 @@ pub(crate) enum CommandPaletteAction {
     ToggleProperties,
     RefreshList,
     Export,
+    BackupDatabase,
+    OpenBackupLocation,
     Duplicate,
     Copy,
     CopyLink,
@@ -69,6 +71,10 @@ impl LocalPasteApp {
                         .desired_width(f32::INFINITY)
                         .muted_hint("Search commands..."),
                 );
+                let previous = self
+                    .command_palette_highlight
+                    .take()
+                    .filter(|(query, _)| *query == self.command_palette_query);
                 if response.changed() {
                     self.command_palette_selected = 0;
                 }
@@ -82,6 +88,14 @@ impl LocalPasteApp {
                 if actions.is_empty() {
                     ui.label("No matching commands");
                     return;
+                }
+                // A body load can insert Duplicate above the highlighted command.
+                // Keep keyboard activation tied to the command the user saw.
+                let retained = previous
+                    .as_ref()
+                    .and_then(|(_, action)| actions.iter().position(|item| &item.action == action));
+                if let Some(index) = retained {
+                    self.command_palette_selected = index;
                 }
                 let down = ui.input_mut(|input| {
                     input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
@@ -97,22 +111,34 @@ impl LocalPasteApp {
                 }
                 self.command_palette_selected =
                     self.command_palette_selected.min(actions.len() - 1);
+                let highlighted = actions[self.command_palette_selected].action.clone();
                 if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                    && (previous.is_none() || retained.is_some() || down || up)
                 {
-                    pending = Some(actions[self.command_palette_selected].action.clone());
+                    pending = Some(highlighted.clone());
                 }
+                self.command_palette_highlight =
+                    Some((self.command_palette_query.clone(), highlighted));
                 egui::ScrollArea::vertical()
                     .max_height(400.0)
                     .show(ui, |ui| {
                         for (index, item) in actions.iter().enumerate() {
                             let selected = index == self.command_palette_selected;
-                            let row = super::list_row(ui, selected, &item.label, &item.hint);
+                            let row = ui
+                                .push_id(&item.label, |ui| {
+                                    super::list_row(ui, selected, &item.label, &item.hint)
+                                })
+                                .inner;
                             if selected
                                 && (down || up || response.changed() || response.gained_focus())
                             {
                                 row.scroll_to_me(None);
                             }
-                            if row.clicked() {
+                            if super::clicked_list_row(
+                                ui,
+                                row,
+                                super::uniform_list_row_spacing(ui, index, actions.len()),
+                            ) {
                                 pending = Some(item.action.clone());
                             }
                         }
@@ -162,6 +188,14 @@ impl LocalPasteApp {
                 | CommandPaletteAction::OpenHistoryModal
         );
         match action {
+            CommandPaletteAction::BackupDatabase => {
+                self.request_database_backup();
+                self.command_palette_open = false;
+            }
+            CommandPaletteAction::OpenBackupLocation => {
+                self.open_backup_location();
+                self.command_palette_open = false;
+            }
             CommandPaletteAction::Export => {
                 self.export_selected_paste();
                 self.command_palette_open = false;
@@ -173,7 +207,7 @@ impl LocalPasteApp {
                     self.set_status("Load a paste before duplicating it.");
                     return;
                 }
-                self.create_new_paste_with_content(self.active_snapshot());
+                self.create_new_paste_with_content(self.draft_for_storage().to_string());
                 self.command_palette_open = false;
             }
             CommandPaletteAction::Copy => {
@@ -183,9 +217,7 @@ impl LocalPasteApp {
                 self.command_palette_open = false;
             }
             CommandPaletteAction::CopyLink => {
-                if let Some(id) = &self.selected_id {
-                    self.queue_clipboard_text(util::api_paste_link_for_copy(self.server_addr, id));
-                }
+                self.copy_selected_link();
                 self.command_palette_open = false;
             }
             CommandPaletteAction::Find => {
@@ -204,12 +236,11 @@ impl LocalPasteApp {
                 self.command_palette_open = false;
             }
             CommandPaletteAction::DeleteSelected => {
-                self.delete_selected();
+                self.request_selected_delete();
                 self.command_palette_open = false;
             }
             CommandPaletteAction::SaveNow => {
-                self.save_now();
-                self.save_metadata_now();
+                self.save_current_draft();
                 self.command_palette_open = false;
             }
             CommandPaletteAction::SaveMetadata => {
@@ -288,6 +319,9 @@ impl LocalPasteApp {
                 ("Copy link", CommandPaletteAction::CopyLink),
                 ("Find in paste", CommandPaletteAction::Find),
             ] {
+                if self.server.is_none() && matches!(action, CommandPaletteAction::CopyLink) {
+                    continue;
+                }
                 items.push(CommandPaletteItem {
                     label: label.into(),
                     hint: String::new(),
@@ -343,6 +377,20 @@ impl LocalPasteApp {
             action: CommandPaletteAction::RefreshList,
         });
 
+        for (label, action) in [
+            ("Backup database", CommandPaletteAction::BackupDatabase),
+            (
+                "Open backup location",
+                CommandPaletteAction::OpenBackupLocation,
+            ),
+        ] {
+            items.push(CommandPaletteItem {
+                label: label.into(),
+                hint: String::new(),
+                action,
+            });
+        }
+
         if query.is_empty() {
             return items;
         }
@@ -395,7 +443,7 @@ impl LocalPasteApp {
             request_id: self.palette_copy_request_id,
         }) {
             self.pending_copy_action = None;
-            self.notify("Load paste for copy failed: backend unavailable.");
+            self.notify("Load paste for copy failed: backend unavailable.", None);
             return;
         }
         self.set_status("Loading paste for copy...");
@@ -423,7 +471,7 @@ impl LocalPasteApp {
             .take_pending_palette_copy_for(id.as_str(), request_id)
             .is_some()
         {
-            self.notify("Paste is no longer available to copy.");
+            self.notify("Paste is no longer available to copy.", None);
         }
     }
 
@@ -443,7 +491,7 @@ impl LocalPasteApp {
             .take_pending_palette_copy_for(id.as_str(), request_id)
             .is_some()
         {
-            self.notify(message);
+            self.notify(message, None);
         }
     }
 
@@ -495,14 +543,13 @@ impl LocalPasteApp {
     /// - `ctx`: Context used to restore the originating input's focus.
     /// - `id`: Paste being deleted.
     pub(crate) fn send_palette_delete(&mut self, ctx: &egui::Context, id: String) {
-        if self.picker_delete_transition_active() {
-            self.set_picker_delete_transition_blocked_status();
+        if self.selected_delete_transition_active() {
+            self.set_selected_delete_transition_blocked_status();
             return;
         }
         let deleting_selected = self.selected_id.as_deref() == Some(id.as_str());
-        if self.send_delete_paste(id.clone()) {
+        if self.send_delete_paste(id) {
             if deleting_selected {
-                self.begin_picker_delete_transition(id);
                 // The editor is about to be removed asynchronously. Keep typing in
                 // the picker rather than accepting edits into that doomed buffer.
                 self.focus_editor_next = false;
@@ -520,27 +567,42 @@ impl LocalPasteApp {
 
     /// Opens the selected palette result in the main editor view.
     pub(crate) fn open_palette_selection(&mut self, id: String) {
-        if self.picker_delete_transition_active() {
-            self.set_picker_delete_transition_blocked_status();
+        if self.selected_delete_transition_active() {
+            self.set_selected_delete_transition_blocked_status();
             return;
         }
-        let opening = PendingPickerOpen {
-            id: id.clone(),
-            query: self.paste_picker_query.trim().to_owned(),
-            scope: self.paste_picker_scope,
-            case_sensitive: env_flag_enabled("LOCALPASTE_SEARCH_CASE_SENSITIVE"),
-            input_events: Vec::new(),
-            input_ready: false,
-        };
+        // The selected target can still be loading or between replay
+        // frames. Reselection must not clear its caret or remaining input.
+        if self.selected_id.as_deref() == Some(&id)
+            && self.has_queued_editor_input()
+            && self
+                .pending_editor_open
+                .as_ref()
+                .and_then(PendingEditorOpen::id)
+                == Some(&id)
+        {
+            self.close_paste_picker();
+            return;
+        }
         if self.select_paste(id.clone()) {
-            self.pending_picker_open = Some(opening);
+            if !self.has_queued_editor_input() {
+                self.pending_editor_open = Some(PendingEditorOpen::new(
+                    EditorOpenTarget::Picker {
+                        id: id.clone(),
+                        query: self.paste_picker_query.trim().to_owned(),
+                        scope: self.paste_picker_scope,
+                        case_sensitive: env_flag_enabled("LOCALPASTE_SEARCH_CASE_SENSITIVE"),
+                    },
+                    Vec::new(),
+                ));
+            }
             self.pending_picker_selection_pin = self
                 .pending_selection_id
                 .as_ref()
                 .filter(|pending| *pending == &id)
                 .cloned();
             if self.selected_id.as_deref() == Some(id.as_str()) && self.selected_paste.is_some() {
-                self.prime_editor_find_from_picker_open();
+                self.finish_editor_open();
             }
             // Keep the loaded document pinned while prerequisite saves defer
             // target acquisition; successful selection transfers the pin.

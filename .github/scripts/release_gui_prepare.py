@@ -10,7 +10,6 @@ Design goals:
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import re
@@ -21,17 +20,9 @@ import sys
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from release_versioning import (
-    VersionValidationError,
-    normalize_packaging_tag,
-    packager_version_for_runner,
-)
-from release_windows_runtime import discover_vc_runtime, runtime_dlls
-
-
-def fail(message: str) -> None:
-    print(message, file=sys.stderr)
-    raise SystemExit(1)
+from release_notices import NOTICE_NAME
+from release_versioning import VersionValidationError, fail, packaging_parser, parse_packaging_version
+from release_windows_runtime import discover_vc_runtime
 
 
 def append_github_env(name: str, value: str) -> None:
@@ -214,30 +205,19 @@ def stage_runtime_binary(runner_os: str, target: str, asset_suffix: str) -> None
         fail(f"staged LICENSE is empty: {staged_license}")
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", required=True)
-    parser.add_argument("--target", required=True)
-    parser.add_argument("--asset-suffix", required=True)
-    parser.add_argument("--packager-config", required=True)
-    parser.add_argument("--runner-os", required=True)
-    parser.add_argument("--expected-wix-major", type=int, default=3)
-    return parser.parse_args()
-
-
-def normalize_release_tag(raw_tag: str) -> str:
-    try:
-        return normalize_packaging_tag(raw_tag)
-    except VersionValidationError as exc:
-        fail(str(exc))
-
-
 def main() -> int:
-    args = parse_args()
+    parser = packaging_parser(__doc__)
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--packager-config", required=True)
+    parser.add_argument("--expected-wix-major", type=int, default=3)
+    args = parser.parse_args()
 
     runner_os = args.runner_os.strip()
-    tag = normalize_release_tag(args.tag)
-    version = packager_version_for_runner(tag, runner_os=runner_os)
+    try:
+        full_version, numeric_version = parse_packaging_version(args.tag)
+    except VersionValidationError as exc:
+        fail(str(exc))
+    version = numeric_version if runner_os == "Windows" else full_version
     source_config = Path(args.packager_config)
     if not source_config.is_file():
         fail(f"packager config file not found: {source_config}")
@@ -298,20 +278,24 @@ def main() -> int:
 
     stage_runtime_binary(runner_os=runner_os, target=args.target, asset_suffix=args.asset_suffix)
 
+    stage_dir = Path("dist") / "stage" / args.asset_suffix
+    notice = stage_dir / NOTICE_NAME
+    if not notice.is_file() or notice.stat().st_size <= 0:
+        fail(f"staged third-party notices are missing or empty: {notice}")
+    resources = config.setdefault("resources", [])
+    resources.append({"src": str(notice.resolve()), "target": NOTICE_NAME})
+
     if runner_os == "Windows":
-        stage_dir = Path("dist") / "stage" / args.asset_suffix
         try:
-            runtime_dir = discover_vc_runtime()
-            dlls = runtime_dlls(runtime_dir)
+            dlls = discover_vc_runtime()
         except ValueError as exc:
             fail(str(exc))
-        resources = config.setdefault("resources", [])
         for dll in dlls:
             staged = stage_dir / dll.name
             shutil.copy2(dll, staged)
             # A filename target installs beside localpaste.exe, not in a subdirectory.
             resources.append({"src": str(staged.resolve()), "target": dll.name})
-        print(f"staged Microsoft C++ runtime from {runtime_dir}")
+        print(f"staged Microsoft C++ runtime from {dlls[0].parent}")
 
     effective_config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     append_github_env("PACKAGER_CONFIG_PATH", str(effective_config.resolve()))

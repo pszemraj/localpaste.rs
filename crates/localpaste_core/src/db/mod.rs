@@ -2,31 +2,36 @@
 
 /// Backup utilities.
 pub mod backup;
+mod connection;
 mod delete_undo;
 /// Folder storage helpers.
 pub mod folder;
+mod initialize;
 /// Lock handling helpers.
 pub mod lock;
 /// Paste storage helpers.
 pub mod paste;
+/// Publication and directory durability for databases and snapshots.
+pub(crate) mod publication;
+mod startup_schema;
 /// Typed redb table definitions.
 pub mod tables;
 mod time_util;
 mod transactions;
 mod versioning;
 
-use crate::db::tables::{
-    DELETED_PASTES, DELETED_PASTE_VERSIONS_CONTENT, DELETED_PASTE_VERSIONS_META, FOLDERS,
-    FOLDERS_DELETING, PASTES, PASTES_BY_UPDATED, PASTES_META, PASTES_META_STATE,
-    PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META, REDB_FILE_NAME,
-};
+use crate::db::tables::REDB_FILE_NAME;
 use crate::error::AppError;
 use crate::folder_ops::reconcile_folder_invariants;
-use redb::{Database as RedbDatabase, DatabaseError, ReadableDatabase};
+use connection::OpenDatabase;
 use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+pub use connection::{Connection, ReadTransaction, WriteTransaction};
+pub use delete_undo::UndoTokenSelection;
 pub use transactions::{FolderTxnGuard, TransactionOps};
 
 /// Process probe state used for lock-safety decisions.
@@ -89,7 +94,7 @@ fn pgrep_probe_result(args: &[&str], current_pid: u32) -> ProcessProbeResult {
 
     let output = match Command::new("pgrep").args(args).output() {
         Ok(output) => output,
-        Err(err) => return pgrep_error_probe_result(&err),
+        Err(err) => return probe_launch_error("pgrep", err.kind()),
     };
 
     if output.status.success() {
@@ -103,10 +108,10 @@ fn pgrep_probe_result(args: &[&str], current_pid: u32) -> ProcessProbeResult {
     }
 }
 
-#[cfg(unix)]
-fn pgrep_error_probe_result(err: &std::io::Error) -> ProcessProbeResult {
-    if err.kind() == std::io::ErrorKind::NotFound {
-        tracing::warn!("pgrep is unavailable; process ownership probe is unknown");
+#[cfg(any(unix, windows))]
+fn probe_launch_error(tool: &str, kind: ErrorKind) -> ProcessProbeResult {
+    if kind == ErrorKind::NotFound {
+        tracing::warn!("{tool} is unavailable; process ownership probe is unknown");
     }
     ProcessProbeResult::Unknown
 }
@@ -163,7 +168,7 @@ pub fn localpaste_process_probe() -> ProcessProbeResult {
 
     let output = match Command::new("tasklist").arg("/FO").arg("CSV").output() {
         Ok(output) => output,
-        Err(err) => return tasklist_error_probe_result(err.kind()),
+        Err(err) => return probe_launch_error("tasklist", err.kind()),
     };
     if !output.status.success() {
         return ProcessProbeResult::Unknown;
@@ -201,14 +206,6 @@ pub fn localpaste_process_probe() -> ProcessProbeResult {
     }
 }
 
-#[cfg(windows)]
-fn tasklist_error_probe_result(kind: std::io::ErrorKind) -> ProcessProbeResult {
-    if kind == std::io::ErrorKind::NotFound {
-        tracing::warn!("tasklist is unavailable; process ownership probe is unknown");
-    }
-    ProcessProbeResult::Unknown
-}
-
 /// Probe for other LocalPaste processes.
 #[cfg(not(any(unix, windows)))]
 ///
@@ -223,10 +220,10 @@ pub fn localpaste_process_probe() -> ProcessProbeResult {
 
 /// Database handle with access to underlying redb tables.
 pub struct Database {
-    pub db: Arc<RedbDatabase>,
+    pub db: Arc<Connection>,
     pub pastes: paste::PasteDb,
     pub folders: folder::FolderDb,
-    _owner_lock_guard: Option<Arc<lock::OwnerLockGuard>>,
+    owner_lock_guard: Option<Arc<lock::OwnerLockGuard>>,
     pub(crate) folder_txn_lock: Arc<Mutex<()>>,
 }
 
@@ -283,65 +280,149 @@ pub fn looks_like_legacy_sled_layout(db_dir: &Path) -> Result<bool, AppError> {
     Ok(false)
 }
 
-fn table_exists<K, V>(
-    read_txn: &redb::ReadTransaction,
-    table: redb::TableDefinition<K, V>,
-) -> Result<bool, AppError>
-where
-    K: redb::Key + 'static,
-    V: redb::Value + 'static,
-{
-    match read_txn.open_table(table) {
-        Ok(_) => Ok(true),
-        Err(redb::TableError::TableDoesNotExist(_)) => Ok(false),
-        Err(err) => Err(err.into()),
+/// Create a new database with private file permissions on Unix.
+///
+/// Opening an existing or partially initialized file is handled separately.
+///
+/// # Returns
+/// A handle to the newly initialized file.
+///
+/// # Errors
+/// Returns an error if exclusive creation or initialization fails.
+pub(super) fn create_new_redb(path: &Path) -> Result<OpenDatabase, AppError> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
+    let file = options.open(path).map_err(|error| {
+        AppError::storage_io(
+            format_args!("Could not create database '{}'", path.display()),
+            error,
+        )
+    })?;
+    OpenDatabase::from_file(file, true).inspect_err(|_| {
+        if let Err(cleanup) = fs::remove_file(path) {
+            tracing::warn!(path = %path.display(), "Could not remove incomplete database: {cleanup}");
+        }
+    })
 }
 
-fn meta_index_schema_current(read_txn: &redb::ReadTransaction) -> Result<bool, AppError> {
-    let meta_state = match read_txn.open_table(PASTES_META_STATE) {
-        Ok(table) => table,
-        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(false),
-        Err(err) => return Err(err.into()),
+/// Contain redb's open-time assertions on malformed file headers.
+///
+/// Do not decode redb's private header format here or initialize an empty file
+/// when it is the only evidence that an existing store was truncated.
+///
+/// # Returns
+/// A handle to the existing database.
+///
+/// # Errors
+/// Returns an error if the file is missing, damaged or unavailable.
+pub(crate) fn open_existing_redb(path: &Path) -> Result<OpenDatabase, AppError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(redb::StorageError::Io)?;
+    #[cfg(unix)]
+    if let Err(error) = restrict_database_file_permissions(&file) {
+        tracing::warn!(path = %path.display(), "Could not restrict database permissions: {error}");
+    }
+    let db = std::panic::catch_unwind(|| OpenDatabase::from_file(file, false))
+        .map_err(|_| {
+            AppError::StorageMessage(format!(
+                "Could not open database '{}': the file is corrupt or truncated. Keep it and restore a verified backup to a separate directory.",
+                path.display()
+            ))
+        })??;
+    Ok(db)
+}
+
+/// Remove group and world permissions from a database file created by an older version.
+///
+/// # Returns
+/// Success once the open file grants access only to its owner.
+///
+/// # Errors
+/// Returns an error when the permissions cannot be inspected or set.
+#[cfg(unix)]
+pub(crate) fn restrict_database_file_permissions(file: &fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = file.metadata()?.permissions();
+    let mode = permissions.mode();
+    if mode & 0o077 != 0 {
+        permissions.set_mode(mode & !0o077);
+        file.set_permissions(permissions)?;
+    }
+    Ok(())
+}
+
+/// Check for prior database state before creating or migrating into a canonical directory.
+///
+/// # Returns
+/// Success if the directory and backup series have no evidence of an earlier store.
+///
+/// # Errors
+/// Fails if a store appears to be missing or its directory cannot be inspected.
+pub(crate) fn check_for_missing_store(db_dir: &Path) -> Result<(), AppError> {
+    let missing = |path: &Path| {
+        AppError::StorageMessage(format!(
+            "Database '{}' is missing, but '{}' exists. Check your storage or restore a verified backup to a separate directory.",
+            db_dir.join(REDB_FILE_NAME).display(), path.display()
+        ))
     };
-    let Some(value) = meta_state.get(paste::META_SCHEMA_VERSION_KEY)? else {
-        return Ok(false);
+    if let Some(path) = backup::BackupManager::previous_snapshot(db_dir)? {
+        return Err(missing(&path));
+    }
+    let entries = match db_dir.read_dir() {
+        Ok(entries) => entries,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(())
+        }
+        Err(error) => {
+            return Err(AppError::StorageMessage(format!(
+                "Could not inspect database directory '{}': {error}",
+                db_dir.display()
+            )))
+        }
     };
-    Ok(bincode::deserialize::<u64>(value.value()).ok()
-        == Some(paste::CURRENT_PASTES_META_SCHEMA_VERSION))
-}
-
-fn needs_startup_schema_snapshot(db: &redb::Database) -> Result<bool, AppError> {
-    let read_txn = db.begin_read()?;
-    let required_tables_current = table_exists(&read_txn, PASTES)?
-        && table_exists(&read_txn, PASTES_META)?
-        && table_exists(&read_txn, PASTES_META_STATE)?
-        && table_exists(&read_txn, PASTES_BY_UPDATED)?
-        && table_exists(&read_txn, PASTE_VERSIONS_META)?
-        && table_exists(&read_txn, PASTE_VERSIONS_CONTENT)?
-        && table_exists(&read_txn, DELETED_PASTES)?
-        && table_exists(&read_txn, DELETED_PASTE_VERSIONS_META)?
-        && table_exists(&read_txn, DELETED_PASTE_VERSIONS_CONTENT)?
-        && table_exists(&read_txn, FOLDERS)?
-        && table_exists(&read_txn, FOLDERS_DELETING)?;
-
-    Ok(!required_tables_current || !meta_index_schema_current(&read_txn)?)
-}
-
-fn create_startup_schema_snapshot(path: &str, db: &redb::Database) -> Result<(), AppError> {
-    let backup_manager = backup::BackupManager::new(path);
-    let backup_path = backup_manager.create_backup(db)?;
-    if !backup_path.is_empty() {
-        tracing::info!(
-            "Created startup schema backup before repairing database metadata at {}",
-            backup_path
-        );
+    for entry in entries {
+        let entry = entry.map_err(|error| AppError::StorageMessage(error.to_string()))?;
+        let name = entry.file_name();
+        if name == crate::DB_OWNER_LOCK_FILE_NAME
+            && entry
+                .metadata()
+                .map_err(|error| AppError::StorageMessage(error.to_string()))?
+                .len()
+                != 0
+        {
+            return Err(AppError::StorageMessage(format!(
+                "Database '{}' is missing from an initialized store. Check your storage or restore a verified backup to a separate directory.",
+                db_dir.join(REDB_FILE_NAME).display()
+            )));
+        }
+        if name == "gui-state.ron"
+            || name == crate::constants::API_ADDR_FILE_NAME
+            || name == "data.redb.before-migration"
+            || name == ".data.redb.migrating"
+            || name == ".data.redb.migration-source"
+            || name.to_string_lossy().starts_with("data.redb.backup.")
+        {
+            return Err(missing(&entry.path()));
+        }
     }
     Ok(())
 }
 
 impl Database {
-    fn shared_folder_txn_lock_for_db(db: &Arc<RedbDatabase>) -> Result<Arc<Mutex<()>>, AppError> {
+    fn shared_folder_txn_lock_for_db(db: &Arc<Connection>) -> Result<Arc<Mutex<()>>, AppError> {
         static REGISTRY: OnceLock<Mutex<HashMap<usize, Weak<Mutex<()>>>>> = OnceLock::new();
         let registry = REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
         let mut registry_guard = registry.lock().map_err(|_| {
@@ -360,7 +441,7 @@ impl Database {
     }
 
     fn build_shared_handle(
-        db: Arc<RedbDatabase>,
+        db: Arc<Connection>,
         owner_lock_guard: Option<Arc<lock::OwnerLockGuard>>,
         folder_txn_lock: Arc<Mutex<()>>,
     ) -> Result<Self, AppError> {
@@ -368,7 +449,7 @@ impl Database {
             pastes: paste::PasteDb::new(db.clone())?,
             folders: folder::FolderDb::new(db.clone())?,
             db,
-            _owner_lock_guard: owner_lock_guard,
+            owner_lock_guard,
             folder_txn_lock,
         })
     }
@@ -382,7 +463,7 @@ impl Database {
             );
         }
         self.pastes.ensure_meta_index_current()?;
-        let discarded = TransactionOps::discard_all_deleted_paste_undo(self)?;
+        let discarded = TransactionOps::discard_deleted_paste_undo(self, UndoTokenSelection::All)?;
         if !discarded.is_empty() {
             tracing::info!(
                 count = discarded.len(),
@@ -393,13 +474,24 @@ impl Database {
     }
 
     fn from_shared_with_coordination(
-        db: Arc<RedbDatabase>,
+        db: Arc<Connection>,
         owner_lock_guard: Option<Arc<lock::OwnerLockGuard>>,
         folder_txn_lock: Arc<Mutex<()>>,
     ) -> Result<Self, AppError> {
         let database = Self::build_shared_handle(db, owner_lock_guard, folder_txn_lock)?;
         database.run_startup_repairs()?;
         Ok(database)
+    }
+
+    /// Return the directory held by this store's owner lock.
+    ///
+    /// # Returns
+    /// The canonical directory captured when opening the database, or `None`
+    /// for an externally supplied connection without an owner lock.
+    pub fn owned_directory(&self) -> Option<&Path> {
+        self.owner_lock_guard
+            .as_ref()
+            .map(|guard| guard.db_dir.as_path())
     }
 
     /// Build a database handle from an existing shared redb instance.
@@ -410,7 +502,7 @@ impl Database {
     /// # Errors
     /// Returns an error when table accessors, coordination primitives, or
     /// startup repair passes cannot be initialized.
-    pub fn from_shared(db: Arc<RedbDatabase>) -> Result<Self, AppError> {
+    pub fn from_shared(db: Arc<Connection>) -> Result<Self, AppError> {
         let folder_txn_lock = Self::shared_folder_txn_lock_for_db(&db)?;
         Self::from_shared_with_coordination(db, None, folder_txn_lock)
     }
@@ -418,16 +510,18 @@ impl Database {
     /// Clone this handle for another subsystem in the same process.
     ///
     /// # Returns
-    /// A new [`Database`] view sharing the same storage handle and locks.
+    /// A new [`Database`] view sharing the same storage handle, locks and versioning policy.
     ///
     /// # Errors
-    /// Returns an error when accessor initialization fails.
+    /// Sharing a previously initialized handle cannot fail.
     pub fn share(&self) -> Result<Self, AppError> {
-        Self::build_shared_handle(
-            self.db.clone(),
-            self._owner_lock_guard.clone(),
-            self.folder_txn_lock.clone(),
-        )
+        Ok(Self {
+            db: self.db.clone(),
+            pastes: self.pastes.clone(),
+            folders: self.folders.clone(),
+            owner_lock_guard: self.owner_lock_guard.clone(),
+            folder_txn_lock: self.folder_txn_lock.clone(),
+        })
     }
 
     /// Return the effective per-paste historical snapshot retention limit.
@@ -449,6 +543,24 @@ impl Database {
     /// Returns an error when directory setup, lock acquisition, redb open, or
     /// startup invariant repair cannot be completed.
     pub fn new(path: &str) -> Result<Self, AppError> {
+        Self::open_or_create(path, || Ok(())).map(|(db, _)| db)
+    }
+
+    /// Open or initialize a store after checking its selection under the owner lock.
+    ///
+    /// # Arguments
+    /// - `path`: Selected database directory.
+    /// - `validate`: Recheck any discovery conditions before modifying the file.
+    ///
+    /// # Returns
+    /// The database and whether its file already existed when locked.
+    ///
+    /// # Errors
+    /// Returns an error if selection, locking, opening or startup repair fails.
+    pub(crate) fn open_or_create(
+        path: &str,
+        validate: impl FnOnce() -> Result<(), AppError>,
+    ) -> Result<(Self, bool), AppError> {
         let db_dir = Path::new(path);
         if db_dir.exists() && !db_dir.is_dir() {
             return Err(AppError::StorageMessage(format!(
@@ -480,49 +592,138 @@ impl Database {
             ))
         })?;
 
-        let owner_lock_guard = Some(Arc::new(lock::acquire_owner_lock_for_lifetime(path)?));
-        let db_file = db_dir.join(REDB_FILE_NAME);
-        let db_file_existed = db_file.is_file();
-        let db = match RedbDatabase::create(&db_file) {
-            Ok(db) => Arc::new(db),
-            Err(DatabaseError::DatabaseAlreadyOpen) => match localpaste_process_probe() {
-                ProcessProbeResult::Running => {
-                    return Err(AppError::StorageMessage(
+        let guard = Arc::new(lock::acquire_owner_lock_for_lifetime(path)?);
+        validate()?;
+        let db_file = guard.db_dir.join(REDB_FILE_NAME);
+        if initialize::resume_if_prepared(&db_file, &guard)? {
+            return Self::open_locked(guard).map(|db| (db, false));
+        }
+        match fs::symlink_metadata(&db_file) {
+            Ok(_) => Self::open_locked(guard).map(|db| (db, true)),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                check_for_missing_store(&guard.db_dir)?;
+                initialize::initialize_store(&db_file, guard).map(|db| (db, false))
+            }
+            Err(error) => Err(AppError::StorageMessage(format!(
+                "Could not inspect database '{}': {error}",
+                db_file.display()
+            ))),
+        }
+    }
+
+    /// Open an existing store under its owner lock without creating a missing database.
+    ///
+    /// # Arguments
+    /// - `guard`: Exclusive ownership of the store for the lifetime of the returned handle.
+    ///
+    /// # Returns
+    /// The opened database.
+    ///
+    /// # Errors
+    /// Returns an error if the file disappeared, redb refuses it or startup repairs fail.
+    pub(crate) fn open_locked(guard: Arc<lock::OwnerLockGuard>) -> Result<Self, AppError> {
+        let db_file = guard.db_dir.join(REDB_FILE_NAME);
+        let database = Self::finish_open(
+            &db_file,
+            guard,
+            open_existing_redb(&db_file),
+            Some(startup_schema::create_snapshot),
+        )?;
+        database.mark_open_published();
+        Ok(database)
+    }
+
+    /// Open and repair a staged file while retaining its source as the pre-repair backup.
+    ///
+    /// The migration caller must keep the original file, and mark the new store
+    /// initialized only after publishing the staged copy as `data.redb`.
+    ///
+    /// # Arguments
+    /// - `db_file`: Existing database file in the locked directory.
+    /// - `guard`: Exclusive directory owner lock for the returned handle.
+    ///
+    /// # Returns
+    /// The initialized database.
+    ///
+    /// # Errors
+    /// Returns an error if the file cannot be opened or startup repair fails.
+    #[cfg(unix)]
+    pub(crate) fn open_staged_migration(
+        db_file: &Path,
+        guard: Arc<lock::OwnerLockGuard>,
+    ) -> Result<Self, AppError> {
+        Self::finish_open(db_file, guard, open_existing_redb(db_file), None)
+    }
+
+    fn finish_open(
+        db_file: &Path,
+        guard: Arc<lock::OwnerLockGuard>,
+        opened: Result<OpenDatabase, AppError>,
+        backup: Option<startup_schema::Backup>,
+    ) -> Result<Self, AppError> {
+        let db = match opened {
+            Ok(db) => Arc::new(Connection::owned(db, db_file, guard.clone())?),
+            Err(AppError::Database(redb::Error::DatabaseAlreadyOpen)) => {
+                match localpaste_process_probe() {
+                    ProcessProbeResult::Running => {
+                        return Err(AppError::StorageMessage(
                         "Another LocalPaste instance is already running.\n\
                         Please close it first, or set DB_PATH to use a different database location."
                             .to_string(),
                     ));
-                }
-                ProcessProbeResult::Unknown => {
-                    return Err(AppError::StorageMessage(
+                    }
+                    ProcessProbeResult::Unknown => {
+                        return Err(AppError::StorageMessage(
                         "Database appears to be open, but LocalPaste process ownership could not be verified.\n\
                         Treat this as potentially active usage. Close localpaste/localpaste-gui/\
                         generate-test-data processes and retry, or set DB_PATH to a different location."
                             .to_string(),
                     ));
-                }
-                ProcessProbeResult::NotRunning => {
-                    return Err(AppError::StorageMessage(
-                        "Database appears to be open by another writer.\n\
+                    }
+                    ProcessProbeResult::NotRunning => {
+                        return Err(AppError::StorageMessage(
+                            "Database appears to be open by another writer.\n\
                         Stop other LocalPaste processes or set DB_PATH to a different location."
-                            .to_string(),
-                    ));
+                                .to_string(),
+                        ));
+                    }
                 }
-            },
-            Err(err) => return Err(AppError::Database(err.into())),
+            }
+            Err(err @ AppError::StorageMessage(_)) => return Err(err),
+            Err(AppError::Database(redb::Error::Io(err))) => {
+                return Err(AppError::storage_io(
+                    format_args!("Could not open database '{}'", db_file.display()),
+                    err,
+                ));
+            }
+            Err(err) => {
+                return Err(AppError::StorageMessage(format!(
+                    "Could not open database '{}': {err}",
+                    db_file.display()
+                )));
+            }
         };
 
-        if db_file_existed && needs_startup_schema_snapshot(db.as_ref())? {
-            create_startup_schema_snapshot(path, db.as_ref()).map_err(|err| {
-                AppError::StorageMessage(format!(
-                    "Failed to create startup backup before database schema repair: {}",
-                    err
-                ))
-            })?;
+        if let Some(backup) = backup {
+            startup_schema::prepare_repair(db_file, &db, backup)?;
         }
 
         let folder_txn_lock = Self::shared_folder_txn_lock_for_db(&db)?;
-        Self::from_shared_with_coordination(db, owner_lock_guard, folder_txn_lock)
+        Self::from_shared_with_coordination(db, Some(guard), folder_txn_lock)
+    }
+
+    /// Bind recovery to the final name and record that the store is initialized.
+    pub(crate) fn mark_open_published(&self) {
+        self.db.use_published_path();
+        let Some(guard) = self.owner_lock_guard.as_deref() else {
+            return;
+        };
+        if let Err(error) = guard.mark_store_initialized() {
+            tracing::warn!(
+                path = %guard.db_dir.display(),
+                "Could not record that the database was initialized: {error}"
+            );
+        }
     }
 
     /// Compatibility no-op. redb durability is guaranteed on commit.
@@ -537,14 +738,14 @@ impl Database {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod process_detection_tests {
-    use super::{
-        pgrep_error_probe_result, pgrep_output_probe_result, ProcessProbeResult,
-        UNIX_PGREP_CMDLINE_NAMES,
-    };
+    #[cfg(unix)]
+    use super::{pgrep_output_probe_result, UNIX_PGREP_CMDLINE_NAMES};
+    use super::{probe_launch_error, ProcessProbeResult};
     use std::io::ErrorKind;
 
+    #[cfg(unix)]
     #[test]
     fn unix_pid_parser_matrix() {
         let current_pid = 4242u32;
@@ -565,6 +766,7 @@ mod process_detection_tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn unix_probe_includes_tooling_writer_processes() {
         assert!(
@@ -574,30 +776,11 @@ mod process_detection_tests {
     }
 
     #[test]
-    fn unix_probe_error_matrix_maps_to_unknown() {
-        let cases = [
-            (ErrorKind::NotFound, "pgrep not found"),
-            (ErrorKind::PermissionDenied, "permission denied"),
-        ];
-        for (kind, message) in cases {
-            let err = std::io::Error::new(kind, message);
-            let probe = pgrep_error_probe_result(&err);
-            assert_eq!(probe, ProcessProbeResult::Unknown);
-        }
-    }
-}
-
-#[cfg(all(test, windows))]
-mod process_detection_windows_tests {
-    use super::{tasklist_error_probe_result, ProcessProbeResult};
-    use std::io::ErrorKind;
-
-    #[test]
-    fn windows_probe_error_matrix_maps_to_unknown() {
-        let cases = [ErrorKind::NotFound, ErrorKind::PermissionDenied];
-        for kind in cases {
-            let probe = tasklist_error_probe_result(kind);
-            assert_eq!(probe, ProcessProbeResult::Unknown);
+    fn probe_launch_errors_leave_ownership_unknown() {
+        for tool in ["pgrep", "tasklist"] {
+            for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied] {
+                assert_eq!(probe_launch_error(tool, kind), ProcessProbeResult::Unknown);
+            }
         }
     }
 }

@@ -10,10 +10,10 @@ use support::{setup_test_server, test_config_for_db_path, test_server_for_config
 use tempfile::TempDir;
 
 #[tokio::test]
+// Keep the server config isolated from tests that override retention via env vars.
 #[allow(clippy::await_holding_lock)]
-async fn test_duplicate_version_accepts_empty_body_and_uses_generated_name() {
+async fn duplicate_version_accepts_an_empty_body_or_a_json_object() {
     let _env_lock = env_lock().lock().expect("env lock");
-    let _interval_guard = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "1");
     let (server, _locks) = setup_test_server();
 
     let create_response = server
@@ -26,8 +26,6 @@ async fn test_duplicate_version_accepts_empty_body_and_uses_generated_name() {
     assert_eq!(create_response.status_code(), StatusCode::OK);
     let created: serde_json::Value = create_response.json();
     let paste_id = created["id"].as_str().unwrap().to_string();
-
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
 
     let update_response = server
         .put(&format!("/api/paste/{}", paste_id))
@@ -44,12 +42,26 @@ async fn test_duplicate_version_accepts_empty_body_and_uses_generated_name() {
     let versions: Vec<serde_json::Value> = list_versions_response.json();
     let version_id = versions[0]["version_id_ms"].as_u64().unwrap();
 
-    let duplicate_response = server
-        .post(&format!(
-            "/api/paste/{}/versions/{}/duplicate",
-            paste_id, version_id
-        ))
+    let duplicate_path = format!("/api/paste/{paste_id}/versions/{version_id}/duplicate");
+    let invalid = server
+        .post(&duplicate_path)
+        .json(&json!({"name": 123}))
         .await;
+    assert_eq!(invalid.status_code(), StatusCode::BAD_REQUEST);
+    let invalid = server
+        .post(&duplicate_path)
+        .json(&json!(["array name"]))
+        .await;
+    assert_eq!(invalid.status_code(), StatusCode::BAD_REQUEST);
+    let invalid = server
+        .post(&duplicate_path)
+        .json(&json!({"name": "é".repeat(513)}))
+        .await;
+    assert_eq!(invalid.status_code(), StatusCode::BAD_REQUEST);
+    let rows: Vec<serde_json::Value> = server.get("/api/pastes").await.json();
+    assert_eq!(rows.len(), 1, "invalid input must not create a duplicate");
+
+    let duplicate_response = server.post(&duplicate_path).await;
     assert_eq!(duplicate_response.status_code(), StatusCode::OK);
     let duplicated: serde_json::Value = duplicate_response.json();
     assert_eq!(duplicated["content"], "v1");
@@ -62,6 +74,15 @@ async fn test_duplicate_version_accepts_empty_body_and_uses_generated_name() {
             .is_empty(),
         "bodyless duplicate should still generate a valid paste name"
     );
+    let maximum_name = "é".repeat(512);
+    let named = server
+        .post(&duplicate_path)
+        .json(&json!({"name": maximum_name}))
+        .await;
+    assert_eq!(named.status_code(), StatusCode::OK);
+    assert_eq!(named.json::<serde_json::Value>()["name"], maximum_name);
+    let empty_object = server.post(&duplicate_path).json(&json!({})).await;
+    assert_eq!(empty_object.status_code(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -199,6 +220,13 @@ async fn test_version_mutations_reject_historical_snapshots_exceeding_current_si
             Some("Paste size exceeds maximum of 4 bytes")
         );
 
+        let restore = server
+            .post(&format!(
+                "/api/paste/{paste_id}/versions/{version_id}/restore"
+            ))
+            .await;
+        assert_eq!(restore.status_code(), StatusCode::BAD_REQUEST);
+
         let reset_response = server
             .post(&format!(
                 "/api/paste/{}/versions/{}/reset-hard",
@@ -210,6 +238,15 @@ async fn test_version_mutations_reject_historical_snapshots_exceeding_current_si
         assert_eq!(
             reset_body["error"].as_str(),
             Some("Paste size exceeds maximum of 4 bytes")
+        );
+        assert_eq!(
+            server
+                .get(&format!(
+                    "/api/paste/{paste_id}/versions/{version_id}/reset-hard"
+                ))
+                .await
+                .status_code(),
+            StatusCode::BAD_REQUEST
         );
 
         let current_response = server.get(&format!("/api/paste/{}", paste_id)).await;
@@ -234,4 +271,75 @@ async fn test_version_mutations_reject_historical_snapshots_exceeding_current_si
             "failed duplicate must not create an oversized paste row"
         );
     }
+}
+
+#[tokio::test]
+async fn restore_preserves_history_and_respects_edit_locks() {
+    let (server, locks) = setup_test_server();
+    let paste: serde_json::Value = server
+        .post("/api/paste")
+        .json(&json!({"content":"A"}))
+        .await
+        .json();
+    let id = paste["id"].as_str().unwrap();
+    let path = format!("/api/paste/{id}");
+    let versions = format!("{path}/versions");
+    assert_eq!(
+        server
+            .put(&path)
+            .json(&json!({"content":"B"}))
+            .await
+            .status_code(),
+        StatusCode::OK
+    );
+    let rows: Vec<serde_json::Value> = server.get(&versions).await.json();
+    let target = &rows[0]["version_id_ms"];
+    let restore = format!("{versions}/{target}/restore");
+    let owner = localpaste_server::LockOwnerId::new("editor");
+    locks.acquire(id, &owner).unwrap();
+    assert_eq!(
+        server.post(&restore).await.status_code(),
+        StatusCode::LOCKED
+    );
+    locks.release(id, &owner).unwrap();
+    assert_eq!(
+        server
+            .post(&format!("{versions}/0/restore"))
+            .await
+            .status_code(),
+        StatusCode::NOT_FOUND
+    );
+    let restored: serde_json::Value = server.post(&restore).await.json();
+    assert_eq!(restored["content"], "A");
+    assert_eq!(restored["id"], id);
+    let after: Vec<serde_json::Value> = server.get(&versions).await.json();
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[1], rows[0]);
+    let head: serde_json::Value = server
+        .get(&format!("{versions}/{}", after[0]["version_id_ms"]))
+        .await
+        .json();
+    assert_eq!(head["content"], "B");
+
+    let preview = server.get(&format!("{versions}/{target}/reset-hard")).await;
+    assert_eq!(preview.status_code(), StatusCode::OK);
+    assert_eq!(
+        preview.json::<serde_json::Value>(),
+        json!({"snapshots_to_remove": 2})
+    );
+    assert_eq!(
+        server
+            .get(&format!("{versions}/0/reset-hard"))
+            .await
+            .status_code(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        server.get(&path).await.json::<serde_json::Value>(),
+        restored
+    );
+    assert_eq!(
+        server.get(&versions).await.json::<Vec<serde_json::Value>>(),
+        after
+    );
 }

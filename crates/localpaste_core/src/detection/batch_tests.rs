@@ -1,6 +1,5 @@
 //! Batch (CMD) label refinement and the kinds of setup-word commands and notes.
 
-#[cfg(feature = "magika")]
 use super::detect_language;
 use super::refine_magika_label;
 
@@ -73,6 +72,15 @@ fn automatic_setup_word_notes_remain_documents() {
 
 #[test]
 fn batch_refinement_rejects_setup_prose_and_retains_script_structure() {
+    for content in [
+        "srun --nodes=2 --ntasks-per-node=8 python train.py --config /models/baseline.yaml",
+        "accelerate launch --multi_gpu --num_processes 8 train.py --output_dir /mnt/models",
+        "vllm serve example/model --tensor-parallel-size 2 --max-model-len 32768",
+        "accelerate launch \\\n  --multi_gpu \\\n  --num_processes 8 train.py --output_dir /mnt/models",
+    ] {
+        assert_eq!(detect_language(content).as_deref(), Some("shell"), "{content}");
+        assert_eq!(refine_magika_label("batch", content).as_deref(), Some("shell"), "{content}");
+    }
     for content in [
         "set timer for 10 minutes\r\n",
         "source code is at https://example.com\r\n",

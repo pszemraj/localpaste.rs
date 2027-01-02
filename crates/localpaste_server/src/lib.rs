@@ -8,6 +8,7 @@ pub mod error;
 pub mod handlers;
 /// In-memory paste locks shared between GUI and API handlers.
 pub mod locks;
+mod serve;
 
 pub use embedded::EmbeddedServer;
 pub use localpaste_core::{config, db, models, naming, AppError, Config, Database, DEFAULT_PORT};
@@ -19,6 +20,7 @@ use axum::{
     routing::{delete, get, post, put},
     Router,
 };
+use localpaste_core::constants::{PASTE_LIST_NEXT_CURSOR_HEADER, PASTE_LIST_PAGINATION_HEADER};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -47,54 +49,17 @@ fn request_body_limit(max_paste_size: usize) -> usize {
     uncapped_request_body_limit(max_paste_size).min(MAX_JSON_REQUEST_BODY_BYTES)
 }
 
-fn parse_http_origin_uri(origin: &HeaderValue) -> Option<axum::http::Uri> {
-    let origin = match origin.to_str() {
-        Ok(value) => value,
-        Err(_) => return None,
+fn loopback_origin_port(origin: &HeaderValue) -> Option<u16> {
+    let uri = origin.to_str().ok()?.parse::<axum::http::Uri>().ok()?;
+    let default_port = match uri.scheme_str()? {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
     };
-    let uri = match origin.parse::<axum::http::Uri>() {
-        Ok(value) => value,
-        Err(_) => return None,
-    };
-    let scheme = uri.scheme_str()?;
-    if scheme != "http" && scheme != "https" {
+    if !localpaste_core::text::is_loopback_host(uri.host()?) {
         return None;
     }
-    Some(uri)
-}
-
-fn origin_port(uri: &axum::http::Uri) -> Option<u16> {
-    if let Some(port) = uri.port_u16() {
-        return Some(port);
-    }
-    match uri.scheme_str() {
-        Some("http") => Some(80),
-        Some("https") => Some(443),
-        _ => None,
-    }
-}
-
-fn is_loopback_origin(origin: &HeaderValue) -> bool {
-    let uri = match parse_http_origin_uri(origin) {
-        Some(value) => value,
-        None => return false,
-    };
-    let host = match uri.host() {
-        Some(value) => value,
-        None => return false,
-    };
-    localpaste_core::text::is_loopback_host(host)
-}
-
-fn is_loopback_origin_for_listener_port(origin: &HeaderValue, listener_port: u16) -> bool {
-    if !is_loopback_origin(origin) {
-        return false;
-    }
-    let uri = match parse_http_origin_uri(origin) {
-        Some(value) => value,
-        None => return false,
-    };
-    origin_port(&uri) == Some(listener_port)
+    Some(uri.port_u16().unwrap_or(default_port))
 }
 
 /// Shared state passed to HTTP handlers.
@@ -103,6 +68,7 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub config: Arc<Config>,
     pub locks: Arc<PasteLockManager>,
+    api_mutation_callback: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl AppState {
@@ -133,45 +99,70 @@ impl AppState {
             db: Arc::new(db),
             config: Arc::new(config),
             locks,
+            api_mutation_callback: None,
+        }
+    }
+
+    fn notify_api_mutation(&self) {
+        if let Some(notify) = &self.api_mutation_callback {
+            notify();
         }
     }
 }
 
-/// Resolve the listener address from env var overrides and security policy.
-///
+/// A rejected listener override and the loopback address available to the embedded server.
+#[derive(Debug)]
+pub struct BindError {
+    reason: String,
+    fallback: SocketAddr,
+}
+
+impl std::fmt::Display for BindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for BindError {}
+
 /// # Arguments
-/// - `config`: Server configuration containing the configured `port`.
-/// - `allow_public_access`: Whether non-loopback bind targets are permitted.
+/// - `port` is the loopback port when `BIND` is unset.
+/// - `allow_public_access` permits an explicit non-loopback address.
 ///
 /// # Returns
-/// A validated socket address that enforces loopback when public access is disabled.
-pub fn resolve_bind_address(config: &Config, allow_public_access: bool) -> SocketAddr {
-    let default_bind = SocketAddr::from(([127, 0, 0, 1], config.port));
-    let requested = match std::env::var("BIND") {
-        Ok(value) => match value.trim().parse::<SocketAddr>() {
-            Ok(addr) => addr,
-            Err(err) => {
-                tracing::warn!(
-                    "Invalid BIND='{}': {}. Falling back to {}",
-                    value,
-                    err,
-                    default_bind
-                );
-                default_bind
-            }
-        },
-        Err(_) => default_bind,
+/// The requested listener address, defaulting to loopback on the configured port.
+///
+/// # Errors
+/// Rejects malformed overrides and public addresses without explicit opt-in.
+pub fn resolve_bind_address(port: u16, allow_public_access: bool) -> Result<SocketAddr, BindError> {
+    let default = SocketAddr::from(([127, 0, 0, 1], port));
+    let invalid = |reason| BindError {
+        reason,
+        fallback: default,
     };
-
-    if allow_public_access || requested.ip().is_loopback() {
-        return requested;
+    let raw = match std::env::var("BIND") {
+        Ok(raw) => raw,
+        Err(std::env::VarError::NotPresent) => return Ok(default),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(invalid("BIND must be valid Unicode".into()))
+        }
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(invalid("BIND is set but empty".into()));
     }
-
-    tracing::warn!(
-        "Non-loopback bind {} requested without ALLOW_PUBLIC_ACCESS; forcing 127.0.0.1",
-        requested
-    );
-    SocketAddr::from(([127, 0, 0, 1], requested.port()))
+    let requested: SocketAddr = trimmed
+        .parse()
+        .map_err(|err| invalid(format!("Invalid BIND='{raw}': {err}")))?;
+    if !allow_public_access && !requested.ip().is_loopback() {
+        return Err(BindError {
+            reason: format!(
+                "BIND='{raw}' requires ALLOW_PUBLIC_ACCESS=1 for non-loopback addresses"
+            ),
+            fallback: SocketAddr::from(([127, 0, 0, 1], requested.port())),
+        });
+    }
+    Ok(requested)
 }
 
 fn create_app_with_cors(state: AppState, allow_public_access: bool, listener_port: u16) -> Router {
@@ -201,7 +192,7 @@ fn create_app_with_cors(state: AppState, allow_public_access: bool, listener_por
     } else {
         CorsLayer::new()
             .allow_origin(AllowOrigin::predicate(move |origin, _| {
-                is_loopback_origin_for_listener_port(origin, listener_port)
+                loopback_origin_port(origin) == Some(listener_port)
             }))
             .allow_methods([
                 axum::http::Method::GET,
@@ -227,8 +218,13 @@ fn create_app_with_cors(state: AppState, allow_public_access: bool, listener_por
             get(handlers::paste::get_paste_version),
         )
         .route(
+            "/api/paste/:id/versions/:version_id_ms/restore",
+            post(handlers::paste::restore_paste_version),
+        )
+        .route(
             "/api/paste/:id/versions/:version_id_ms/reset-hard",
-            post(handlers::paste::reset_hard_paste_version),
+            get(handlers::paste::preview_reset_hard_paste_version)
+                .post(handlers::paste::reset_hard_paste_version),
         )
         .route(
             "/api/paste/:id/versions/:version_id_ms/duplicate",
@@ -256,7 +252,10 @@ fn create_app_with_cors(state: AppState, allow_public_access: bool, listener_por
                 .layer(DefaultBodyLimit::max(body_limit))
                 .layer(TraceLayer::new_for_http())
                 .layer(CompressionLayer::new())
-                .layer(cors)
+                .layer(cors.expose_headers([
+                    HeaderName::from_static(PASTE_LIST_NEXT_CURSOR_HEADER),
+                    HeaderName::from_static(PASTE_LIST_PAGINATION_HEADER),
+                ]))
                 .layer(SetResponseHeaderLayer::overriding(
                     header::CONTENT_SECURITY_POLICY,
                     HeaderValue::from_static(CSP_HEADER_VALUE),
@@ -276,7 +275,7 @@ fn create_app_with_cors(state: AppState, allow_public_access: bool, listener_por
         )
 }
 
-/// Run the Axum server with graceful shutdown support.
+/// Run the Axum server with a bounded graceful shutdown for HTTP connections.
 ///
 /// # Arguments
 /// - `listener`: Bound TCP listener for the server.
@@ -288,7 +287,7 @@ fn create_app_with_cors(state: AppState, allow_public_access: bool, listener_por
 /// `Ok(())` when the server exits cleanly.
 ///
 /// # Errors
-/// Returns any I/O error produced by `axum::serve`.
+/// Listener accept errors are logged and retried internally.
 pub async fn serve_router(
     listener: tokio::net::TcpListener,
     state: AppState,
@@ -300,15 +299,13 @@ pub async fn serve_router(
         .map(|addr| addr.port())
         .unwrap_or(state.config.port);
     let app = create_app_with_cors(state, allow_public_access, listener_port);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal)
-        .await
+    serve::serve(listener, app, shutdown_signal).await;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_loopback_origin;
-    use super::is_loopback_origin_for_listener_port;
+    use super::loopback_origin_port;
     use super::request_body_limit;
     use super::resolve_bind_address;
     use super::JSON_BODY_OVERHEAD_BYTES;
@@ -316,7 +313,6 @@ mod tests {
     use super::MAX_JSON_REQUEST_BODY_BYTES;
     use axum::http::HeaderValue;
     use localpaste_core::env::{env_lock, EnvGuard};
-    use localpaste_core::Config;
     use std::net::SocketAddr;
 
     #[test]
@@ -346,7 +342,7 @@ mod tests {
 
         for (origin, expected) in cases {
             assert_eq!(
-                is_loopback_origin(&HeaderValue::from_static(origin)),
+                loopback_origin_port(&HeaderValue::from_static(origin)).is_some(),
                 expected,
                 "origin: {}",
                 origin
@@ -372,10 +368,7 @@ mod tests {
 
         for (origin, expected) in cases {
             assert_eq!(
-                is_loopback_origin_for_listener_port(
-                    &HeaderValue::from_static(origin),
-                    listener_port
-                ),
+                loopback_origin_port(&HeaderValue::from_static(origin)) == Some(listener_port),
                 expected,
                 "origin: {}",
                 origin
@@ -385,29 +378,21 @@ mod tests {
 
     #[test]
     fn strict_loopback_origin_uses_default_ports_when_omitted() {
-        assert!(is_loopback_origin_for_listener_port(
-            &HeaderValue::from_static("http://localhost"),
-            80
-        ));
-        assert!(is_loopback_origin_for_listener_port(
-            &HeaderValue::from_static("https://localhost"),
-            443
-        ));
+        assert_eq!(
+            loopback_origin_port(&HeaderValue::from_static("http://localhost")),
+            Some(80)
+        );
+        assert_eq!(
+            loopback_origin_port(&HeaderValue::from_static("https://localhost")),
+            Some(443)
+        );
     }
 
     #[test]
     fn resolve_bind_address_enforces_loopback_when_public_access_disabled() {
         let _lock = env_lock().lock().expect("env lock");
-        let config = Config {
-            db_path: String::from("/tmp/localpaste-db"),
-            port: 4040,
-            max_paste_size: 1024,
-            auto_save_interval: 2000,
-            auto_backup: false,
-            search_case_sensitive: false,
-        };
         let _bind = EnvGuard::set("BIND", "0.0.0.0:4040");
-        let resolved = resolve_bind_address(&config, false);
+        let resolved = resolve_bind_address(4041, false).unwrap_err().fallback;
         assert_eq!(resolved.ip().to_string(), "127.0.0.1");
         assert_eq!(resolved.port(), 4040);
     }
@@ -415,19 +400,12 @@ mod tests {
     #[test]
     fn resolve_bind_address_allows_loopback_and_invalid_fallback() {
         let _lock = env_lock().lock().expect("env lock");
-        let config = Config {
-            db_path: String::from("/tmp/localpaste-db"),
-            port: 4041,
-            max_paste_size: 1024,
-            auto_save_interval: 2000,
-            auto_backup: false,
-            search_case_sensitive: false,
-        };
-        let loopback = resolve_bind_address(&config, false);
+        let _default = EnvGuard::remove("BIND");
+        let loopback = resolve_bind_address(4041, false).unwrap();
         assert_eq!(loopback, SocketAddr::from(([127, 0, 0, 1], 4041)));
 
         let _bind = EnvGuard::set("BIND", "bad:host");
-        let fallback = resolve_bind_address(&config, false);
+        let fallback = resolve_bind_address(4041, false).unwrap_err().fallback;
         assert_eq!(fallback, SocketAddr::from(([127, 0, 0, 1], 4041)));
     }
 }

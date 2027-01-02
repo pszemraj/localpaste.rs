@@ -1,104 +1,33 @@
 # Locking Model
 
----
+The [filesystem lock](../../crates/localpaste_core/src/db/lock.rs) enforces [database ownership](../storage.md#operational-expectations). Paste locks coordinate writers within that process.
 
-- [Scope](#scope)
-- [Paste Edit Lock Semantics](#paste-edit-lock-semantics)
-- [Handler/Worker Enforcement](#handlerworker-enforcement)
-- [GUI Ownership](#gui-ownership)
-- [Error Surface Contract](#error-surface-contract)
-- [Regression Coverage](#regression-coverage)
+## Paste edit lock semantics
 
----
+The [`PasteLockManager`](../../crates/localpaste_server/src/locks.rs) identifies owners by `LockOwnerId`. A paste can have multiple owners and remains locked until all owners release it.
 
-## Scope
+- `acquire(paste_id, owner_id)` is idempotent for the same owner and paste. A live mutation guard blocks new acquisitions.
+- `release(paste_id, owner_id)` returns `NotHeld` if the owner holds no lock for that paste.
+- `begin_mutation(paste_ids, owner_id)` reserves paste IDs for a write. The optional owner can retain its edit hold during a local GUI write. Other owners and in-flight mutations still block it.
 
-LocalPaste has two lock layers with different purposes:
+## Write order
 
-1. **Database owner lock (filesystem / process-wide)**
-   - File: `db.owner.lock`
-   - Purpose: prevent multiple LocalPaste writers on the same `DB_PATH`.
-   - Primary implementation: [`../../crates/localpaste_core/src/db/lock.rs`](../../crates/localpaste_core/src/db/lock.rs)
-2. **Paste edit locks (in-memory / paste-scoped)**
-   - Purpose: prevent API/CLI or bulk folder mutations from mutating a paste currently open in GUI editing flows.
-   - Primary implementation: [`../../crates/localpaste_server/src/locks.rs`](../../crates/localpaste_server/src/locks.rs)
+The [API paste handlers](../../crates/localpaste_server/src/handlers/paste.rs) take a mutation guard before update, delete, restore or hard reset. Folder-scoped writes take the folder transaction lock before reserving paste IDs. Both guards remain live through commit.
 
-## Paste Edit Lock Semantics
+The API and GUI share [`update_paste_guarded`](../../crates/localpaste_server/src/locks.rs). Omitting `folder_id` preserves the assignment and requires only the paste reservation. A blank string moves the paste to Unfiled. A nonblank ID selects a destination. [`PasteDb::update`](../../crates/localpaste_core/src/db/paste/mod.rs) checks the destination before [committing the move and edit together](../storage.md#durability-and-atomicity).
 
-Lock manager type:
+The [API handler](../../crates/localpaste_server/src/handlers/folder.rs) and [GUI worker](../../crates/localpaste_gui/src/backend/worker/folder.rs) both call `delete_folder_with_paste_locks`. The [folder operation](../../crates/localpaste_core/src/folder_ops.rs) collects paste IDs throughout the subtree under the folder lock. The lock manager reserves the whole batch before deletion. One transaction moves those pastes to Unfiled without changing their edit times and deletes the folder tree. If a paste cannot be decoded, LocalPaste uses its last indexed assignment to determine whether it is outside the affected tree. If the assignment is unknown or the paste needs to be moved, the operation stops with an error and leaves the folder tree intact.
 
-- [`PasteLockManager`](../../crates/localpaste_server/src/locks.rs)
+## GUI ownership
 
-Owner identity:
+Each [GUI instance](../../crates/localpaste_gui/src/app/mod.rs) uses one owner ID. It acquires the lock on selection and releases it on deselection or drop. [Selection reads](../../crates/localpaste_gui/src/app/state_ops/selection.rs) carry the current editor epoch, so the GUI discards earlier replies even when the user returns to the same paste.
 
-- Locks are owner-aware (`LockOwnerId`), not boolean/id-only.
-- The same paste can be held by multiple owners.
-- A paste is only fully unlocked after all owners release.
+## Error surface contract
 
-Operations:
+An API write returns `423 Locked` if an editor holds the paste or another mutation is in progress. For an edit lock, switch to another paste in the GUI before retrying. For an in-flight mutation, wait for it to finish and retry. Unexpected failures, including typed errors from poisoned locks, become storage or internal errors. See `map_mutation_lock_error` in [`locks.rs`](../../crates/localpaste_server/src/locks.rs).
 
-1. `acquire(paste_id, owner_id)`
-   - Idempotent for the same owner on the same paste.
-   - Rejected if the paste is currently under a mutation guard.
-2. `release(paste_id, owner_id)`
-   - Must match an existing owner hold.
-   - Returns a typed `NotHeld` error on owner mismatch.
-3. `begin_mutation(paste_id)` / `begin_batch_mutation(paste_ids)`
-   - Reserves one or more paste IDs for a mutation critical section.
-   - Fails if any target paste is currently held by owners.
-   - While the guard is alive, new acquisitions on those IDs are rejected.
-4. `begin_mutation_ignoring_owner(paste_id, owner_id)`
-   - Allows the GUI's own edit hold during a local mutation.
-   - Still rejects other owners and in-flight mutations.
+## Regression coverage
 
-Poison handling:
-
-- Lock-manager poisoning is mapped to typed lock errors, not panics.
-
-## Handler/Worker Enforcement
-
-Single-paste mutation paths:
-
-- API update, delete, and reset-hard take a mutation guard before writing, after the folder transaction lock when the folder changes.
-  - [`../../crates/localpaste_server/src/handlers/paste.rs`](../../crates/localpaste_server/src/handlers/paste.rs)
-- GUI worker mutations use the owner-aware guard while retaining the active edit hold.
-- Folder-scoped mutations acquire the folder transaction lock before reserving paste IDs. Shared guard helpers in [`locks.rs`](../../crates/localpaste_server/src/locks.rs) preserve this order across API and GUI paths.
-
-Folder delete path:
-
-- Folder delete computes affected descendant paste IDs under the folder transaction lock.
-- It then acquires a batch mutation guard for exactly that set before migration/delete proceeds.
-  - Core guarded entrypoint: [`../../crates/localpaste_core/src/folder_ops.rs`](../../crates/localpaste_core/src/folder_ops.rs)
-  - API handler usage: [`../../crates/localpaste_server/src/handlers/folder.rs`](../../crates/localpaste_server/src/handlers/folder.rs)
-  - GUI backend parity usage: [`../../crates/localpaste_gui/src/backend/worker/folder.rs`](../../crates/localpaste_gui/src/backend/worker/folder.rs)
-
-## GUI Ownership
-
-Each GUI app instance uses a stable lock owner ID for its session lifetime:
-
-- Acquire on selection/open.
-- Release on deselection/drop.
-- Selection reads carry the current editor epoch. Loaded, missing, and failed replies from an earlier selection are ignored, including when the same paste is revisited after its lock was released.
-- Primary paths:
-  - [`../../crates/localpaste_gui/src/app/mod.rs`](../../crates/localpaste_gui/src/app/mod.rs)
-  - [`../../crates/localpaste_gui/src/app/state_ops/selection.rs`](../../crates/localpaste_gui/src/app/state_ops/selection.rs)
-
-## Error Surface Contract
-
-Lock conflicts map to `423 Locked` on API paths, while unexpected lock-manager failures map to storage/internal errors.
-
-Shared mapping helpers:
-
-- [`map_paste_mutation_lock_error`](../../crates/localpaste_server/src/locks.rs)
-- [`map_folder_delete_lock_error`](../../crates/localpaste_server/src/locks.rs)
-
-## Regression Coverage
-
-Primary lock tests:
-
-- Server lock manager unit tests:
-  - [`../../crates/localpaste_server/src/locks.rs`](../../crates/localpaste_server/src/locks.rs)
-- API integration lock behavior:
-  - [`../../crates/localpaste_server/tests/api_integration.rs`](../../crates/localpaste_server/tests/api_integration.rs)
-- GUI/backend parity + lock behavior:
-  - [`../../crates/localpaste_gui/tests/headless_workflows.rs`](../../crates/localpaste_gui/tests/headless_workflows.rs)
+- [Lock manager unit tests](../../crates/localpaste_server/src/locks.rs)
+- [API integration tests](../../crates/localpaste_server/tests/api_integration.rs)
+- [GUI backend tests](../../crates/localpaste_gui/tests/headless_workflows.rs)

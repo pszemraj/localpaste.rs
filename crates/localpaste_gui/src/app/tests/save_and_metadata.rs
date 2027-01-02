@@ -1,5 +1,7 @@
 //! Save/autosave and metadata command emission tests.
 
+mod selection;
+
 use super::*;
 use crate::backend::CoreErrorSource;
 use localpaste_core::env::{env_lock, EnvGuard};
@@ -28,7 +30,11 @@ fn paste_meta_saved_refilters_when_selected_paste_leaves_active_scope() {
 
     assert_eq!(harness.app.pastes.len(), 1);
     assert_eq!(harness.app.pastes[0].id, "beta");
-    assert_eq!(harness.app.selected_id.as_deref(), Some("beta"));
+    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
+    harness.app.apply_event(CoreEvent::PasteList {
+        items: harness.app.all_pastes.clone(),
+    });
+    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
 }
 
 #[test]
@@ -66,6 +72,7 @@ fn save_metadata_now_mode_matrix_emits_expected_language_and_tags() {
 
     for case in cases {
         let mut harness = make_app();
+        harness.app.selected_paste.as_mut().unwrap().tags = vec!["previous".into()];
         harness.app.metadata_dirty = true;
         harness.app.edit_name = case.name.to_string();
         harness.app.edit_language = case.language.map(str::to_string);
@@ -78,6 +85,7 @@ fn save_metadata_now_mode_matrix_emits_expected_language_and_tags() {
 
         match recv_cmd(&harness.cmd_rx) {
             CoreCmd::UpdatePasteMeta {
+                content: None,
                 id,
                 name,
                 language,
@@ -129,7 +137,7 @@ fn save_events_during_active_search_force_fresh_backend_search() {
             "save event should invalidate cached search query"
         );
 
-        harness.app.maybe_dispatch_search();
+        harness.app.maybe_dispatch_search(SearchSurface::Sidebar);
         match recv_cmd(&harness.cmd_rx) {
             CoreCmd::SearchPastes {
                 collection: crate::backend::SidebarCollection::All,
@@ -148,7 +156,7 @@ fn authoritative_paste_events_resort_sidebar_by_updated_at_matrix() {
     enum SaveEventKind {
         Metadata,
         Content,
-        Reset,
+        Restore,
     }
 
     let older = Utc::now() - chrono::Duration::minutes(10);
@@ -158,7 +166,7 @@ fn authoritative_paste_events_resort_sidebar_by_updated_at_matrix() {
     for event in [
         SaveEventKind::Metadata,
         SaveEventKind::Content,
-        SaveEventKind::Reset,
+        SaveEventKind::Restore,
     ] {
         let mut harness = make_app();
         let mut alpha = test_summary("alpha", "Alpha", None, 7);
@@ -184,10 +192,11 @@ fn authoritative_paste_events_resort_sidebar_by_updated_at_matrix() {
                     .app
                     .apply_event(CoreEvent::PasteSaved { paste: updated });
             }
-            SaveEventKind::Reset => {
+            SaveEventKind::Restore => {
+                harness.app.version_ui.history_restore_in_flight_paste_id = Some("alpha".into());
                 harness
                     .app
-                    .apply_event(CoreEvent::PasteResetToVersion { paste: updated });
+                    .apply_event(CoreEvent::PasteVersionRestored { paste: updated });
             }
         }
 
@@ -241,7 +250,12 @@ fn metadata_save_error_preserves_dirty_state_and_clears_in_flight() {
     let mut harness = make_app();
     harness.app.metadata_dirty = true;
     harness.app.edit_name = "Will Retry".to_string();
-    harness.app.save_metadata_now();
+    assert_eq!(harness.app.draft_status(), SaveStatus::Dirty);
+    harness.app.metadata_edit_at = Some(Instant::now() - harness.app.autosave_delay);
+    harness
+        .app
+        .maybe_autosave_metadata(&egui::Context::default());
+    assert_eq!(harness.app.draft_status(), SaveStatus::Saving);
     let _ = recv_cmd(&harness.cmd_rx);
 
     harness.app.apply_event(CoreEvent::Error {
@@ -299,7 +313,9 @@ fn content_save_error_does_not_clear_metadata_in_flight() {
 
 #[test]
 fn save_and_autosave_emit_update_commands_at_expected_times() {
-    let mut harness = make_app();
+    let (mut harness, events) = make_app_with_event_tx();
+    let ctx = egui::Context::default();
+    assert_eq!(harness.app.service_autosave(&ctx), None);
     set_active_content(&mut harness.app, "manual-save");
     harness.app.save_status = SaveStatus::Dirty;
     harness.app.save_in_flight = false;
@@ -328,6 +344,8 @@ fn save_and_autosave_emit_update_commands_at_expected_times() {
     harness.app.last_edit_at =
         Some(Instant::now() - harness.app.autosave_delay - Duration::from_millis(5));
     harness.app.maybe_autosave();
+    assert!(matches!(harness.app.save_status, SaveStatus::Saving));
+    assert!(harness.app.save_in_flight);
     match recv_cmd(&harness.cmd_rx) {
         CoreCmd::UpdatePasteVirtual { id, content, .. } => {
             assert_eq!(id, "alpha");
@@ -355,27 +373,65 @@ fn save_and_autosave_emit_update_commands_at_expected_times() {
     assert!(!harness.app.save_in_flight);
     assert!(harness.app.last_edit_at.is_some());
     assert_eq!(harness.app.active_snapshot(), "edited-during-save");
+
+    // With no new frames, the native event loop must wake for a deadline
+    // and continue a newer edit when an earlier save finishes.
+    assert!(harness
+        .app
+        .service_autosave(&ctx)
+        .is_some_and(|wait| !wait.is_zero()));
+    harness.app.last_edit_at = Some(Instant::now() - harness.app.autosave_delay);
+    assert_eq!(
+        harness.app.service_autosave(&ctx),
+        Some(BACKEND_EVENT_POLL_INTERVAL)
+    );
+    let CoreCmd::UpdatePasteVirtual { content, .. } = recv_cmd(&harness.cmd_rx) else {
+        panic!("expected a timed save");
+    };
+    assert_eq!(content.to_string(), "edited-during-save");
+    set_active_content(&mut harness.app, "next edit");
+    harness.app.mark_dirty();
+    harness.app.last_edit_at = Some(Instant::now() - harness.app.autosave_delay);
+    harness.app.service_autosave(&ctx);
+    assert!(harness.cmd_rx.is_empty());
+    for body in ["edited-during-save", "next edit"] {
+        let mut paste = Paste::new(body.into(), "Alpha".into());
+        paste.id = "alpha".into();
+        events.send(CoreEvent::PasteSaved { paste }).unwrap();
+        let wait = harness.app.service_autosave(&ctx);
+        if body == "next edit" {
+            assert_eq!(wait, None);
+            assert!(harness.cmd_rx.is_empty());
+        } else {
+            assert_eq!(wait, Some(BACKEND_EVENT_POLL_INTERVAL));
+            let CoreCmd::UpdatePasteVirtual { content, .. } = recv_cmd(&harness.cmd_rx) else {
+                panic!("expected the newer edit");
+            };
+            assert_eq!(content.to_string(), "next edit");
+        }
+    }
 }
 
 #[test]
-fn virtual_editor_autosave_dispatches_rope_snapshot_command() {
+fn autosave_preserves_text_displaced_by_ime_preedit() {
     let mut harness = make_app();
-    harness.app.virtual_editor_buffer.reset("virtual-content");
-    harness.app.save_status = SaveStatus::Dirty;
-    harness.app.save_in_flight = false;
-    harness.app.last_edit_at =
-        Some(Instant::now() - harness.app.autosave_delay - Duration::from_millis(5));
-
-    harness.app.maybe_autosave();
-    assert!(matches!(harness.app.save_status, SaveStatus::Saving));
-    assert!(harness.app.save_in_flight);
-    match recv_cmd(&harness.cmd_rx) {
-        CoreCmd::UpdatePasteVirtual { id, content, .. } => {
-            assert_eq!(id, "alpha");
-            assert_eq!(content.to_string(), "virtual-content");
-        }
-        other => panic!("unexpected command: {:?}", other),
-    }
+    let app = &mut harness.app;
+    app.reset_virtual_editor("a日本b");
+    app.virtual_editor_state.set_cursor(1, 4);
+    app.virtual_editor_state.move_cursor(3, 4, true);
+    let result = app.apply_virtual_commands(
+        &egui::Context::default(),
+        &[VirtualInputCommand::ImePreedit("に".to_string())],
+    );
+    assert!(result.changed);
+    app.mark_dirty();
+    app.last_edit_at = Some(Instant::now() - app.autosave_delay);
+    app.maybe_autosave();
+    let CoreCmd::UpdatePasteVirtual { content, .. } = recv_cmd(&harness.cmd_rx) else {
+        panic!("expected autosave");
+    };
+    assert_eq!(content.to_string(), "a日本b");
+    assert_eq!(app.active_snapshot(), "aにb");
 }
 
 #[test]
@@ -436,240 +492,125 @@ fn virtual_save_ack_without_revision_keeps_dirty_state_when_buffer_diverged() {
 
 #[test]
 fn real_backend_virtual_save_error_updates_ui_state() {
-    let mut harness = make_app();
-    let dir = TempDir::new().expect("temp dir");
-    let db_path = dir.path().join("db");
-    let db = Database::new(db_path.to_str().expect("db path")).expect("db");
-    harness.app.backend = crate::backend::spawn_backend(db, 8);
-    harness.app.virtual_editor_buffer.reset("123456789");
-    harness.app.save_status = SaveStatus::Dirty;
-    harness.app.save_in_flight = false;
-    harness.app.last_edit_at =
-        Some(Instant::now() - harness.app.autosave_delay - Duration::from_millis(5));
-
-    harness.app.maybe_autosave();
-    assert!(harness.app.save_in_flight);
-    assert!(matches!(harness.app.save_status, SaveStatus::Saving));
-
-    let event = harness
-        .app
-        .backend
-        .evt_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("expected backend error event");
-    match &event {
-        CoreEvent::Error { source, message } => {
-            assert_eq!(*source, CoreErrorSource::SaveContent);
-            assert!(message.contains("maximum of 8 bytes"));
-        }
-        other => panic!("unexpected event: {:?}", other),
-    }
-
-    harness.app.apply_event(event);
-    assert!(matches!(harness.app.save_status, SaveStatus::Dirty));
-    assert!(!harness.app.save_in_flight);
-    assert!(harness.app.save_request_revision.is_none());
-    assert_eq!(
-        harness
-            .app
-            .status
-            .as_ref()
-            .map(|status| status.text.as_str()),
-        Some("Paste size exceeds maximum of 8 bytes")
-    );
-}
-
-#[test]
-fn select_paste_dirty_or_metadata_dirty_defers_switch_until_save_ack() {
-    #[derive(Clone, Copy)]
-    enum DeferredKind {
-        Content,
-        Metadata,
-    }
-
-    let cases = [DeferredKind::Content, DeferredKind::Metadata];
-    for kind in cases {
+    for (first, repair, explicit) in [
+        ("123456789", None, false),
+        ("123456789", Some("fixed"), true),
+        ("123456789", Some("fixed"), false),
+        ("earlier", Some("latest"), true),
+        ("initial", Some("saved"), true),
+    ] {
         let mut harness = make_app();
-        harness
+        let dir = TempDir::new().expect("temp dir");
+        let db_path = dir.path().join("db");
+        let db = Database::new(db_path.to_str().expect("db path")).expect("db");
+        db.pastes
+            .create(harness.app.selected_paste.as_ref().unwrap())
+            .unwrap();
+        harness.app.backend = crate::backend::spawn_backend(db, 8);
+        harness.app.virtual_editor_buffer.reset(first);
+        harness.app.save_status = SaveStatus::Dirty;
+        harness.app.save_in_flight = false;
+        harness.app.last_edit_at =
+            Some(Instant::now() - harness.app.autosave_delay - Duration::from_millis(5));
+
+        harness.app.maybe_autosave();
+        assert!(harness.app.save_in_flight);
+        assert!(matches!(harness.app.save_status, SaveStatus::Saving));
+
+        let event = harness
             .app
-            .all_pastes
-            .push(test_summary("beta", "Beta", None, 4));
-        harness.app.pastes = harness.app.all_pastes.clone().into();
-
-        match kind {
-            DeferredKind::Content => {
-                set_active_content(&mut harness.app, "edited");
-                harness.app.save_status = SaveStatus::Dirty;
-                harness.app.last_edit_at = Some(Instant::now());
+            .backend
+            .evt_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("expected backend error event");
+        if let Some(next) = repair {
+            let app = &mut harness.app;
+            app.virtual_editor_buffer
+                .replace_char_range(0..first.len(), next);
+            app.mark_dirty();
+            if explicit {
+                app.save_current_draft();
             }
-            DeferredKind::Metadata => {
-                harness.app.metadata_dirty = true;
-                harness.app.edit_name = "Alpha renamed".to_string();
-                harness.app.edit_tags = "tag-a".to_string();
+            let later_edit = first == "initial";
+            if later_edit {
+                app.virtual_editor_buffer
+                    .replace_char_range(0..next.len(), "too large");
+                app.mark_dirty();
+                app.autosave_delay = Duration::from_secs(60);
+                app.edit_tags = "later".into();
+                app.refresh_metadata_dirty();
+                app.metadata_edit_at = Some(Instant::now());
+                app.save_metadata_now();
+                assert!(!app.metadata_save_in_flight);
             }
+            assert_eq!(
+                matches!(event, CoreEvent::PasteSaved { .. }),
+                first.len() <= 8
+            );
+            app.apply_event(event);
+            if !explicit {
+                assert!(app.last_edit_at.is_some());
+                app.autosave_delay = Duration::ZERO;
+                app.maybe_autosave();
+            }
+            assert!(app.save_in_flight);
+            let reply = app
+                .backend
+                .evt_rx
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap();
+            app.apply_event(reply);
+            if later_edit {
+                assert_eq!(app.active_snapshot(), "too large");
+                assert_eq!(app.save_status, SaveStatus::Dirty);
+                assert!(app.metadata_dirty);
+                app.maybe_autosave_metadata(&egui::Context::default());
+                assert!(app.metadata_save_in_flight);
+                let saved = app
+                    .backend
+                    .evt_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap();
+                app.apply_event(saved);
+                assert!(!app.metadata_dirty);
+                assert_eq!(app.active_snapshot(), "too large");
+            } else {
+                assert_eq!(app.save_status, SaveStatus::Saved);
+            }
+            app.backend
+                .shutdown_and_join(true, Duration::from_secs(5))
+                .unwrap();
+            let reopened = Database::new(db_path.to_str().unwrap()).unwrap();
+            let persisted = reopened.pastes.get("alpha").unwrap().unwrap();
+            assert_eq!(persisted.content, next);
+            if later_edit {
+                assert_eq!(persisted.tags, ["later"]);
+            }
+            continue;
+        }
+        match &event {
+            CoreEvent::Error { source, message } => {
+                assert_eq!(*source, CoreErrorSource::SaveContent);
+                assert!(message.contains("maximum of 8 bytes"));
+            }
+            other => panic!("unexpected event: {:?}", other),
         }
 
-        assert!(harness.app.select_paste("beta".to_string()));
-        assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
-        assert_eq!(harness.app.pending_selection_id.as_deref(), Some("beta"));
-
-        match (kind, recv_cmd(&harness.cmd_rx)) {
-            (DeferredKind::Content, CoreCmd::UpdatePasteVirtual { id, content, .. }) => {
-                assert_eq!(id, "alpha");
-                assert_eq!(content.to_string(), "edited");
-            }
-            (DeferredKind::Metadata, CoreCmd::UpdatePasteMeta { id, .. }) => {
-                assert_eq!(id, "alpha");
-            }
-            (_, other) => panic!("unexpected command: {:?}", other),
-        }
-
-        let mut saved = Paste::new(
-            match kind {
-                DeferredKind::Content => "edited".to_string(),
-                DeferredKind::Metadata => "content".to_string(),
-            },
-            "Alpha renamed".to_string(),
+        harness.app.apply_event(event);
+        assert!(matches!(harness.app.save_status, SaveStatus::Dirty));
+        assert!(!harness.app.save_in_flight);
+        assert!(harness.app.save_request_revision.is_none());
+        harness.app.maybe_autosave();
+        assert!(!harness.app.save_in_flight);
+        assert!(harness.app.save_failed);
+        assert_eq!(
+            harness
+                .app
+                .status
+                .as_ref()
+                .map(|status| status.text.as_str()),
+            Some("Paste size exceeds maximum of 8 bytes")
         );
-        saved.id = "alpha".to_string();
-        if matches!(kind, DeferredKind::Metadata) {
-            saved.tags = vec!["tag-a".to_string()];
-            harness
-                .app
-                .apply_event(CoreEvent::PasteMetaSaved { paste: saved });
-        } else {
-            harness
-                .app
-                .apply_event(CoreEvent::PasteSaved { paste: saved });
-        }
-
-        assert!(harness.app.pending_selection_id.is_none());
-        assert_eq!(harness.app.selected_id.as_deref(), Some("beta"));
-        match recv_cmd(&harness.cmd_rx) {
-            CoreCmd::GetPaste { id, .. } => assert_eq!(id, "beta"),
-            other => panic!("unexpected command: {:?}", other),
-        }
-    }
-}
-
-#[test]
-fn select_paste_while_content_save_in_flight_queues_pending_without_switching() {
-    let mut harness = make_app();
-    harness
-        .app
-        .all_pastes
-        .push(test_summary("beta", "Beta", None, 4));
-    harness.app.pastes = harness.app.all_pastes.clone().into();
-    harness.app.save_status = SaveStatus::Saving;
-    harness.app.save_in_flight = true;
-
-    assert!(harness.app.select_paste("beta".to_string()));
-    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
-    assert_eq!(harness.app.pending_selection_id.as_deref(), Some("beta"));
-    assert!(matches!(
-        harness.cmd_rx.try_recv(),
-        Err(TryRecvError::Empty)
-    ));
-}
-
-#[test]
-fn in_flight_selection_uses_latest_pending_target() {
-    let mut harness = make_app();
-    harness
-        .app
-        .all_pastes
-        .push(test_summary("beta", "Beta", None, 4));
-    harness
-        .app
-        .all_pastes
-        .push(test_summary("gamma", "Gamma", None, 4));
-    harness.app.pastes = harness.app.all_pastes.clone().into();
-    harness.app.save_status = SaveStatus::Saving;
-    harness.app.save_in_flight = true;
-    assert!(harness.app.select_paste("beta".to_string()));
-    assert_eq!(harness.app.pending_selection_id.as_deref(), Some("beta"));
-    assert!(harness.app.select_paste("gamma".to_string()));
-    assert_eq!(harness.app.pending_selection_id.as_deref(), Some("gamma"));
-    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
-
-    let mut saved = Paste::new("content".to_string(), "Alpha".to_string());
-    saved.id = "alpha".to_string();
-    harness
-        .app
-        .apply_event(CoreEvent::PasteSaved { paste: saved });
-
-    assert!(harness.app.pending_selection_id.is_none());
-    assert_eq!(harness.app.selected_id.as_deref(), Some("gamma"));
-    match recv_cmd(&harness.cmd_rx) {
-        CoreCmd::GetPaste { id, .. } => assert_eq!(id, "gamma"),
-        other => panic!("unexpected command: {:?}", other),
-    }
-}
-
-#[test]
-fn paste_created_without_unsaved_state_selects_inline_without_get_roundtrip() {
-    let mut harness = make_app();
-
-    let mut created = Paste::new("new-content".to_string(), "new-note".to_string());
-    created.id = "new-id".to_string();
-    harness
-        .app
-        .apply_event(CoreEvent::PasteCreated { paste: created });
-
-    assert_eq!(harness.app.selected_id.as_deref(), Some("new-id"));
-    assert_eq!(harness.app.active_snapshot(), "new-content");
-    assert_eq!(
-        harness
-            .app
-            .selected_paste
-            .as_ref()
-            .map(|paste| paste.id.as_str()),
-        Some("new-id")
-    );
-    assert!(matches!(
-        harness.cmd_rx.try_recv(),
-        Err(TryRecvError::Empty)
-    ));
-}
-
-#[test]
-fn paste_created_while_dirty_preserves_current_buffers_until_switch_completes() {
-    let mut harness = make_app();
-    set_active_content(&mut harness.app, "edited-old");
-    harness.app.save_status = SaveStatus::Dirty;
-    harness.app.last_edit_at = Some(Instant::now());
-
-    let mut created = Paste::new("new-content".to_string(), "new-note".to_string());
-    created.id = "new-id".to_string();
-    harness
-        .app
-        .apply_event(CoreEvent::PasteCreated { paste: created });
-
-    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
-    assert_eq!(harness.app.pending_selection_id.as_deref(), Some("new-id"));
-    assert_eq!(harness.app.active_snapshot(), "edited-old");
-    assert!(matches!(harness.app.save_status, SaveStatus::Saving));
-    assert!(harness.app.save_in_flight);
-
-    match recv_cmd(&harness.cmd_rx) {
-        CoreCmd::UpdatePasteVirtual { id, content, .. } => {
-            assert_eq!(id, "alpha");
-            assert_eq!(content.to_string(), "edited-old");
-        }
-        other => panic!("unexpected command: {:?}", other),
-    }
-
-    let mut saved = Paste::new("edited-old".to_string(), "Alpha".to_string());
-    saved.id = "alpha".to_string();
-    harness
-        .app
-        .apply_event(CoreEvent::PasteSaved { paste: saved });
-
-    assert!(harness.app.pending_selection_id.is_none());
-    assert_eq!(harness.app.selected_id.as_deref(), Some("new-id"));
-    match recv_cmd(&harness.cmd_rx) {
-        CoreCmd::GetPaste { id, .. } => assert_eq!(id, "new-id"),
-        other => panic!("unexpected command: {:?}", other),
     }
 }
 
@@ -768,153 +709,6 @@ fn metadata_ack_outcomes_depend_on_local_draft_divergence() {
 }
 
 #[test]
-fn selection_switch_paths_keep_current_selection_when_new_lock_acquire_fails() {
-    #[derive(Clone, Copy)]
-    enum SwitchPath {
-        SelectLoadedPaste,
-        SelectPaste,
-    }
-
-    let paths = [SwitchPath::SelectLoadedPaste, SwitchPath::SelectPaste];
-    for path in paths {
-        let mut harness = make_app();
-        let baseline_selected_id = harness.app.selected_id.clone().expect("selected id");
-        let baseline_selected_content = harness.app.active_snapshot();
-        let baseline_selected_paste_id = harness
-            .app
-            .selected_paste
-            .as_ref()
-            .map(|paste| paste.id.clone())
-            .expect("selected paste");
-        harness
-            .app
-            .all_pastes
-            .push(test_summary("beta", "Beta", None, 12));
-        harness.app.pastes = harness.app.all_pastes.clone().into();
-
-        if matches!(path, SwitchPath::SelectPaste) {
-            harness
-                .app
-                .locks
-                .acquire("alpha", &harness.app.lock_owner_id)
-                .expect("acquire selected alpha lock");
-        }
-
-        let locks = harness.app.locks.clone();
-        let _mutation_guard = locks.begin_mutation("beta").expect("start mutation guard");
-
-        match path {
-            SwitchPath::SelectLoadedPaste => {
-                let mut beta = Paste::new("beta-content".to_string(), "Beta".to_string());
-                beta.id = "beta".to_string();
-                harness.app.select_loaded_paste(beta);
-            }
-            SwitchPath::SelectPaste => {
-                assert!(
-                    !harness.app.select_paste("beta".to_string()),
-                    "lock acquisition failure should reject switching selection"
-                );
-                assert!(matches!(
-                    harness.cmd_rx.try_recv(),
-                    Err(TryRecvError::Empty)
-                ));
-            }
-        }
-
-        assert_eq!(
-            harness.app.selected_id.as_deref(),
-            Some(baseline_selected_id.as_str())
-        );
-        assert_eq!(
-            harness.app.active_snapshot(),
-            baseline_selected_content.as_str()
-        );
-        assert_eq!(
-            harness
-                .app
-                .selected_paste
-                .as_ref()
-                .map(|paste| paste.id.as_str()),
-            Some(baseline_selected_paste_id.as_str())
-        );
-        if matches!(path, SwitchPath::SelectPaste) {
-            assert!(
-                locks.is_locked("alpha").expect("alpha lock state"),
-                "existing selection lock should remain held"
-            );
-        }
-        assert_eq!(
-            harness
-                .app
-                .status
-                .as_ref()
-                .map(|status| status.text.as_str()),
-            Some("Lock acquire failed; close and reopen the paste.")
-        );
-    }
-}
-
-#[test]
-fn select_paste_rolls_back_pending_when_metadata_dispatch_fails_with_content_in_flight() {
-    let TestHarness {
-        _dir: _guard,
-        _highlight_requests,
-        mut app,
-        cmd_rx,
-    } = make_app();
-    drop(cmd_rx);
-
-    app.all_pastes.push(test_summary("beta", "Beta", None, 4));
-    app.pastes = app.all_pastes.clone().into();
-    app.metadata_dirty = true;
-    app.edit_name = "Alpha renamed".to_string();
-    app.save_status = SaveStatus::Dirty;
-    app.save_in_flight = true;
-    app.last_edit_at = Some(Instant::now());
-
-    assert!(!app.select_paste("beta".to_string()));
-    assert_eq!(app.selected_id.as_deref(), Some("alpha"));
-    assert!(app.pending_selection_id.is_none());
-    assert!(matches!(app.save_status, SaveStatus::Dirty));
-    assert!(!app.save_in_flight);
-    assert!(app.metadata_dirty);
-    assert!(!app.metadata_save_in_flight);
-    assert_eq!(
-        app.status.as_ref().map(|status| status.text.as_str()),
-        Some("Metadata save failed: backend unavailable.")
-    );
-}
-
-#[test]
-fn save_error_clears_pending_selection_and_keeps_current_selection() {
-    let mut harness = make_app();
-    harness
-        .app
-        .all_pastes
-        .push(test_summary("beta", "Beta", None, 4));
-    harness.app.pastes = harness.app.all_pastes.clone().into();
-    set_active_content(&mut harness.app, "edited");
-    harness.app.save_status = SaveStatus::Dirty;
-    harness.app.last_edit_at = Some(Instant::now());
-
-    assert!(harness.app.select_paste("beta".to_string()));
-    let _ = recv_cmd(&harness.cmd_rx);
-    assert_eq!(harness.app.pending_selection_id.as_deref(), Some("beta"));
-
-    harness.app.apply_event(CoreEvent::Error {
-        source: CoreErrorSource::SaveContent,
-        message: "Update failed: injected".to_string(),
-    });
-
-    assert!(harness.app.pending_selection_id.is_none());
-    assert_eq!(harness.app.selected_id.as_deref(), Some("alpha"));
-    assert!(matches!(
-        harness.cmd_rx.try_recv(),
-        Err(TryRecvError::Empty)
-    ));
-}
-
-#[test]
 fn save_dispatch_send_failure_restores_dirty_state_for_manual_and_autosave_paths() {
     struct SaveFailureCase<'a> {
         content: &'a str,
@@ -957,7 +751,7 @@ fn save_dispatch_send_failure_restores_dirty_state_for_manual_and_autosave_paths
 
         assert!(matches!(app.save_status, SaveStatus::Dirty));
         assert!(!app.save_in_flight);
-        assert!(app.last_edit_at.is_some());
+        assert!(app.last_edit_at.is_none());
         assert_eq!(
             app.status.as_ref().map(|status| status.text.as_str()),
             Some(case.expected_status)

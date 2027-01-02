@@ -42,6 +42,47 @@ impl RopeBuffer {
         }
     }
 
+    /// Find the next or previous extended grapheme boundary without flattening
+    /// the rope. Graphemes can span chunks, including pairs of regional indicators.
+    ///
+    /// # Arguments
+    /// - `index`: Character offset, clamped to the buffer.
+    /// - `forward`: Advance when true and retreat otherwise.
+    ///
+    /// # Returns
+    /// The adjacent grapheme boundary or the nearest document edge.
+    ///
+    /// # Panics
+    /// Only if the rope chunk covering the cursor is inconsistent with its byte index.
+    pub(crate) fn grapheme_boundary(&self, index: usize, forward: bool) -> usize {
+        use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
+        let rope = &self.rope;
+        let byte = rope.char_to_byte(index.min(self.len_chars()));
+        let mut cursor = GraphemeCursor::new(byte, rope.len_bytes(), true);
+        let mut pos = byte;
+        loop {
+            let (chunk, start, _, _) = rope.chunk_at_byte(pos);
+            let boundary = if forward {
+                cursor.next_boundary(chunk, start)
+            } else {
+                cursor.prev_boundary(chunk, start)
+            };
+            match boundary {
+                Ok(Some(end)) => return rope.byte_to_char(end),
+                Ok(None) => return if forward { self.len_chars() } else { 0 },
+                Err(GraphemeIncomplete::PrevChunk) => pos = start.saturating_sub(1),
+                Err(GraphemeIncomplete::NextChunk) => pos = start + chunk.len(),
+                Err(GraphemeIncomplete::PreContext(end)) => {
+                    let (prior, offset, _, _) = rope.chunk_at_byte(end - 1);
+                    cursor.provide_context(&prior[..end - offset], offset);
+                }
+                Err(GraphemeIncomplete::InvalidOffset) => {
+                    unreachable!("chunk must cover the cursor")
+                }
+            }
+        }
+    }
+
     /// Returns a borrowed rope handle.
     ///
     /// # Returns
@@ -190,25 +231,6 @@ impl RopeBuffer {
         self.rope.slice(start..end).to_string()
     }
 
-    /// Writes a UTF-8 snapshot for the given char range into `out`.
-    ///
-    /// # Arguments
-    /// - `range`: Global char range to read.
-    /// - `out`: Destination string that is cleared before writing.
-    pub(crate) fn slice_chars_into(&self, range: Range<usize>, out: &mut String) {
-        out.clear();
-        let start = range.start.min(self.char_len);
-        let end = range.end.min(self.char_len);
-        if start >= end {
-            return;
-        }
-        let slice = self.rope.slice(start..end);
-        out.reserve(slice.len_bytes());
-        for chunk in slice.chunks() {
-            out.push_str(chunk);
-        }
-    }
-
     /// Replace a char range with new text.
     ///
     /// # Arguments
@@ -273,6 +295,12 @@ mod tests {
         assert_eq!(idx, 2);
         let (line, col) = buf.char_to_line_col(idx);
         assert_eq!((line, col), (0, 2));
+
+        // A single cluster can span more than one rope chunk in either direction.
+        let buf = RopeBuffer::new(&format!("ab{}c", "\u{0301}".repeat(1200)));
+        assert!(buf.rope().chunks().count() > 1);
+        assert_eq!(buf.grapheme_boundary(1, true), 1202);
+        assert_eq!(buf.grapheme_boundary(1202, false), 1);
     }
 
     #[test]
@@ -304,13 +332,12 @@ mod tests {
     }
 
     #[test]
-    fn slice_chars_into_overwrites_existing_buffer() {
-        let buf = RopeBuffer::new("alpha\nbeta\ngamma");
-        let mut out = String::from("stale");
-        buf.slice_chars_into(6..10, &mut out);
-        assert_eq!(out, "beta");
-        buf.slice_chars_into(0..5, &mut out);
-        assert_eq!(out, "alpha");
+    fn slice_chars_returns_clamped_owned_text() {
+        let buf = RopeBuffer::new("alpha\nbéta\ngamma");
+        assert_eq!(buf.slice_chars(6..10), "béta");
+        assert_eq!(buf.slice_chars(0..5), "alpha");
+        assert_eq!(buf.slice_chars(11..usize::MAX), "gamma");
+        assert_eq!(buf.slice_chars(6..6), "");
     }
 
     #[test]

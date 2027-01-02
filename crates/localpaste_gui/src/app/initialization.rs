@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Displays a startup error for desktop launches without a visible console.
+fn show_startup_error(error: &localpaste_core::AppError) {
+    tracing::error!(%error, "LocalPaste startup failed");
+    rfd::MessageDialog::new()
+        .set_title("LocalPaste could not start")
+        .set_level(rfd::MessageLevel::Error)
+        .set_description(error.to_string())
+        .show();
+}
+
 impl LocalPasteApp {
     /// Construct a new app instance from the current environment config.
     ///
@@ -15,20 +25,25 @@ impl LocalPasteApp {
     /// Returns an error if the database path is invalid or the underlying store
     /// cannot be opened.
     pub(crate) fn new() -> Result<Self, localpaste_core::AppError> {
-        let config = Config::from_env();
-        let db = Database::new(&config.db_path)?;
+        Self::start().inspect_err(show_startup_error)
+    }
+
+    fn start() -> Result<Self, localpaste_core::AppError> {
+        let mut config = Config::from_env().map_err(localpaste_core::AppError::StorageMessage)?;
+        let db = config.open_runtime_database()?;
         let version_history_limit = db.paste_version_retention_limit();
         info!("native GUI opened database at {}", config.db_path);
 
         let locks = Arc::new(PasteLockManager::default());
         let server_db = db.share()?;
+        let discovery = db
+            .owned_directory()
+            .map(|dir| dir.join(localpaste_core::API_ADDR_FILE_NAME));
         let state = AppState::with_locks(config.clone(), server_db, locks.clone());
         let allow_public = localpaste_core::config::env_flag_enabled("ALLOW_PUBLIC_ACCESS");
         if allow_public {
             warn!("Public access enabled - server will accept requests from any origin");
         }
-        let server = EmbeddedServer::start(state, allow_public)?;
-
         let lock_owner_id = crate::lock_owner::next_lock_owner_id("gui");
         let backend = spawn_backend_with_locks_and_owner(
             db,
@@ -36,6 +51,28 @@ impl LocalPasteApp {
             locks.clone(),
             lock_owner_id.clone(),
         );
+        let api_refresh = Arc::new(api_refresh::ApiRefresh::default());
+        let notify = api_refresh.clone();
+        let query_generation = backend.query_generation();
+        let server = EmbeddedServer::start_with_mutation_callback(state, allow_public, move || {
+            query_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            notify.notify();
+        })
+        .inspect_err(|error| {
+            warn!("Embedded API unavailable, continuing with local editing: {error}");
+            // A previous process may have exited without unpublishing its endpoint.
+            if let Some(path) = discovery {
+                if let Err(err) = std::fs::remove_file(&path) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        warn!(
+                            "Cannot clear stale API address at {}: {err}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        })
+        .ok();
         let highlight_worker = spawn_highlight_worker();
 
         let mut app = Self::from_resources(
@@ -47,6 +84,7 @@ impl LocalPasteApp {
             lock_owner_id,
             server,
         );
+        app.api_refresh = api_refresh;
         app.perf_log_enabled = env_flag_enabled("LOCALPASTE_EDITOR_PERF_LOG");
         app.editor_input_trace_enabled = env_flag_enabled("LOCALPASTE_EDITOR_INPUT_TRACE");
         app.highlight_trace_enabled = env_flag_enabled("LOCALPASTE_HIGHLIGHT_TRACE");
@@ -66,7 +104,7 @@ impl LocalPasteApp {
     /// - `highlight_worker`: Existing syntax-highlighting worker.
     /// - `locks`: Shared edit-lock manager.
     /// - `lock_owner_id`: Owner used by this app's backend and edit locks.
-    /// - `server`: Existing embedded API server.
+    /// - `server`: Bound API server, or local editing only if startup failed.
     ///
     /// # Returns
     /// App state without environment reads, probe setup, or initial requests.
@@ -77,10 +115,8 @@ impl LocalPasteApp {
         highlight_worker: HighlightWorker,
         locks: Arc<PasteLockManager>,
         lock_owner_id: LockOwnerId,
-        server: EmbeddedServer,
+        server: Option<EmbeddedServer>,
     ) -> Self {
-        let server_addr = server.addr();
-        let server_used_fallback = server.used_fallback();
         Self {
             backend,
             all_pastes: Vec::new(),
@@ -91,6 +127,7 @@ impl LocalPasteApp {
             edit_language: None,
             edit_language_is_manual: false,
             edit_tags: String::new(),
+            focused_tags_epoch: None,
             metadata_dirty: false,
             metadata_save_in_flight: false,
             metadata_save_request: None,
@@ -109,9 +146,10 @@ impl LocalPasteApp {
             command_palette_open: false,
             command_palette_query: String::new(),
             command_palette_selected: 0,
+            command_palette_highlight: None,
             paste_picker_open: false,
             paste_picker_query: String::new(),
-            paste_picker_selected: 0,
+            paste_picker_selected_id: None,
             paste_picker_scroll_reset_pending: false,
             paste_picker_select_query: false,
             paste_picker_scope: SearchScope::All,
@@ -128,16 +166,18 @@ impl LocalPasteApp {
             sidebar_revealed_id: None,
             sidebar_rows_filter: None,
             sidebar_revealed_filter: None,
-            pending_picker_open: None,
+            create_request_id: 0,
+            pending_editor_open: None,
             pending_picker_selection_pin: None,
             picker_selection_pin: None,
             pending_delete_id: None,
-            picker_delete_transition: None,
+            selected_delete_transition: None,
             clipboard_outgoing: None,
             active_buffer_epoch: 0,
             virtual_editor_buffer: RopeBuffer::new(""),
             virtual_editor_state: VirtualEditorState::default(),
             virtual_editor_history: VirtualEditorHistory::default(),
+            closed_histories: VecDeque::new(),
             virtual_layout: WrapLayoutCache::default(),
             virtual_galley_cache: VirtualGalleyCache::default(),
             virtual_line_scratch: String::new(),
@@ -145,6 +185,7 @@ impl LocalPasteApp {
             virtual_drag_active: false,
             virtual_pointer_press_modifiers: None,
             native_modifiers: egui::Modifiers::NONE,
+            close_has_native_input: false,
             virtual_viewport_height: 0.0,
             virtual_line_height: 1.0,
             virtual_wrap_width: 0.0,
@@ -165,17 +206,24 @@ impl LocalPasteApp {
             db_path: config.db_path.clone(),
             locks,
             lock_owner_id,
-            _server: server,
-            server_addr,
-            server_used_fallback,
+            server,
             status: None,
             toasts: VecDeque::with_capacity(TOAST_LIMIT),
             pending_undo_restore_tokens: HashSet::new(),
             export_result_rx: None,
+            backup_pending: false,
             save_status: SaveStatus::Saved,
             last_edit_at: None,
+            metadata_edit_at: None,
+            metadata_save_generation: 0,
+            save_failed: false,
+            confirmation: None,
+            resume_editor_epoch: None,
             save_in_flight: false,
             save_request_revision: None,
+            queued_save: None,
+            backend_recovery_text: String::new(),
+            backend_recovery_copied: false,
             autosave_delay: Duration::from_millis(config.auto_save_interval),
             shortcut_help_open: false,
             shortcut_help_query: String::new(),
@@ -190,6 +238,10 @@ impl LocalPasteApp {
             window_shown_once: false,
             window_checked: false,
             last_refresh_at: Instant::now(),
+            list_refresh_sent_at: None,
+            list_refresh_pending: false,
+            api_refresh: Arc::new(api_refresh::ApiRefresh::default()),
+            refreshed_query_generation: None,
             backend_event_poll_until: None,
             query_perf: QueryPerfCounters::default(),
             perf_log_enabled: false,
@@ -200,10 +252,7 @@ impl LocalPasteApp {
             last_virtual_click_at: None,
             last_virtual_click_pos: None,
             last_virtual_click_count: 0,
-            paste_as_new_pending_frames: 0,
-            paste_as_new_clipboard_requested_at: None,
-            canceled_paste_request_at: None,
-            pending_editor_paste: None,
+            paste_as_new_intent: super::PasteAsNewIntent::Idle,
             editor_input_trace_enabled: false,
             highlight_trace_enabled: false,
             nav_probe: None,

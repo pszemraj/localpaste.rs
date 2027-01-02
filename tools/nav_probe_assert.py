@@ -11,6 +11,8 @@ import sys
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from nav_probe_common import read_frames, select_scenarios
+
 WINDOWS_SEND_KEY_NAMES = (
     "LEFT",
     "RIGHT",
@@ -243,30 +245,6 @@ def load_json_file(path: Path, label: str) -> Any:
     return None
 
 
-def load_ndjson_frames(path: Path) -> list[dict[str, Any]] | None:
-    """Load NDJSON probe frames, printing an error and returning None on a read or parse failure."""
-    try:
-        lines = path.read_text("utf-8").splitlines()
-    except OSError as exc:
-        print(f"failed to read navigation probe log {path}: {exc}", file=sys.stderr)
-        return None
-
-    frames = []
-    for line_no, line in enumerate(lines, start=1):
-        if not line.strip():
-            continue
-        try:
-            frames.append(json.loads(line))
-        except json.JSONDecodeError as exc:
-            print(
-                "invalid navigation probe NDJSON at "
-                f"{path}:{line_no}:{exc.colno}: {exc.msg}",
-                file=sys.stderr,
-            )
-            return None
-    return frames
-
-
 def windows_send_key_name(chord: str) -> str | None:
     """Return the key name inside a supported Windows SendKeys chord, or None if unsupported."""
     match = WINDOWS_SEND_KEY_RE.fullmatch(chord)
@@ -379,7 +357,7 @@ def validate_manifest(manifest: Any) -> list[str]:
     if manifest.get("assert_enabled") is not True:
         failures.append("manifest.assert_enabled must be true")
     shutdown_mode = manifest.get("shutdown_mode")
-    if shutdown_mode is not None and shutdown_mode not in {"Kill", "CloseMainWindow"}:
+    if shutdown_mode is not None and shutdown_mode not in ("Kill", "CloseMainWindow"):
         failures.append("manifest.shutdown_mode must be 'Kill' or 'CloseMainWindow'")
     key_delay_ms = manifest.get("key_delay_ms")
     if key_delay_ms is not None and (not isinstance(key_delay_ms, int) or key_delay_ms < 0):
@@ -435,7 +413,7 @@ def validate_manifest(manifest: Any) -> list[str]:
     completed_runs = manifest.get("completed_runs")
     if not isinstance(completed_runs, list):
         failures.append("manifest.completed_runs must be a list")
-    else:
+    elif not failures:
         expected = {
             (
                 run.get("scenario_id"),
@@ -453,171 +431,85 @@ def validate_manifest(manifest: Any) -> list[str]:
             )
             for run in completed_runs
             if isinstance(run, dict)
+            and isinstance(run.get("scenario_id"), str)
+            and isinstance(run.get("log_scenario_id"), str)
+            and isinstance(run.get("repeat_index"), int)
         }
         if len(completed_runs) != len(runs) or actual != expected:
             failures.append("manifest.completed_runs must exactly match manifest.runs")
     return failures
 
 
-def windows_manifest_expected_scenarios(
+def validate_manifest_selection(
     manifest: dict[str, Any],
-    spec: dict[str, Any],
-) -> tuple[list[str], list[str]]:
-    """Return the Windows scenario ids a manifest selects, plus failures for unknown ids."""
-    failures = []
-    only_raw = manifest.get("only", [])
-    only = set(only_raw) if isinstance(only_raw, list) else set()
-    expected = []
-    known_windows = set()
-    for scenario in spec.get("scenarios", []):
-        scenario_id = scenario.get("id")
-        if not isinstance(scenario_id, str):
-            continue
-        if "windows" not in scenario.get("platforms", []):
-            continue
-        if not scenario.get("driver", {}).get("windows"):
-            continue
-        known_windows.add(scenario_id)
-        if only and scenario_id not in only:
-            continue
-        if manifest.get("ctrl_only") is True and not scenario_id.startswith("ctrl_"):
-            continue
-        expected.append(scenario_id)
-    unknown_only = only - known_windows
-    for scenario_id in sorted(unknown_only):
-        failures.append(f"manifest.only references unknown Windows scenario {scenario_id!r}")
-    return expected, failures
-
-
-def validate_manifest_selection(manifest: Any, spec: dict[str, Any]) -> list[str]:
-    """Return failures when manifest runs do not exactly cover the selected Windows scenarios."""
-    failures = []
-    if not isinstance(manifest, dict):
-        return failures
-    # Older manifests did not record the explicit -Only filter. Keep them
-    # readable, but require complete selection proofs for new manifests.
-    if "only" not in manifest:
-        return failures
-    repeat_count = manifest.get("repeat_count")
-    runs = manifest.get("runs")
-    if not isinstance(repeat_count, int) or not isinstance(runs, list):
-        return failures
-    expected_ids, expected_failures = windows_manifest_expected_scenarios(manifest, spec)
-    failures.extend(expected_failures)
-    expected = set(expected_ids)
-    if not expected:
-        failures.append("manifest selection matched no Windows spec scenarios")
-        return failures
-    actual = {
-        run.get("scenario_id")
-        for run in runs
-        if isinstance(run, dict) and isinstance(run.get("scenario_id"), str)
-    }
-    missing = expected - actual
-    unexpected = actual - expected
-    if missing:
-        failures.append(
-            "manifest.runs missing selected Windows scenarios: "
-            + ", ".join(sorted(missing))
-        )
-    if unexpected:
-        failures.append(
-            "manifest.runs contains unselected Windows scenarios: "
-            + ", ".join(sorted(unexpected))
-        )
-    if len(actual) != len(expected):
-        failures.append(
-            f"manifest scenario coverage expected {len(expected)} scenarios, got {len(actual)}"
-        )
-    for repeat_index in range(1, repeat_count + 1):
-        repeated = {
-            run.get("scenario_id")
-            for run in runs
-            if isinstance(run, dict) and run.get("repeat_index") == repeat_index
-        }
-        if repeated != expected:
-            repeat_parts = []
-            repeat_missing = expected - repeated
-            repeat_unexpected = repeated - expected
-            if repeat_missing:
-                repeat_parts.append("missing " + ", ".join(sorted(repeat_missing)))
-            if repeat_unexpected:
-                repeat_parts.append("unexpected " + ", ".join(sorted(repeat_unexpected)))
-            detail = "; ".join(repeat_parts) if repeat_parts else "scenario set mismatch"
-            failures.append(
-                f"manifest repeat {repeat_index} does not exactly cover selected Windows scenarios: {detail}"
-            )
-    return failures
-
-
-def validate_manifest_requirements(
-    manifest: Any,
     spec: dict[str, Any],
     *,
     require_full_windows_ctrl: bool,
     min_repeat_count: int | None,
 ) -> list[str]:
-    """Return failures when the manifest misses the requested repeat count or full ctrl coverage."""
+    """Check the requested scenarios, their coverage per repeat, and optional proof limits."""
     failures = []
-    if not isinstance(manifest, dict):
-        return failures
-    repeat_count = manifest.get("repeat_count")
+    repeat_count = manifest["repeat_count"]
     if min_repeat_count is not None:
         if min_repeat_count < 1:
             failures.append("--min-repeat-count must be at least 1")
-        elif not isinstance(repeat_count, int) or repeat_count < min_repeat_count:
+        elif repeat_count < min_repeat_count:
             failures.append(
                 f"manifest.repeat_count must be at least {min_repeat_count} for this proof"
             )
-    if not require_full_windows_ctrl:
+
+    only = set(manifest.get("only") or ())
+    ctrl_only = manifest.get("ctrl_only") is True
+    if require_full_windows_ctrl:
+        if not ctrl_only:
+            failures.append("--require-full-windows-ctrl requires manifest.ctrl_only to be true")
+        if only:
+            failures.append("--require-full-windows-ctrl requires manifest.only to be empty")
+        ctrl_only = True
+        only = set()
+    elif "only" not in manifest:
+        # Older manifests did not record the requested selection.
         return failures
 
-    only = manifest.get("only", [])
-    if manifest.get("platform") != "windows":
-        failures.append("--require-full-windows-ctrl requires a Windows manifest")
-    if manifest.get("ctrl_only") is not True:
-        failures.append("--require-full-windows-ctrl requires manifest.ctrl_only to be true")
+    known_windows = set(windows_scenario_ids(spec))
+    expected = {scenario_id for scenario_id in known_windows
+                if not ctrl_only or scenario_id.startswith("ctrl_")}
     if only:
-        failures.append("--require-full-windows-ctrl requires manifest.only to be empty")
-
-    expected = set(windows_scenario_ids(spec, ctrl_only=True))
+        for scenario_id in sorted(only - expected):
+            failures.append(
+                f"manifest.only references unknown Windows scenario for this selection: {scenario_id!r}"
+            )
+        expected &= only
     if not expected:
-        failures.append("--require-full-windows-ctrl found no Windows ctrl scenarios in spec")
+        failures.append("manifest selection matched no Windows spec scenarios")
         return failures
-    actual = {
-        run.get("scenario_id")
-        for run in manifest.get("runs", [])
-        if isinstance(run, dict) and isinstance(run.get("scenario_id"), str)
-    }
-    missing = expected - actual
-    unexpected = actual - expected
-    if missing:
-        failures.append(
-            "full Windows ctrl proof is missing scenarios: " + ", ".join(sorted(missing))
-        )
-    if unexpected:
-        failures.append(
-            "full Windows ctrl proof includes non-ctrl/unexpected scenarios: "
-            + ", ".join(sorted(unexpected))
-        )
+
+    by_repeat = {}
+    for run in manifest["runs"]:
+        by_repeat.setdefault(run["repeat_index"], set()).add(run["scenario_id"])
+    for repeat_index in range(1, repeat_count + 1):
+        actual = by_repeat.get(repeat_index, set())
+        if actual != expected:
+            details = []
+            if missing := expected - actual:
+                details.append("missing " + ", ".join(sorted(missing)))
+            if unexpected := actual - expected:
+                details.append("unexpected " + ", ".join(sorted(unexpected)))
+            failures.append(
+                f"manifest repeat {repeat_index} does not exactly cover selected Windows scenarios: "
+                + "; ".join(details)
+            )
     return failures
 
 
-def windows_scenario_ids(spec: dict[str, Any], ctrl_only: bool = False) -> list[str]:
-    """Return the ids of spec scenarios with a Windows driver, optionally only the ctrl_ ones."""
-    scenario_ids = []
-    for scenario in spec.get("scenarios", []):
-        scenario_id = scenario.get("id")
-        if not isinstance(scenario_id, str):
-            continue
-        if "windows" not in scenario.get("platforms", []):
-            continue
-        if not scenario.get("driver", {}).get("windows"):
-            continue
-        if ctrl_only and not scenario_id.startswith("ctrl_"):
-            continue
-        scenario_ids.append(scenario_id)
-    return scenario_ids
+def windows_scenario_ids(spec: dict[str, Any]) -> list[str]:
+    """Return the ids of spec scenarios with a Windows driver."""
+    return [
+        scenario["id"] for scenario in spec.get("scenarios", [])
+        if isinstance(scenario.get("id"), str)
+        and "windows" in scenario.get("platforms", [])
+        and scenario.get("driver", {}).get("windows")
+    ]
 
 
 def synthetic_windows_manifest(
@@ -656,94 +548,73 @@ def synthetic_windows_manifest(
 def self_test_manifest_selection(spec: dict[str, Any]) -> list[str]:
     """Check that manifest validation rejects incomplete synthetic manifests."""
     failures = []
-    ctrl_ids = windows_scenario_ids(spec, ctrl_only=True)
     all_ids = windows_scenario_ids(spec)
+    ctrl_ids = [scenario_id for scenario_id in all_ids if scenario_id.startswith("ctrl_")]
     if not ctrl_ids:
         return ["self-test expected at least one Windows ctrl scenario"]
     complete = synthetic_windows_manifest(ctrl_ids, 2, ctrl_only=True)
-    complete_failures = validate_manifest_selection(complete, spec)
-    if complete_failures:
-        failures.append(
-            "complete ctrl-only manifest should pass selection validation: "
-            + "; ".join(complete_failures)
-        )
-    complete_requirement_failures = validate_manifest_requirements(
-        complete,
-        spec,
-        require_full_windows_ctrl=True,
-        min_repeat_count=2,
-    )
-    if complete_requirement_failures:
-        failures.append(
-            "complete ctrl-only manifest should pass strict proof requirements: "
-            + "; ".join(complete_requirement_failures)
-        )
-
-    missing = synthetic_windows_manifest(ctrl_ids, 2, ctrl_only=True)
-    missing["runs"] = missing["runs"][:-1]
-    missing_failures = validate_manifest_selection(missing, spec)
-    if not missing_failures or ctrl_ids[-1] not in "\n".join(missing_failures):
-        failures.append("missing ctrl scenario was not reported by manifest selection validation")
-
+    missing = {**complete, "runs": complete["runs"][:-1]}
     too_few_repeats = synthetic_windows_manifest(ctrl_ids, 1, ctrl_only=True)
-    repeat_failures = validate_manifest_requirements(
-        too_few_repeats,
-        spec,
-        require_full_windows_ctrl=True,
-        min_repeat_count=2,
-    )
-    if not repeat_failures or "repeat_count" not in "\n".join(repeat_failures):
-        failures.append("too-low repeat count was not reported by strict proof requirements")
+    unknown = synthetic_windows_manifest([], 1, ctrl_only=False, only=["__missing__"])
+    cases = [
+        ("complete selection", complete, False, None, None),
+        ("complete strict proof", complete, True, 2, None),
+        ("missing scenario", missing, False, None, f"missing {ctrl_ids[-1]}"),
+        ("too few repeats", too_few_repeats, True, 2, "repeat_count"),
+        ("unknown filter", unknown, False, None, "__missing__"),
+    ]
 
-    unexpected_ids = list(ctrl_ids)
     non_ctrl_ids = [scenario_id for scenario_id in all_ids if not scenario_id.startswith("ctrl_")]
     if non_ctrl_ids:
-        unexpected_ids.append(non_ctrl_ids[0])
-        unexpected = synthetic_windows_manifest(unexpected_ids, 1, ctrl_only=True)
-        unexpected_failures = validate_manifest_selection(unexpected, spec)
-        if not unexpected_failures or non_ctrl_ids[0] not in "\n".join(unexpected_failures):
-            failures.append(
-                "unexpected non-ctrl scenario was not reported by manifest selection validation"
-            )
-        unexpected_requirement_failures = validate_manifest_requirements(
-            unexpected,
-            spec,
-            require_full_windows_ctrl=True,
-            min_repeat_count=1,
+        extra = non_ctrl_ids[0]
+        unexpected = synthetic_windows_manifest([*ctrl_ids, extra], 1, ctrl_only=True)
+        cases.extend([
+            ("unexpected scenario", unexpected, False, None, f"unexpected {extra}"),
+            ("unexpected scenario in strict proof", unexpected, True, 1, f"unexpected {extra}"),
+        ])
+        wrong_filter = synthetic_windows_manifest([ctrl_ids[0]], 1, ctrl_only=True,
+                                                 only=[ctrl_ids[0], extra])
+        cases.append(("non-ctrl id in ctrl-only filter", wrong_filter, False, None, extra))
+    for description, manifest, strict, minimum, expected in cases:
+        errors = validate_manifest_selection(
+            manifest, spec, require_full_windows_ctrl=strict, min_repeat_count=minimum
         )
-        if (
-            not unexpected_requirement_failures
-            or non_ctrl_ids[0] not in "\n".join(unexpected_requirement_failures)
-        ):
-            failures.append(
-                "unexpected non-ctrl scenario was not reported by strict proof requirements"
-            )
-
-    unknown = synthetic_windows_manifest([], 1, ctrl_only=False, only=["__missing__"])
-    unknown_failures = validate_manifest_selection(unknown, spec)
-    if not unknown_failures or "__missing__" not in "\n".join(unknown_failures):
-        failures.append("unknown manifest.only scenario was not reported by selection validation")
+        if (expected is None and errors or expected is not None
+                and all(expected not in error for error in errors)):
+            failures.append(f"{description}: expected {expected!r}, got {errors!r}")
     return failures
 
 
-def manifest_path_candidates(raw_path: str, manifest_path: Path) -> list[Path]:
-    """Return de-duplicated local paths a manifest-recorded (possibly Windows) path may mean."""
-    candidates = [Path(raw_path)]
-    for name in {Path(raw_path).name, PureWindowsPath(raw_path).name}:
-        if name:
-            candidates.append(manifest_path.parent / name)
-    windows_parts = PureWindowsPath(raw_path).parts
-    for marker in ("docs", "target"):
-        if marker in windows_parts:
-            candidates.append(Path(*windows_parts[windows_parts.index(marker):]))
-    deduped = []
-    seen = set()
-    for candidate in candidates:
-        key = str(candidate)
-        if key not in seen:
-            deduped.append(candidate)
-            seen.add(key)
-    return deduped
+def self_test_unix_selection(spec_path: Path, platform_name: str) -> list[str]:
+    """Check clipboard opt-in, switch coverage and --only selections before launch."""
+    navigation = list(select_scenarios(spec_path, platform_name, False, False, set()))
+    paste = list(select_scenarios(spec_path, platform_name, False, True, set()))
+    if not navigation or any(scenario["paste"] for scenario in navigation):
+        return [f"default {platform_name} selection must contain only navigation cases"]
+    if not paste or any(not scenario["paste"] for scenario in paste):
+        return [f"{platform_name} --paste-only must contain only clipboard cases"]
+    missing = {(target, shifted) for target in ("editor", "unfocused") for shifted in (False, True)}
+    for scenario in paste:
+        config = scenario["paste"]
+        if not (config.get("switch_apps") or config.get("external_copy")):
+            continue
+        target = config.get("target")
+        if scenario["expect"].get("paste.before_editor_focused") is not (target == "editor"):
+            return [f"{scenario['id']}: pre-paste editor focus must match the switch target"]
+        key = scenario["keys"][0]
+        shifted = "shift" in (key["modifiers"] if platform_name == "macos" else key.split("+"))
+        missing.discard((target, shifted))
+    if missing:
+        return [f"{platform_name} missing app-switch paste cases (target, shifted): {sorted(missing)}"]
+    only = {paste[0]["id"]}
+    if list(select_scenarios(spec_path, platform_name, False, False, only)) != paste[:1]:
+        return [f"{platform_name} --only must be able to select one clipboard case"]
+    try:
+        next(select_scenarios(spec_path, platform_name, False, False, only | {"__missing__"}), None)
+    except ValueError as error:
+        if "__missing__" in str(error):
+            return []
+    return [f"{platform_name} --only must report unknown scenarios before yielding any cases"]
 
 
 def resolve_manifest_path(
@@ -758,7 +629,14 @@ def resolve_manifest_path(
     raw_path = manifest.get(key)
     if not isinstance(raw_path, str) or not raw_path.strip():
         return None, [f"manifest.{key} must be a non-empty string"]
-    candidates = manifest_path_candidates(raw_path, manifest_path)
+    recorded = Path(raw_path)
+    windows = PureWindowsPath(raw_path)
+    candidates = [recorded]
+    candidates.extend(manifest_path.parent / name for name in (windows.name, recorded.name) if name)
+    for marker in ("docs", "target"):
+        if marker in windows.parts:
+            candidates.append(Path(*windows.parts[windows.parts.index(marker):]))
+    candidates = list(dict.fromkeys(candidates))
     for candidate in candidates:
         if candidate.exists():
             return candidate, []
@@ -792,16 +670,32 @@ def assert_scenarios(
             failures.append(f"{scenario_id}: no frames for log scenario {log_scenario_id!r}")
             continue
         event_frame, state_frame = selected_frames(matching)
-        if scenario.get("driver", {}).get("macos", {}).get("paste"):
+        driver_key = "linux_x11" if host_platform == "linux" else host_platform
+        driver = scenario.get("driver", {}).get(driver_key, {})
+        if driver.get("paste"):
             results = [frame for frame in matching if frame.get("event") == "nav_probe_paste_result"]
             if not results:
                 failures.append(f"{scenario_id}: missing completed native paste result and restart check")
                 continue
             state_frame = results[-1]
-            paste_frames = [frame for frame in matching
-                            if any(event.get("kind") == "paste" for event in frame.get("raw_events", []))]
-            if paste_frames:
-                event_frame = paste_frames[-1]
+            before = state_frame["paste"].get("before_frame_index")
+            if before is None:
+                failures.append(f"{scenario_id}: missing pre-paste frame index")
+                continue
+            # Staging may remove Paste from the UI slice or replay it later.
+            # Count only native input between setup and the persisted result.
+            input_frames = [frame for frame in matching
+                            if frame.get("event") == "nav_probe_frame"
+                            and before < frame["frame_index"] <= state_frame["frame_index"]]
+            arrivals = sum(frame.get("native_paste_count", 0) for frame in input_frames)
+            expected_arrivals = len(driver["keys"])
+            if arrivals != expected_arrivals:
+                failures.append(f"{scenario_id}: expected {expected_arrivals} native paste events, got {arrivals}")
+            # The V marker carrying the chord can reach the UI one slice
+            # after its native payload, especially with immediate key release.
+            event_frame = next((frame for frame in reversed(input_frames)
+                                if any(event.get("key") == "V" and event.get("pressed")
+                                       for event in frame["raw_events"])), state_frame)
         if include_summary:
             summary_id = (
                 scenario_id
@@ -811,8 +705,8 @@ def assert_scenarios(
             summaries.append(scenario_summary(summary_id, event_frame, state_frame))
             if "paste" in state_frame:
                 paste = state_frame["paste"]
-                summaries.append(f"{summary_id}: pastes={paste['count']}, query={paste['query']!r}, "
-                                 f"restart_equal={paste['restart_equal']}, precondition={paste['precondition_failure']!r}")
+                summaries.append(f"{summary_id}: pastes={paste['count']}, query={paste.get('query')!r}, "
+                                 f"restart_equal={paste['restart_equal']}, precondition={paste.get('precondition_failure')!r}")
         if state_frame.get("paste", {}).get("precondition_failure"):
             failures.append(f"{scenario_id}: native precondition not reached: "
                             + state_frame["paste"]["precondition_failure"])
@@ -847,37 +741,50 @@ def assert_scenarios(
                 failures.append(
                     f"{scenario_id}: raw_events did not contain event subset {expected_event!r}; got {actual_events!r}"
                 )
-    if scenario_filter and not matched_scenarios:
-        requested = ", ".join(sorted(str(scenario_id) for scenario_id in scenario_filter))
+    unmatched = scenario_filter - matched_scenarios
+    if unmatched:
+        requested = ", ".join(sorted(str(scenario_id) for scenario_id in unmatched))
         failures.append(f"no spec scenarios matched selection: {requested}")
+    elif not matched_scenarios:
+        failures.append(f"no spec scenarios apply to {host_platform}")
     return failures, summaries
 
 
 def self_test_paste_results() -> list[str]:
     """Require a completed persisted result, including after teardown frames."""
-    scenario = {"id": "paste_test", "platforms": ["macos"],
-                "driver": {"macos": {"paste": {"mode": "insert"}}},
-                "expect": {"paste.count": 1, "paste.restart_equal": True}}
-    spec = {"scenarios": [scenario]}
-    native = {"scenario": "paste_test", "raw_events": []}
-    result = {"scenario": "paste_test", "event": "nav_probe_paste_result",
-              "paste": {"count": 1, "restart_equal": True, "precondition_failure": None}}
-    failures = []
+    native = {"scenario": "paste_test", "event": "nav_probe_frame", "frame_index": 2,
+              "raw_events": [], "native_paste_count": 2}
+    result = dict(native, event="nav_probe_paste_result",
+                  paste={"count": 1, "restart_equal": True, "before_frame_index": 1,
+                         "precondition_failure": None})
 
-    def check(frames: list[dict[str, Any]]) -> list[str]:
-        """Return the macOS paste-scenario failures for the given frames."""
-        return assert_scenarios(frames, spec, "macos", set(), {}, False)[0]
+    def check_platform(platform_name: str, driver_key: str) -> list[str]:
+        scenario = {"id": "paste_test", "platforms": [platform_name],
+                    "driver": {driver_key: {"keys": ["v", "v"], "paste": {"mode": "insert"}}},
+                    "expect": {"paste.count": 1, "paste.restart_equal": True}}
+        spec = {"scenarios": [scenario]}
+        failures = []
 
-    if not check([native]):
-        failures.append("paste self-test: native frames alone must not prove persistence")
-    if check([native, result, native]):
-        failures.append("paste self-test: teardown must not replace the completed result")
-    if not check([dict(result, paste=dict(result["paste"], restart_equal=False))]):
-        failures.append("paste self-test: a restart mismatch must fail")
-    blocked = dict(result, paste=dict(result["paste"], precondition_failure="no native selection state"))
-    if not check([blocked]):
-        failures.append("paste self-test: an unmet native precondition must fail")
-    return failures
+        def check(frames: list[dict[str, Any]]) -> list[str]:
+            return assert_scenarios(frames, spec, platform_name, set(), {}, False)[0]
+
+        if not check([native]):
+            failures.append(f"{platform_name} paste self-test: native frames alone must not prove persistence")
+        if check([native, result, dict(native, frame_index=3)]):
+            failures.append(f"{platform_name} paste self-test: teardown must not replace the completed result")
+        if not check([dict(native, frame_index=1), result]):
+            failures.append(f"{platform_name} paste self-test: setup events must not prove a paste")
+        for count in (1, 3):
+            if not check([dict(native, native_paste_count=count), result]):
+                failures.append(f"{platform_name} paste self-test: expected two native payloads, got {count}")
+        if not check([native, dict(result, paste=dict(result["paste"], restart_equal=False))]):
+            failures.append(f"{platform_name} paste self-test: a restart mismatch must fail")
+        blocked = dict(result, paste=dict(result["paste"], precondition_failure="no native selection state"))
+        if not check([native, blocked]):
+            failures.append(f"{platform_name} paste self-test: an unmet native precondition must fail")
+        return failures
+
+    return check_platform("macos", "macos") + check_platform("linux", "linux_x11")
 
 
 def main() -> int:
@@ -935,6 +842,13 @@ def main() -> int:
         help="Validate Windows send_keys against a nav_probe_run_windows.ps1 Send-NavChord switch",
     )
     args = parser.parse_args()
+    if args.require_full_windows_ctrl or args.min_repeat_count is not None:
+        if args.manifest is None or args.check_spec or args.self_test:
+            parser.error("Windows proof requirements need a --manifest assertion run")
+        if args.platform not in (None, "windows"):
+            parser.error("Windows proof requirements cannot override the platform to another OS")
+    if args.require_full_windows_ctrl and args.scenario:
+        parser.error("--require-full-windows-ctrl cannot be combined with --scenario")
     try:
         scenario_aliases = parse_scenario_aliases(args.scenario_alias)
     except ValueError as error:
@@ -952,6 +866,8 @@ def main() -> int:
         if args.self_test:
             failures.extend(self_test_manifest_selection(spec))
             failures.extend(self_test_paste_results())
+            for platform_name in ("linux", "macos"):
+                failures.extend(self_test_unix_selection(spec_path, platform_name))
         if failures:
             print("navigation probe validation failed:", file=sys.stderr)
             for failure in failures:
@@ -972,7 +888,7 @@ def main() -> int:
         if manifest is None:
             return 1
         manifest_failures = validate_manifest(manifest)
-        if not isinstance(manifest, dict):
+        if manifest_failures:
             print("navigation probe manifest validation failed:", file=sys.stderr)
             for failure in manifest_failures:
                 print(f"- {failure}", file=sys.stderr)
@@ -995,19 +911,25 @@ def main() -> int:
         log_path = args.log
         spec_path = args.spec
 
-    frames = load_ndjson_frames(log_path)
-    if frames is None:
+    try:
+        frames = read_frames(log_path)
+    except OSError as exc:
+        print(f"failed to read navigation probe log {log_path}: {exc}", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    if not frames:
+        print(f"navigation probe log {log_path} contains no frames", file=sys.stderr)
         return 1
     spec = load_json_file(spec_path, "spec")
     if spec is None:
         return 1
     failures = validate_spec(spec, args.windows_runner)
     failures.extend(validate_scenario_aliases(spec, scenario_aliases))
-    failures.extend(manifest_failures)
     if manifest is not None:
-        failures.extend(validate_manifest_selection(manifest, spec))
         failures.extend(
-            validate_manifest_requirements(
+            validate_manifest_selection(
                 manifest,
                 spec,
                 require_full_windows_ctrl=args.require_full_windows_ctrl,

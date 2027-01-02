@@ -3,6 +3,8 @@
 //! Logs are recognized by line structure, never by vocabulary, so prose that
 //! mentions a panic, a stack trace, or an error budget stays prose.
 
+mod training;
+
 /// Level words accepted at the start of a log line.
 const LEVELS: &[&str] = &[
     "trace", "debug", "info", "warn", "warning", "error", "fatal", "success", "panic",
@@ -47,11 +49,20 @@ const MONTHS: &[&str] = &[
 pub(crate) fn looks_like_runtime_log(content: &str) -> bool {
     let sample = super::sample_prefix(content);
     looks_like_multiline_log(sample)
+        || training::looks_like_training_metrics(sample)
         || looks_like_timestamped_log(sample)
         || looks_like_rust_panic(sample)
         || looks_like_crash_output(sample)
         || looks_like_java_stack_trace(sample)
         || looks_like_rustc_diagnostic(sample)
+}
+
+/// Remove a distributed worker prefix such as PyTorch's `[rank0]:`.
+fn strip_rank_prefix(line: &str) -> &str {
+    line.strip_prefix("[rank")
+        .and_then(|line| line.split_once("]:"))
+        .filter(|(rank, _)| !rank.is_empty() && rank.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(line, |(_, body)| body.trim_start())
 }
 
 /// Parse a leading log header while excluding record, TSV, and list shapes.
@@ -460,7 +471,7 @@ pub(crate) fn looks_like_crash_output(content: &str) -> bool {
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .map(|line| line.strip_prefix("> ").unwrap_or(line).trim_start())
+        .map(|line| strip_rank_prefix(line.strip_prefix("> ").unwrap_or(line).trim_start()))
         .collect();
     let blocks = [traceback_block(&lines), panic_block(&lines)];
     if blocks.iter().all(Option::is_none) && !lines.iter().any(|line| is_termination_line(line)) {
@@ -477,7 +488,7 @@ pub(crate) fn looks_like_crash_output(content: &str) -> bool {
 /// line ([`crate::detection::looks_like_python_source`]) or a Rust item
 /// definition such as `fn main() {` or `impl Server {`.
 fn is_source_line(line: &str) -> bool {
-    crate::detection::looks_like_python_source(line)
+    crate::detection::looks_like_python_source(line, false)
         || super::definitions::extract_definition_handle_from_line(line, Some("rust")).is_some()
 }
 

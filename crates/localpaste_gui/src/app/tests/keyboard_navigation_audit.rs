@@ -660,6 +660,11 @@ fn word_navigation_matrix_matches_expected_token_boundaries() {
             right: &[9],
         },
         Case {
+            text: "'quoted' next",
+            left: &[9, 1, 0],
+            right: &[1, 9, 13],
+        },
+        Case {
             text: "can't stop",
             left: &[6, 0],
             right: &[6, 10],

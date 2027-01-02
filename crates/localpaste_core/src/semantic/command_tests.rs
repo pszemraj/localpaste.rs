@@ -1,8 +1,6 @@
 //! Command-versus-prose regressions for notes that start with a tool name.
 
-use super::commands::{
-    extract_command_handle, has_prose_grammar, looks_like_shell_command_sequence,
-};
+use super::commands::{extract_command_handle, has_prose_grammar, ShellCheck};
 use super::{derive, PasteKind};
 use crate::models::paste::{Paste, PasteMeta};
 use crate::test_support::{assert_derived_kinds, kind_unless_short};
@@ -51,7 +49,7 @@ fn sentences_led_by_tool_names_stay_documents() {
     ] {
         for content in with_crlf(content) {
             assert_eq!(extract_command_handle(&content), None, "{content}");
-            assert!(!looks_like_shell_command_sequence(&content), "{content}");
+            assert!(!ShellCheck::Sequence.matches(&content), "{content}");
             for language in [None, Some("text")] {
                 assert_eq!(
                     derive(&content, language).kind,
@@ -72,6 +70,11 @@ fn sentences_led_by_tool_names_stay_documents() {
 
 #[test]
 fn git_subcommands_quoted_operands_and_transcripts_stay_commands() {
+    for gap in [" ", "\t"] {
+        let quote = format!(">{gap}brew coffee\n>{gap}curl hair");
+        assert!(!ShellCheck::Sequence.matches(&quote));
+        assert_eq!(extract_command_handle(&format!(">{gap}cargo")), None);
+    }
     for (content, handle) in [
         ("git lfs pull", "git lfs"),
         ("git config user.name Peter", "git config"),
@@ -178,6 +181,16 @@ fn words_that_open_sentences_are_not_listed_tools() {
 fn scripts_with_status_messages_ranges_and_control_flow_stay_commands() {
     for (content, handle, sequence) in [
         (
+            "# Run workspace validation from the repository root\n$ `cargo test --workspace`\n$ `cargo clippy --workspace`",
+            None,
+            true,
+        ),
+        (
+            "> $ cargo test --workspace --locked\n> $ cargo clippy --workspace --all-targets",
+            None,
+            true,
+        ),
+        (
             "cd ~/projects/app\ngit pull\necho Done deploying the app",
             Some("cd ~/projects/app"),
             true,
@@ -200,6 +213,41 @@ fn scripts_with_status_messages_ranges_and_control_flow_stay_commands() {
         ("git diff main...feature", Some("git diff"), false),
         (
             "for host in web1 web2 web3; do\n  ssh $host uptime\ndone",
+            None,
+            true,
+        ),
+        (
+            "for target  in develop production; do\n  apply-release \"$target\"\ndone",
+            None,
+            true,
+        ),
+        (
+            "for\ttarget\tin\tdevelop production; do\n  apply-release \"$target\"\ndone",
+            None,
+            true,
+        ),
+        (
+            "for target in develop production; do\n  case \"$target\" in develop) apply-develop ;; *) apply-production ;; esac\ndone",
+            None,
+            true,
+        ),
+        (
+            "for item in a b c; do\n  cat <<'END'\nThis is a line in a shell here document.\ndone\nEND\ndone",
+            None,
+            true,
+        ),
+        (
+            "for file in *.csv; do\n  awk -F, '\n    {\n      if ($3 > largest) largest = $3\n    }\n    END { print largest }\n  ' \"$file\"\ndone",
+            None,
+            true,
+        ),
+        (
+            "for host in web1 web2; do\n  cat <<'MESSAGE'\nThis is a message.\ndone\n# It includes a comment. \\\nMESSAGE\ndone",
+            None,
+            true,
+        ),
+        (
+            "while git diff --quiet; do\n  grep -F test <<-FIR'ST' 3<<SECOND\n\telse\n\tFIRST\nUnquoted input can look like prose.\nSEC\\\nOND\n  git pull\ndone",
             None,
             true,
         ),
@@ -234,6 +282,21 @@ fn scripts_with_status_messages_ranges_and_control_flow_stay_commands() {
             true,
         ),
         (
+            "for ((i = 1; i < 8; i <<= 1)); do\n  grep -F test <<< \"test $i\"\ndone",
+            None,
+            true,
+        ),
+        (
+            "for ((i = 0; i < 8; i++)); do\n  train-model --config \"config-$i.yaml\"\ndone",
+            None,
+            true,
+        ),
+        (
+            "while read -r experiment; do\n  train-model \"$experiment\"\ndone < experiments.txt",
+            None,
+            true,
+        ),
+        (
             "case \"$1\" in\n  start) systemctl start app ;;\n  stop) systemctl stop app ;;\nesac",
             None,
             true,
@@ -246,7 +309,7 @@ fn scripts_with_status_messages_ranges_and_control_flow_stay_commands() {
                 "{content}"
             );
             assert_eq!(
-                looks_like_shell_command_sequence(&content),
+                ShellCheck::Sequence.matches(&content),
                 sequence,
                 "{content}"
             );
@@ -279,6 +342,19 @@ fn scripts_with_status_messages_ranges_and_control_flow_stay_commands() {
 }
 
 #[test]
+fn malformed_case_remains_invalid_inside_a_for_loop() {
+    for content in [
+        "for target in develop production; do\n  case \"$target\" in develop apply-develop ;; esac\ndone",
+        "for target in develop production; do\n  case \"$target\" in develop) apply-develop ;;\ndone",
+        "for target in develop production; do\n  case \"$target\" in develop) apply-develop ;; # ignored; esac\ndone",
+    ] {
+        for content in with_crlf(content) {
+            assert!(!ShellCheck::Sequence.matches(&content), "{content}");
+        }
+    }
+}
+
+#[test]
 fn sentences_with_echo_or_control_words_stay_documents() {
     let notes = [
         "echo I think the deploy went fine",
@@ -294,7 +370,7 @@ fn sentences_with_echo_or_control_words_stay_documents() {
     ];
     for note in notes.iter().flat_map(|note| with_crlf(note)) {
         assert_eq!(extract_command_handle(&note), None, "{note}");
-        assert!(!looks_like_shell_command_sequence(&note), "{note}");
+        assert!(!ShellCheck::Sequence.matches(&note), "{note}");
     }
     assert_derived_kinds(&notes, &[None, Some("text")], PasteKind::Document);
 }

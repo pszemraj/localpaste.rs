@@ -35,6 +35,10 @@ pub enum CoreCmd {
         query: String,
         limit: usize,
     },
+    /// Cancel the sidebar's queued or running search.
+    CancelSidebarSearch,
+    /// Cancel the paste picker's queued or running search.
+    CancelPickerSearch,
     /// Load a single paste by id for display in the editor pane.
     GetPaste { id: String, selection_epoch: u64 },
     /// Load a paste body for a picker copy action without changing editor selection.
@@ -43,17 +47,14 @@ pub enum CoreCmd {
     /// Load a comparison target for the detached diff modal.
     GetDiffTargetPaste { id: String },
     /// Create a new paste with the provided content.
-    CreatePaste { content: String },
+    CreatePaste { request_id: u64, content: String },
     /// Persist updated content for an existing paste using a rope snapshot.
     ///
     /// This keeps rope->string materialization off the UI thread.
-    UpdatePasteVirtual {
-        id: String,
-        content: Rope,
-        protected_version_id_ms: Option<u64>,
-    },
-    /// Persist metadata changes for an existing paste.
+    UpdatePasteVirtual { id: String, content: Rope },
+    /// Save metadata with the editor snapshot when changing language and body together.
     UpdatePasteMeta {
+        content: Option<Rope>,
         id: String,
         name: Option<String>,
         language: Option<String>,
@@ -69,14 +70,11 @@ pub enum CoreCmd {
     ListPasteVersions { id: String, limit: usize },
     /// Load one historical version snapshot.
     GetPasteVersion { id: String, version_id_ms: u64 },
-    /// Reset current paste content to a historical version.
-    ///
-    /// `preserve_current_head` archives the outgoing head as a recovery snapshot
-    /// before the selected historical version becomes current.
-    ResetPasteHardToVersion {
+    /// Restore a version and atomically archive the saved body and optional draft.
+    RestoreVersion {
         id: String,
         version_id_ms: u64,
-        preserve_current_head: bool,
+        draft: Option<localpaste_core::models::paste::RestoreDraft>,
     },
     /// Duplicate a paste from a historical version snapshot.
     DuplicatePasteVersion {
@@ -94,6 +92,10 @@ pub enum CoreCmd {
         left_text: String,
         right_text: String,
     },
+    /// Back up the live store from a committed database snapshot.
+    BackupDatabase,
+    /// Open the configured backup directory in the system file manager.
+    OpenBackupLocation,
     /// Gracefully stop the backend worker.
     ///
     /// When `flush` is true, the worker flushes pending database writes before
@@ -122,6 +124,13 @@ pub enum CoreCmd {
 /// Events produced by the backend worker and polled by the UI thread.
 #[derive(Debug)]
 pub enum CoreEvent {
+    /// Completed database backup with its published path or failure message.
+    DatabaseBackupFinished { result: Result<String, String> },
+    /// A query outcome with the local write generation it read.
+    QueryAt {
+        generation: u64,
+        event: Box<CoreEvent>,
+    },
     /// Response containing the current paste list snapshot.
     PasteList { items: Vec<PasteSummary> },
     /// Response containing ranked search results.
@@ -181,11 +190,23 @@ pub enum CoreEvent {
     /// Loading a detached diff target failed due to backend/storage error.
     DiffTargetLoadFailed { id: String, message: String },
     /// Response containing a newly created paste.
-    PasteCreated { paste: Paste },
+    PasteCreated {
+        /// Creation request to complete, or None for a History duplicate.
+        request_id: Option<u64>,
+        paste: Paste,
+    },
+    /// A rejected creation returns its original body for explicit recovery.
+    PasteCreateFailed {
+        request_id: u64,
+        content: String,
+        message: String,
+    },
     /// Response confirming a paste was updated.
     PasteSaved { paste: Paste },
-    /// Response confirming a paste was reset to a historical version.
-    PasteResetToVersion { paste: Paste },
+    /// Response confirming a paste was restored to a historical version.
+    PasteVersionRestored { paste: Paste },
+    /// Failed restore, scoped to its subject so the draft stays editable.
+    PasteVersionRestoreFailed { id: String, message: String },
     /// Response confirming a paste's metadata was updated.
     PasteMetaSaved { paste: Paste },
     /// Response confirming a paste was deleted.
@@ -243,6 +264,7 @@ pub enum CoreEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreErrorSource {
     Other,
+    ListPastes,
     SaveContent,
     SaveMetadata,
 }

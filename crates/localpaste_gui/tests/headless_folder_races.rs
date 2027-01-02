@@ -23,11 +23,12 @@ fn backend_virtual_update_and_api_delete_race_keeps_consistent_visibility() {
     backend
         .cmd_tx
         .send(CoreCmd::CreatePaste {
+            request_id: 1,
             content: "race-seed".to_string(),
         })
         .expect("create seed");
     let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
+        CoreEvent::PasteCreated { paste, .. } => paste.id,
         other => panic!("unexpected event: {:?}", other),
     };
 
@@ -50,7 +51,6 @@ fn backend_virtual_update_and_api_delete_race_keeps_consistent_visibility() {
         .send(CoreCmd::UpdatePasteVirtual {
             id: paste_id.clone(),
             content: Rope::from_str("race-virtual-update"),
-            protected_version_id_ms: None,
         })
         .expect("send virtual update");
 
@@ -169,6 +169,7 @@ fn backend_folder_move_and_api_folder_delete_race_preserves_folder_counts() {
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: None,
             language: None,
@@ -217,7 +218,7 @@ fn backend_folder_move_and_api_folder_delete_race_preserves_folder_counts() {
     let target_list_len = env
         .db
         .pastes
-        .list(10, Some(target_id.clone()))
+        .list_canonical_ids_batch(10, Some(&target_id))
         .expect("target list")
         .len();
     assert_eq!(
@@ -320,7 +321,7 @@ fn folder_delete_marker_rejects_new_assignments_server_and_gui() {
     env.db.folders.create(&folder).expect("create folder");
     env.db
         .folders
-        .mark_deleting(std::slice::from_ref(&folder_id))
+        .mark_deleting(&folder_id)
         .expect("mark deleting");
 
     let client = reqwest::blocking::Client::new();
@@ -339,17 +340,19 @@ fn folder_delete_marker_rejects_new_assignments_server_and_gui() {
     backend
         .cmd_tx
         .send(CoreCmd::CreatePaste {
+            request_id: 1,
             content: "gui-seed".to_string(),
         })
         .expect("create paste");
     let paste_id = match recv_event(&backend.evt_rx) {
-        CoreEvent::PasteCreated { paste } => paste.id,
+        CoreEvent::PasteCreated { paste, .. } => paste.id,
         other => panic!("unexpected event: {:?}", other),
     };
 
     backend
         .cmd_tx
         .send(CoreCmd::UpdatePasteMeta {
+            content: None,
             id: paste_id.clone(),
             name: None,
             language: None,

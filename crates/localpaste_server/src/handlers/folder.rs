@@ -1,15 +1,13 @@
 //! Folder HTTP handlers.
 
 use super::deprecation::{warn_folder_deprecation, with_folder_deprecation_headers};
-use crate::{error::HttpError, models::folder::*, AppError, AppState};
+use crate::{error::HttpError, models::folder::*, AppState};
 use axum::{
     extract::{Path, State},
     response::Response,
     Json,
 };
-use localpaste_core::folder_ops::{
-    create_folder_validated, delete_folder_tree_and_migrate_guarded, update_folder_validated,
-};
+use localpaste_core::folder_ops::save_folder;
 
 /// Create a new folder.
 ///
@@ -27,7 +25,8 @@ pub async fn create_folder(
     Json(req): Json<CreateFolderRequest>,
 ) -> Result<Response, HttpError> {
     warn_folder_deprecation("POST /api/folder");
-    let folder = create_folder_validated(&state.db, req.name, req.parent_id)?;
+    let folder = save_folder(&state.db, None, req.name, req.parent_id)?;
+    state.notify_api_mutation();
     Ok(with_folder_deprecation_headers(Json(folder)))
 }
 
@@ -66,8 +65,8 @@ pub async fn update_folder(
     Json(req): Json<UpdateFolderRequest>,
 ) -> Result<Response, HttpError> {
     warn_folder_deprecation("PUT /api/folder/:id");
-    let folder = update_folder_validated(&state.db, &id, req.name, req.parent_id)?
-        .ok_or(AppError::NotFound)?;
+    let folder = save_folder(&state.db, Some(&id), req.name, req.parent_id)?;
+    state.notify_api_mutation();
     Ok(with_folder_deprecation_headers(Json(folder)))
 }
 
@@ -88,13 +87,9 @@ pub async fn delete_folder(
 ) -> Result<Response, HttpError> {
     warn_folder_deprecation("DELETE /api/folder/:id");
 
-    let _ = delete_folder_tree_and_migrate_guarded(&state.db, &id, |affected_paste_ids| {
-        state
-            .locks
-            .begin_batch_mutation(affected_paste_ids.iter())
-            .map_err(crate::locks::map_folder_delete_lock_error)
-    })?;
+    let _ = crate::locks::delete_folder_with_paste_locks(&state.db, &state.locks, &id)?;
 
+    state.notify_api_mutation();
     Ok(with_folder_deprecation_headers(Json(
         serde_json::json!({ "success": true }),
     )))

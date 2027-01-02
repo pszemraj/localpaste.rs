@@ -7,6 +7,7 @@ build=0
 assert=0
 list=0
 ctrl_only=0
+paste_only=0
 summary=0
 launch_poll_ms=100
 launch_poll_count=400
@@ -22,8 +23,8 @@ usage() {
 Usage: tools/nav_probe_run_linux_x11.sh [options]
 
 Prerequisites:
-  Linux X11 session with xdotool installed. Wayland sessions must use the
-  navigation probe manually because synthetic input is compositor-restricted.
+  Navigation uses xdotool in an X11 session. The opt-in paste scenarios use
+  a private Xvfb display and also require xvfb-run, xauth, xclip, and xmessage.
 
 Options:
   --spec PATH                 Navigation contract JSON path
@@ -31,13 +32,14 @@ Options:
   --only SCENARIO             Run one scenario; may be repeated
   --list                      List selected Linux X11 scenarios and exit
   --ctrl-only                 Run/list only scenarios whose id starts with ctrl_
+  --paste-only                Run/list only native paste scenarios in Xvfb
   --summary                   Print compact per-scenario evidence after assertions
   --build                     Build localpaste-gui before running
   --assert                    Run tools/nav_probe_assert.py after the probe run
   --launch-poll-ms MS         Poll interval while waiting for app/probe readiness
   --launch-poll-count COUNT   Poll count while waiting for app/probe readiness
   --after-focus-ms MS         Delay after final window activation before sending keys
-  --key-delay-ms MS           xdotool keydown/keyup delay for each key chord
+  --key-delay-ms MS           xdotool keydown/keyup delay for navigation chords
   --between-keys-ms MS        Delay between keys inside a scenario
   --after-scenario-ms MS      Delay after keys before closing the app
   --after-close-ms MS         Delay between scenario processes
@@ -71,6 +73,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --ctrl-only)
             ctrl_only=1
+            shift
+            ;;
+        --paste-only)
+            paste_only=1
             shift
             ;;
         --summary)
@@ -198,36 +204,8 @@ run_python() {
     "${python_cmd[@]}" "$@"
 }
 
-mapfile -t scenarios < <(
-    run_python - "$spec_path" "$ctrl_only" "${only[@]}" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-spec = json.loads(Path(sys.argv[1]).read_text("utf-8"))
-ctrl_only = sys.argv[2] == "1"
-only = set(sys.argv[3:])
-for scenario in spec.get("scenarios", []):
-    if only and scenario.get("id") not in only:
-        continue
-    if ctrl_only and not str(scenario.get("id", "")).startswith("ctrl_"):
-        continue
-    if "linux" not in scenario.get("platforms", []):
-        continue
-    linux = scenario.get("driver", {}).get("linux_x11")
-    if not linux:
-        continue
-    seed = scenario.get("seed", {})
-    text = seed.get("text", "alpha beta\ngamma delta\nepsilon zeta\n")
-    print(json.dumps({
-        "id": scenario["id"],
-        "seed_text": text,
-        "seed_cursor": seed.get("cursor"),
-        "seed_len": len(text),
-        "keys": linux.get("keys", []),
-    }))
-PY
-)
+scenario_output="$(run_python tools/nav_probe_common.py scenarios "$spec_path" linux "$ctrl_only" "$paste_only" "${only[@]}")"
+mapfile -t scenarios < <(printf '%s' "$scenario_output")
 
 if [[ "${#scenarios[@]}" -eq 0 ]]; then
     echo "No Linux X11 scenarios found in $spec_path" >&2
@@ -236,30 +214,23 @@ fi
 
 scenario_args=()
 for scenario_json in "${scenarios[@]}"; do
-    scenario_args+=(--scenario "$(run_python - "$scenario_json" <<'PY'
-import json
-import sys
-
-print(json.loads(sys.argv[1])["id"])
-PY
-)")
+    scenario_id="$(run_python tools/nav_probe_common.py field "$scenario_json" id)"
+    if [[ "$list" -eq 1 ]]; then
+        printf '%s\n' "$scenario_id"
+    fi
+    scenario_args+=(--scenario "$scenario_id")
 done
-
 if [[ "$list" -eq 1 ]]; then
-    for scenario_json in "${scenarios[@]}"; do
-        run_python - "$scenario_json" <<'PY'
-import json
-import sys
-
-print(json.loads(sys.argv[1])["id"])
-PY
-    done
     exit 0
 fi
 
 if [[ "${XDG_SESSION_TYPE:-x11}" == "wayland" ]]; then
-    echo "Linux navigation automation is X11-only; run the probe manually on Wayland." >&2
-    exit 2
+    for scenario_json in "${scenarios[@]}"; do
+        if ! run_python tools/nav_probe_common.py field "$scenario_json" paste >/dev/null; then
+            echo "Linux navigation automation is X11-only; run the probe manually on Wayland." >&2
+            exit 2
+        fi
+    done
 fi
 require_xdotool
 
@@ -274,77 +245,7 @@ mkdir -p "$(dirname "$log_path")"
 rm -f "$log_path"
 
 safe_name() {
-    printf '%s' "$1" | sed -E 's/[^A-Za-z0-9_.-]/_/g'
-}
-
-json_field() {
-    local json="$1"
-    local field="$2"
-    run_python - "$json" "$field" <<'PY'
-import json
-import sys
-
-value = json.loads(sys.argv[1]).get(sys.argv[2])
-if value is None:
-    raise SystemExit(1)
-if isinstance(value, list):
-    for item in value:
-        print(item)
-else:
-    print(value)
-PY
-}
-
-json_text_field() {
-    local json="$1"
-    local field="$2"
-    run_python - "$json" "$field" <<'PY'
-import json
-import sys
-
-value = json.loads(sys.argv[1]).get(sys.argv[2])
-if value is None:
-    raise SystemExit(1)
-sys.stdout.write(str(value))
-sys.stdout.write("__LOCALPASTE_NAV_PROBE_SENTINEL__")
-PY
-}
-
-probe_ready() {
-    local scenario_id="$1"
-    local expected_len="$2"
-    [[ -f "$log_path" ]] || return 1
-    run_python - "$log_path" "$scenario_id" "$expected_len" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-log = Path(sys.argv[1])
-scenario = sys.argv[2]
-expected_len = int(sys.argv[3])
-try:
-    lines = log.read_text("utf-8").splitlines()[-80:]
-except FileNotFoundError:
-    raise SystemExit(1)
-for line in reversed(lines):
-    if not line.strip():
-        continue
-    try:
-        frame = json.loads(line)
-    except json.JSONDecodeError:
-        continue
-    if frame.get("scenario") != scenario:
-        continue
-    app = frame.get("app", {})
-    cursor = frame.get("cursor", {})
-    focus = frame.get("focus", {})
-    has_seed = app.get("selected_id") == "__nav_probe__" and cursor.get("buffer_len_chars") == expected_len
-    has_keyboard_focus = focus.get("virtual_editor") is True and focus.get("wants_keyboard_input") is True
-    if has_seed and has_keyboard_focus:
-        raise SystemExit(0)
-    raise SystemExit(1)
-raise SystemExit(1)
-PY
+    printf '%s' "${1//[^a-zA-Z0-9_.-]/_}"
 }
 
 wait_for_window() {
@@ -437,17 +338,27 @@ trap 'cleanup_and_exit 130' INT
 trap 'cleanup_and_exit 143' TERM
 
 for scenario_json in "${scenarios[@]}"; do
-    scenario_id="$(json_field "$scenario_json" id)"
-    seed_text_raw="$(json_text_field "$scenario_json" seed_text)"
+    scenario_id="$(run_python tools/nav_probe_common.py field "$scenario_json" id)"
+    echo "nav probe: $scenario_id"
+    if run_python tools/nav_probe_common.py field "$scenario_json" paste >/dev/null; then
+        for command_name in xvfb-run xauth xclip xmessage; do
+            require_command "$command_name"
+        done
+        scratch_root="$(assert_repo_path target/tmp "Paste probe scratch root")"
+        mkdir -p "$scratch_root"
+        TMPDIR="$scratch_root" xvfb-run -a -s '-screen 0 1440x1000x24' \
+            "${python_cmd[@]}" tools/nav_probe_paste_linux.py "$scenario_json" "$log_path" "$exe"
+        continue
+    fi
+    seed_text_raw="$(run_python tools/nav_probe_common.py seed "$scenario_json")"
     seed_text="${seed_text_raw%__LOCALPASTE_NAV_PROBE_SENTINEL__}"
-    seed_len="$(json_field "$scenario_json" seed_len)"
-    seed_cursor="$(json_field "$scenario_json" seed_cursor || true)"
-    mapfile -t keys < <(json_field "$scenario_json" keys)
+    seed_len="$(run_python tools/nav_probe_common.py field "$scenario_json" seed_len)"
+    seed_cursor="$(run_python tools/nav_probe_common.py field "$scenario_json" seed_cursor || true)"
+    mapfile -t keys < <(run_python tools/nav_probe_common.py field "$scenario_json" keys)
     safe_scenario="$(safe_name "$scenario_id")"
     db_path="$(assert_repo_path "target/nav-probe-db-${safe_scenario}-$(date +%s%N)" "DB_PATH")"
     mkdir -p "$db_path"
 
-    echo "nav probe: $scenario_id"
     env_args=(
         "DB_PATH=$db_path"
         "LOCALPASTE_NAV_PROBE_LOG=$log_path"
@@ -476,7 +387,7 @@ for scenario_json in "${scenarios[@]}"; do
     ready=0
     for _ in $(seq 1 "$launch_poll_count"); do
         activate_window "$window_id"
-        if probe_ready "$scenario_id" "$seed_len"; then
+        if run_python tools/nav_probe_common.py ready "$log_path" "$scenario_id" "$seed_len"; then
             ready=1
             break
         fi

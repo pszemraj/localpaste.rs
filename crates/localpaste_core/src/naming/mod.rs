@@ -176,6 +176,19 @@ const NOUNS: &[&str] = &[
     "flare",
 ];
 
+/// Stored names have no provenance. Only the exact lowercase generator
+/// vocabulary is eligible for a reduced partial-title search boost.
+///
+/// # Arguments
+/// - `name`: Stored paste name.
+///
+/// # Returns
+/// Whether the generator can produce this name.
+pub(crate) fn is_generated_name(name: &str) -> bool {
+    name.split_once('-')
+        .is_some_and(|(adj, noun)| ADJECTIVES.contains(&adj) && NOUNS.contains(&noun))
+}
+
 /// Generate a random adjective-noun name.
 ///
 /// # Returns

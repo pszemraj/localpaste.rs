@@ -63,11 +63,15 @@ impl RuntimeShortcut {
             key,
             pressed: true,
             modifiers,
+            repeat,
             ..
         } = event
         else {
             return false;
         };
+        if *repeat && self.action == RuntimeShortcutAction::NewPaste {
+            return false;
+        }
         match self.chord {
             ShortcutChord::PlainCommand(expected) => {
                 *key == expected && is_plain_command_shortcut(*modifiers)
@@ -76,7 +80,8 @@ impl RuntimeShortcut {
                 key: expected,
                 mac_key,
             } => {
-                (*key == expected || (mac && *key == mac_key))
+                !repeat
+                    && (*key == expected || (mac && *key == mac_key))
                     && is_plain_command_shortcut(*modifiers)
             }
             ShortcutChord::CommandShift(expected) => {
@@ -116,7 +121,7 @@ pub(crate) const RUNTIME_SHORTCUTS: &[RuntimeShortcut] = &[
         },
         help: ShortcutHelpEntry {
             keys: "Ctrl+Delete (Win/Linux) or Cmd+Backspace/Delete (macOS)",
-            description: "Delete selected paste when text inputs are unfocused",
+            description: "Confirm deletion of the selected paste outside text inputs",
         },
     },
     RuntimeShortcut {
@@ -436,20 +441,25 @@ mod tests {
     }
 
     #[test]
-    fn runtime_shortcuts_preserve_native_order_and_repeated_actions() {
+    fn runtime_shortcuts_preserve_order_while_ignoring_held_new_paste() {
         let ctx = egui::Context::default();
         let mut actions = Vec::new();
         let modifiers = command_modifiers();
-        let events = [egui::Key::S, egui::Key::N, egui::Key::S]
-            .into_iter()
-            .map(|key| egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers,
-            })
-            .collect();
+        let events = [
+            (egui::Key::S, false),
+            (egui::Key::N, false),
+            (egui::Key::N, true),
+            (egui::Key::S, true),
+        ]
+        .into_iter()
+        .map(|(key, repeat)| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers,
+        })
+        .collect();
         let _ = run_ui(
             &ctx,
             egui::RawInput {

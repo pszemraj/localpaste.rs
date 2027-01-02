@@ -1,4 +1,5 @@
 //! Application error types for core storage and domain logic.
+use std::io;
 use thiserror::Error;
 
 /// Top-level application error type.
@@ -33,6 +34,32 @@ pub enum AppError {
 
     #[error("Internal server error")]
     Internal,
+}
+
+impl AppError {
+    /// Preserve the I/O error kind while adding context about the file operation.
+    ///
+    /// # Arguments
+    /// - `context`: The file operation that failed.
+    /// - `error`: The original I/O failure.
+    ///
+    /// # Returns
+    /// A storage error with the original kind and the contextual message.
+    pub(crate) fn storage_io(context: impl std::fmt::Display, error: io::Error) -> Self {
+        redb::StorageError::Io(io::Error::new(error.kind(), format!("{context}: {error}"))).into()
+    }
+
+    /// Report whether the failed write exhausted the volume or its quota.
+    ///
+    /// # Returns
+    /// Whether the stored failure was a capacity or quota error.
+    pub(crate) fn is_out_of_space(&self) -> bool {
+        matches!(
+            self,
+            Self::Database(redb::Error::Io(error))
+                if matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
+        )
+    }
 }
 
 impl From<redb::DatabaseError> for AppError {

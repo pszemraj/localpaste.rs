@@ -1,20 +1,31 @@
 //! Rendered geometry, focus ownership, and block-edit regressions.
 
 use super::*;
+use crate::app::editor_find::FindTarget;
 
 #[test]
-fn review_regression_line_break_deletion_joins_lines_atomically() {
+fn deletion_removes_one_line_break_or_grapheme_atomically() {
     let mut harness = make_app();
     let ctx = egui::Context::default();
     for prefix in ["", "a", "é", "🦀"] {
         for separator in [
-            "\n", "\r", "\u{000b}", "\u{000c}", "\u{0085}", "\u{2028}", "\u{2029}", "\r\n",
+            "\n",
+            "\r",
+            "\u{000b}",
+            "\u{000c}",
+            "\u{0085}",
+            "\u{2028}",
+            "\u{2029}",
+            "\r\n",
+            "e\u{301}",
+            "👩‍💻",
+            "👍🏽",
+            "🇯🇵",
         ] {
             for suffix in ["", "b"] {
                 for backward in [false, true] {
                     let before = format!("{prefix}{separator}{suffix}");
                     let expected = format!("{prefix}{suffix}");
-                    harness.app.reset_virtual_editor(&before);
                     let boundary = prefix.chars().count();
                     let cursor = boundary
                         + if backward {
@@ -22,28 +33,33 @@ fn review_regression_line_break_deletion_joins_lines_atomically() {
                         } else {
                             0
                         };
-                    let len = harness.app.virtual_editor_buffer.len_chars();
-                    harness.app.virtual_editor_state.set_cursor(cursor, len);
-                    let command = if backward {
-                        VirtualInputCommand::Backspace { word: false }
-                    } else {
-                        VirtualInputCommand::DeleteForward { word: false }
-                    };
-                    assert!(harness.app.apply_virtual_commands(&ctx, &[command]).changed);
-                    assert_eq!(
-                        harness.app.active_snapshot(),
-                        expected,
-                        "{before:?}, backward={backward}"
-                    );
-                    assert_eq!(harness.app.virtual_editor_state.cursor(), boundary);
-                    assert_eq!(harness.app.virtual_editor_buffer.line_count(), 1);
-                    for (command, text, expected_cursor) in [
-                        (VirtualInputCommand::Undo, before.as_str(), cursor),
-                        (VirtualInputCommand::Redo, expected.as_str(), boundary),
-                    ] {
+                    let inside = (separator.chars().count() > 1 && separator != "\r\n")
+                        .then_some(boundary + 1);
+                    for cursor in std::iter::once(cursor).chain(inside) {
+                        harness.app.reset_virtual_editor(&before);
+                        let len = harness.app.virtual_editor_buffer.len_chars();
+                        harness.app.virtual_editor_state.set_cursor(cursor, len);
+                        let command = if backward {
+                            VirtualInputCommand::Backspace { word: false }
+                        } else {
+                            VirtualInputCommand::DeleteForward { word: false }
+                        };
                         assert!(harness.app.apply_virtual_commands(&ctx, &[command]).changed);
-                        assert_eq!(harness.app.active_snapshot(), text);
-                        assert_eq!(harness.app.virtual_editor_state.cursor(), expected_cursor);
+                        assert_eq!(
+                            harness.app.active_snapshot(),
+                            expected,
+                            "{before:?}, backward={backward}"
+                        );
+                        assert_eq!(harness.app.virtual_editor_state.cursor(), boundary);
+                        assert_eq!(harness.app.virtual_editor_buffer.line_count(), 1);
+                        for (command, text, expected_cursor) in [
+                            (VirtualInputCommand::Undo, before.as_str(), cursor),
+                            (VirtualInputCommand::Redo, expected.as_str(), boundary),
+                        ] {
+                            assert!(harness.app.apply_virtual_commands(&ctx, &[command]).changed);
+                            assert_eq!(harness.app.active_snapshot(), text);
+                            assert_eq!(harness.app.virtual_editor_state.cursor(), expected_cursor);
+                        }
                     }
                 }
             }
@@ -64,6 +80,16 @@ fn markdown_url_paste_wraps_selection_and_is_one_reversible_edit() {
                     "[docs](https://example.test/docs)",
                 ),
                 (
+                    "page",
+                    "https://e.test/wiki/a(b)?c=1&d=2",
+                    "[page](https://e.test/wiki/a(b)?c=1&d=2)",
+                ),
+                (
+                    "page",
+                    "https://e.test/wiki/a)",
+                    "[page](<https://e.test/wiki/a)>)",
+                ),
+                (
                     "café 🦀",
                     "http://localhost:3055/a",
                     "[café 🦀](http://localhost:3055/a)",
@@ -76,12 +102,12 @@ fn markdown_url_paste_wraps_selection_and_is_one_reversible_edit() {
                 (
                     "[docs] \\ path",
                     "https://example.test/a(b)?x=&copy;",
-                    r"[\[docs\] \\ path](https://example.test/a\(b\)?x=\&copy;)",
+                    r"[\[docs\] \\ path](https://example.test/a(b)?x=\&copy;)",
                 ),
                 (
                     "line one\nline two",
                     "https://example.test",
-                    "[line one&#10;line two](https://example.test)",
+                    "https://example.test",
                 ),
                 (
                     "`[docs] \\ path`",
@@ -103,11 +129,7 @@ fn markdown_url_paste_wraps_selection_and_is_one_reversible_edit() {
                     "https://example.test",
                     r"[\<https://other.test\>](https://example.test)",
                 ),
-                (
-                    "one\n\ntwo",
-                    "https://example.test",
-                    "[one&#10;&#10;two](https://example.test)",
-                ),
+                ("one\n\ntwo", "https://example.test", "https://example.test"),
                 // A triple-clicked line ends with its newline, which stays a line break.
                 (
                     "two\n",
@@ -122,12 +144,12 @@ fn markdown_url_paste_wraps_selection_and_is_one_reversible_edit() {
                 (
                     "one\r\n\r\ntwo\n> quote",
                     "https://example.test",
-                    r"[one&#13;&#10;&#13;&#10;two&#10;\> quote](https://example.test)",
+                    "https://example.test",
                 ),
                 (
                     "`one\r\ntwo`",
                     "https://example.test",
-                    "[`one two`](https://example.test)",
+                    "https://example.test",
                 ),
                 (
                     r"\`[docs]\`",
@@ -373,7 +395,7 @@ fn native_markdown_url_paste_uses_editor_ownership_and_reveals_the_link() {
     );
     assert_eq!(harness.app.active_snapshot(), before);
     assert!(harness.cmd_rx.try_iter().any(
-        |cmd| matches!(cmd, CoreCmd::CreatePaste { content } if content == "https://new.test")
+        |cmd| matches!(cmd, CoreCmd::CreatePaste { content, .. } if content == "https://new.test")
     ));
 }
 
@@ -464,7 +486,7 @@ fn long_wrapped_document_reveals_jumps_eof_edits_and_distant_find_without_focus(
     harness.app.open_editor_find();
     harness.app.set_editor_find_query("NEEDLE".into());
     for _ in 0..4 {
-        harness.app.editor_find_next();
+        harness.app.select_editor_find_match(FindTarget::Next);
         render_editor_frames(&mut harness.app, &ctx, 950.0);
         assert_caret_visible(&harness.app);
         if harness.app.editor_find.active_match != Some(0) {
@@ -535,6 +557,31 @@ fn undo_reselects_text_removed_by_cut_delete_or_replacement() {
             (1, Some(4)),
             "{command:?}: undo restores the selection and its direction"
         );
+    }
+}
+
+#[test]
+fn deleting_a_selection_starts_a_new_undo_step() {
+    let ctx = egui::Context::default();
+    for (command, cursor, end) in [
+        (VirtualInputCommand::DeleteForward { word: false }, 2, 4),
+        (VirtualInputCommand::Backspace { word: false }, 3, 0),
+    ] {
+        let mut harness = make_app();
+        let app = &mut harness.app;
+        app.reset_virtual_editor("abcdef");
+        app.virtual_editor_state.set_cursor(cursor, 6);
+        let delete = std::slice::from_ref(&command);
+        assert!(app.apply_virtual_commands(&ctx, delete).changed);
+        app.virtual_editor_state.move_cursor(end, 5, true);
+        assert!(app.apply_virtual_commands(&ctx, delete).changed);
+        assert!(
+            app.apply_virtual_commands(&ctx, &[VirtualInputCommand::Undo])
+                .changed
+        );
+        assert_eq!(app.active_snapshot(), "abdef", "{command:?}");
+        assert_eq!(app.virtual_editor_state.cursor(), end);
+        assert_eq!(app.virtual_editor_state.anchor(), Some(2));
     }
 }
 
@@ -621,6 +668,8 @@ fn indentation_preserves_direction_excludes_next_line_and_is_one_undo_step() {
                 harness.app.virtual_editor_state.anchor(),
             );
             assert_eq!(after.0 < after.1.unwrap(), reverse);
+            let selected = harness.app.virtual_selected_text().unwrap();
+            assert_eq!(selected, expected.split("untouched").next().unwrap());
             harness
                 .app
                 .apply_virtual_commands(&ctx, &[VirtualInputCommand::Undo]);
@@ -663,6 +712,43 @@ fn shift_tab_without_selection_removes_only_leading_indentation() {
         harness.app.virtual_editor_buffer.to_string(),
         "      α tail"
     );
+}
+
+#[test]
+fn native_focus_roundtrip_cancels_preedit_before_resumed_typing() {
+    for same_batch in [true, false] {
+        let (mut harness, _events) = make_app_with_event_tx();
+        let app = &mut harness.app;
+        let ctx = egui::Context::default();
+        app.focus_editor_next = true;
+        run_full_update(app, &ctx, vec![]);
+        app.virtual_editor_state.restore_selection(4, Some(1), 7);
+        run_full_update(
+            app,
+            &ctx,
+            vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: "に".into(),
+                active_range_chars: None,
+            })],
+        );
+        assert_eq!(app.active_snapshot(), "cにent");
+        let mut events = vec![
+            egui::Event::WindowFocused(false),
+            egui::Event::WindowFocused(true),
+        ];
+        let mut suffix = vec![egui::Event::Text("x".into())];
+        if same_batch {
+            events.append(&mut suffix);
+        }
+        run_full_update(app, &ctx, events);
+        assert!(app.virtual_editor_state.has_focus);
+        assert!(app.virtual_editor_state.ime.preedit_range.is_none());
+        run_full_update(app, &ctx, suffix);
+        assert_eq!(app.active_snapshot(), "cxent");
+        run_full_update(app, &ctx, vec![command_key_event(egui::Key::Z)]);
+        assert_eq!(app.active_snapshot(), "content");
+        assert_eq!(app.virtual_editor_state.selection_range(), Some(1..4));
+    }
 }
 
 #[test]
@@ -712,7 +798,7 @@ fn native_deactivation_preserves_selection_and_releases_editor_ownership() {
         .commands
         .iter()
         .any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "ont")));
-    assert!(!harness.app.virtual_editor_state.has_focus);
+    assert!(harness.app.virtual_editor_state.has_focus);
     run_full_update(
         &mut harness.app,
         &ctx,
@@ -721,8 +807,11 @@ fn native_deactivation_preserves_selection_and_releases_editor_ownership() {
             egui::Event::Paste("new paste".into()),
         ],
     );
-    assert_eq!(harness.app.virtual_editor_buffer.to_string(), "content");
-    assert!(harness
+    assert_eq!(
+        harness.app.virtual_editor_buffer.to_string(),
+        "cnew pasteent"
+    );
+    assert!(!harness
         .cmd_rx
         .try_iter()
         .any(|cmd| matches!(cmd, CoreCmd::CreatePaste { .. })));

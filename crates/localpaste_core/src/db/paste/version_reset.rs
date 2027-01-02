@@ -1,19 +1,65 @@
-//! Hard-reset operations for paste version history.
+//! Restore and hard-reset operations for paste version history.
 
-use super::{deserialize_paste, prune_and_persist_version_meta, reverse_timestamp_key, PasteDb};
+use super::{
+    deserialize_paste, reverse_timestamp_key, write_paste_rows, PasteDb, PasteVersionHistory,
+};
 use crate::{
-    db::{
-        tables::*,
-        versioning::{decode_version_meta_list, next_version_meta_for_content},
-    },
+    db::{tables::*, versioning::decode_version_meta_list},
     error::AppError,
-    models::paste::{is_markdown_content, Paste, PasteMeta},
-    validation::ensure_paste_content_size,
+    models::paste::{is_markdown_content, Paste, RestoreDraft},
+    validation::{ensure_paste_content_size, ensure_paste_content_size_bytes},
 };
 use chrono::Utc;
 use redb::ReadableTable;
 
+enum VersionAction {
+    HardReset,
+    Restore(Option<RestoreDraft>),
+}
+
 impl PasteDb {
+    /// Count snapshots a hard reset would remove from the current history.
+    ///
+    /// # Arguments
+    /// - `paste_id`: Canonical paste id.
+    /// - `version_id_ms`: Target historical version id.
+    /// - `max_paste_size`: Maximum allowed content size for the restored head row.
+    ///
+    /// # Returns
+    /// The count includes the target, newer snapshots, and any older snapshots
+    /// that exceed retention. Returns `None` when the paste or snapshot is missing.
+    ///
+    /// # Errors
+    /// Returns an error on storage access, deserialization, or size-limit failure.
+    pub fn preview_hard_reset(
+        &self,
+        paste_id: &str,
+        version_id_ms: u64,
+        max_paste_size: usize,
+    ) -> Result<Option<usize>, AppError> {
+        let read_txn = self.db.begin_read()?;
+        if read_txn.open_table(PASTES)?.get(paste_id)?.is_none() {
+            return Ok(None);
+        }
+        let versions =
+            decode_version_meta_list(read_txn.open_table(PASTE_VERSIONS_META)?.get(paste_id)?)?;
+        let Some((index, target)) = versions
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.version_id_ms == version_id_ms)
+        else {
+            return Ok(None);
+        };
+        let versions_content = read_txn.open_table(PASTE_VERSIONS_CONTENT)?;
+        if versions_content.get((paste_id, version_id_ms))?.is_none() {
+            return Ok(None);
+        }
+        ensure_paste_content_size_bytes(target.len, max_paste_size)?;
+        let prefix = index + 1;
+        let retained = (versions.len() - prefix).min(self.version_retention_limit());
+        Ok(Some(versions.len() - retained))
+    }
+
     /// Reset current paste content to a historical version and prune newer snapshots.
     ///
     /// # Arguments
@@ -32,107 +78,129 @@ impl PasteDb {
         version_id_ms: u64,
         max_paste_size: usize,
     ) -> Result<Option<Paste>, AppError> {
-        self.reset_hard_to_version_inner(paste_id, version_id_ms, max_paste_size, false)
+        self.apply_version(
+            paste_id,
+            version_id_ms,
+            max_paste_size,
+            VersionAction::HardReset,
+        )
     }
 
-    /// Reset current paste content while archiving the outgoing head first.
-    ///
-    /// This is for GUI save-and-reset flows where dirty editor content was just
-    /// persisted as the current head and must remain recoverable after reset.
-    /// Normal API hard resets should call [`Self::reset_hard_to_version`].
+    /// Restore content and language without truncating history.
     ///
     /// # Arguments
     /// - `paste_id`: Canonical paste id.
-    /// - `version_id_ms`: Target historical version id.
-    /// - `max_paste_size`: Maximum allowed content size for the restored head row.
+    /// - `version_id_ms`: Historical snapshot to restore.
+    /// - `max_paste_size`: Byte limit for the target and any unsaved body changes.
+    /// - `draft`: Optional editor state to archive after the saved head.
     ///
     /// # Returns
-    /// `Ok(Some(updated))` when reset succeeds, `Ok(None)` when paste/version is missing.
+    /// The updated paste, or `None` when the paste or snapshot is missing.
     ///
     /// # Errors
-    /// Returns an error when storage access or serialization fails.
-    pub fn reset_hard_to_version_preserving_current_head(
+    /// Returns an error on size, storage or serialization failure.
+    pub fn restore_version(
         &self,
         paste_id: &str,
         version_id_ms: u64,
         max_paste_size: usize,
+        draft: Option<RestoreDraft>,
     ) -> Result<Option<Paste>, AppError> {
-        self.reset_hard_to_version_inner(paste_id, version_id_ms, max_paste_size, true)
+        self.apply_version(
+            paste_id,
+            version_id_ms,
+            max_paste_size,
+            VersionAction::Restore(draft),
+        )
     }
 
-    fn reset_hard_to_version_inner(
+    fn apply_version(
         &self,
         paste_id: &str,
         version_id_ms: u64,
         max_paste_size: usize,
-        preserve_current_head: bool,
+        action: VersionAction,
     ) -> Result<Option<Paste>, AppError> {
         let write_txn = self.db.begin_write()?;
         let updated_paste = {
             let mut pastes = write_txn.open_table(PASTES)?;
-            let mut metas = write_txn.open_table(PASTES_META)?;
-            let mut updated = write_txn.open_table(PASTES_BY_UPDATED)?;
-            let mut versions_meta = write_txn.open_table(PASTE_VERSIONS_META)?;
-            let mut versions_content = write_txn.open_table(PASTE_VERSIONS_CONTENT)?;
 
             let Some(paste_guard) = pastes.get(paste_id)? else {
                 return Ok(None);
             };
             let mut paste = deserialize_paste(paste_guard.value())?;
             let old_recency_key = reverse_timestamp_key(paste.updated_at);
-            let old_content = paste.content.clone();
-            let old_language = paste.language.clone();
-            let old_language_is_manual = paste.language_is_manual;
             drop(paste_guard);
 
-            let mut version_items = decode_version_meta_list(
-                versions_meta
-                    .get(paste_id)?
-                    .as_ref()
-                    .map(|value| value.value()),
-            )?;
-            let Some(target_meta) = version_items
+            let mut history = PasteVersionHistory::open(&write_txn, paste_id)?;
+            let Some((target_index, target_meta)) = history
+                .versions
                 .iter()
-                .find(|item| item.version_id_ms == version_id_ms)
-                .cloned()
+                .enumerate()
+                .find(|(_, item)| item.version_id_ms == version_id_ms)
             else {
                 return Ok(None);
             };
+            let target_meta = target_meta.clone();
 
-            let Some(content_guard) = versions_content.get((paste_id, version_id_ms))? else {
+            let Some(target_content) =
+                super::read_version_content(&history.contents, paste_id, version_id_ms)?
+            else {
                 return Ok(None);
             };
-            let target_content: String = bincode::deserialize(content_guard.value())?;
-            drop(content_guard);
             ensure_paste_content_size(&target_content, max_paste_size)?;
 
-            let reset_at = Utc::now();
-            let current_head_matches_target = old_content == target_content
-                && old_language.as_deref() == target_meta.language.as_deref()
-                && old_language_is_manual == target_meta.language_is_manual;
-            let preserved_current_head_version_id =
-                if preserve_current_head && !current_head_matches_target {
-                    let latest = version_items.first();
-                    let current_head_meta = next_version_meta_for_content(
-                        old_content.as_str(),
-                        old_language.as_deref(),
-                        old_language_is_manual,
-                        reset_at,
-                        latest,
+            let restored_at = Utc::now();
+            match action {
+                VersionAction::HardReset => {
+                    // The target becomes the head. Discard it and all newer history.
+                    for removed in history.versions.drain(..=target_index) {
+                        history.contents.remove((paste_id, removed.version_id_ms))?;
+                    }
+                }
+                VersionAction::Restore(draft) => {
+                    // The saved head can already exceed a lowered limit.
+                    if let Some(draft) = draft
+                        .as_ref()
+                        .filter(|draft| draft.content != paste.content)
+                    {
+                        ensure_paste_content_size(&draft.content, max_paste_size)?;
+                    }
+                    // Record the saved head first, then the editor draft. Both bypass
+                    // the ordinary interval. Retention runs once after both inserts.
+                    let saved = (
+                        paste.content.as_str(),
+                        paste.language.as_deref(),
+                        paste.language_is_manual,
                     );
-                    let encoded_content = bincode::serialize(&old_content)?;
-                    versions_content.insert(
-                        (paste_id, current_head_meta.version_id_ms),
-                        encoded_content.as_slice(),
-                    )?;
-                    let version_id = current_head_meta.version_id_ms;
-                    version_items.insert(0, current_head_meta);
-                    Some(version_id)
-                } else {
-                    None
-                };
+                    let edited = draft.as_ref().map(|d| {
+                        (
+                            d.content.as_str(),
+                            d.language.as_deref(),
+                            d.language_is_manual,
+                        )
+                    });
+                    for (content, language, manual) in std::iter::once(saved).chain(edited) {
+                        if content == target_content
+                            && language == target_meta.language.as_deref()
+                            && manual == target_meta.language_is_manual
+                        {
+                            continue;
+                        }
+                        history.archive(content, language, manual, restored_at, None)?;
+                    }
+                    if let Some(draft) = draft {
+                        if let Some(name) = draft.name {
+                            paste.name = name;
+                        }
+                        if let Some(tags) = draft.tags {
+                            paste.tags = tags;
+                        }
+                    }
+                }
+            }
 
-            // Reset must restore the exact stored snapshot semantics. Reusing
+            // Restore must replay the exact stored snapshot semantics. Reusing
             // `apply_update_request` here is incorrect because it can re-run
             // auto-detection and silently mutate `language` / `language_is_manual`
             // instead of replaying the persisted historical state.
@@ -140,40 +208,17 @@ impl PasteDb {
             paste.is_markdown = is_markdown_content(&paste.content);
             paste.language = target_meta.language.clone();
             paste.language_is_manual = target_meta.language_is_manual;
-            paste.updated_at = reset_at;
+            paste.updated_at = restored_at;
 
-            let encoded_paste = bincode::serialize(&paste)?;
-            let encoded_meta = bincode::serialize(&PasteMeta::from(&paste))?;
-            let new_recency_key = reverse_timestamp_key(paste.updated_at);
-            pastes.insert(paste_id, encoded_paste.as_slice())?;
-            metas.insert(paste_id, encoded_meta.as_slice())?;
-            let _ = updated.remove((old_recency_key, paste_id))?;
-            updated.insert((new_recency_key, paste_id), ())?;
-
-            let mut removed_versions = Vec::new();
-            version_items.retain(|item| {
-                // Historical table stores only snapshots older than current head.
-                // After reset, the target snapshot becomes the new head, so drop it
-                // and everything newer, except for the explicitly archived outgoing
-                // head from a dirty save-and-reset recovery path.
-                let keep = item.version_id_ms < version_id_ms
-                    || Some(item.version_id_ms) == preserved_current_head_version_id;
-                if !keep {
-                    removed_versions.push(item.version_id_ms);
-                }
-                keep
-            });
-            for removed in removed_versions {
-                let _ = versions_content.remove((paste_id, removed))?;
-            }
-            prune_and_persist_version_meta(
-                &mut versions_meta,
-                &mut versions_content,
+            write_paste_rows(
+                &write_txn,
+                &mut pastes,
                 paste_id,
-                &mut version_items,
-                self.version_retention_limit(),
-                preserved_current_head_version_id,
+                Some(old_recency_key),
+                Some(&paste),
             )?;
+
+            history.persist(self.version_retention_limit())?;
 
             Some(paste)
         };

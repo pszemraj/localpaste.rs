@@ -2472,48 +2472,56 @@ checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 
 [[package]]
 name = "localpaste_cli"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "clap",
  "clap_complete",
  "localpaste_core",
+ "localpaste_server",
  "reqwest",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
 [[package]]
 name = "localpaste_core"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bincode",
  "blake3",
  "chrono",
  "fs2",
  "magika",
+ "memchr",
  "ort",
  "rand",
  "redb",
+ "same-file",
  "serde",
  "serde_json",
  "similar",
  "tempfile",
  "thiserror 1.0.69",
  "tracing",
+ "unicode-normalization",
  "uuid",
 ]
 
 [[package]]
 name = "localpaste_gui"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bincode",
  "chrono",
  "crossbeam-channel",
+ "dispatch2",
  "eframe",
  "egui_extras",
  "localpaste_core",
  "localpaste_server",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "reqwest",
  "rfd",
  "ropey",
@@ -2526,16 +2534,19 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "url",
+ "windows-sys 0.61.2",
+ "winit",
  "winresource",
 ]
 
 [[package]]
 name = "localpaste_server"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "anyhow",
  "axum",
  "hyper",
+ "hyper-util",
  "localpaste_core",
  "reqwest",
  "serde",
@@ -2550,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "localpaste_tools"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "clap",
  "localpaste_core",
@@ -4687,6 +4698,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
 name = "tokio"
 version = "1.49.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5050,6 +5067,15 @@ name = "unicode-ident"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a5f39404a5da50712a4c1eecf25e90dd62b613502b7e925fd4e4d19b5c96512"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-segmentation"

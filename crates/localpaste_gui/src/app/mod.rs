@@ -1,5 +1,7 @@
 //! Native egui app skeleton for the LocalPaste rewrite.
 
+mod api_refresh;
+mod database_backup;
 mod deferred_saves;
 mod delete_flow;
 mod editor;
@@ -11,6 +13,8 @@ mod initialization;
 mod interaction_helpers;
 mod nav_probe;
 mod paste_intent;
+mod pending_editor;
+use self::paste_intent::PasteAsNewIntent;
 mod perf_trace;
 mod shortcuts;
 mod shutdown;
@@ -18,6 +22,7 @@ mod state_accessors;
 mod state_cache;
 mod state_feedback;
 mod state_ops;
+use self::state_ops::SearchSurface;
 mod state_persistence;
 mod style;
 mod text_coords;
@@ -50,12 +55,12 @@ pub(super) use interaction_helpers::{
 };
 use localpaste_core::config::env_flag_enabled;
 use localpaste_core::models::paste::{Paste, SearchScope};
-use localpaste_core::{Config, Database};
+use localpaste_core::Config;
 use localpaste_server::{AppState, EmbeddedServer, LockOwnerId, PasteLockManager};
+use pending_editor::{EditorInputBatch, EditorOpenPhase, EditorOpenTarget, PendingEditorOpen};
 use perf_trace::VirtualInputPerfStats;
 use shortcuts::{pressed_runtime_shortcuts, RuntimeShortcutAction};
 use std::collections::{HashSet, VecDeque};
-use std::net::SocketAddr;
 use std::ops::Range;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -84,6 +89,8 @@ pub(crate) struct LocalPasteApp {
     edit_language: Option<String>,
     edit_language_is_manual: bool,
     edit_tags: String,
+    /// Buffer whose Tags field held focus at the last render.
+    focused_tags_epoch: Option<u64>,
     metadata_dirty: bool,
     metadata_save_in_flight: bool,
     metadata_save_request: Option<MetadataDraftSnapshot>,
@@ -102,9 +109,10 @@ pub(crate) struct LocalPasteApp {
     command_palette_open: bool,
     command_palette_query: String,
     command_palette_selected: usize,
+    command_palette_highlight: Option<(String, ui::command_palette::CommandPaletteAction)>,
     paste_picker_open: bool,
     paste_picker_query: String,
-    paste_picker_selected: usize,
+    paste_picker_selected_id: Option<String>,
     /// Reset the picker viewport when rows are available after a selection reset.
     paste_picker_scroll_reset_pending: bool,
     /// Select the retained query once when a new picker session renders.
@@ -128,7 +136,8 @@ pub(crate) struct LocalPasteApp {
     sidebar_rows_filter: Option<SidebarRowsFilter>,
     /// Rows filter the sidebar last revealed for; a different `sidebar_rows_filter` reveals once.
     sidebar_revealed_filter: Option<SidebarRowsFilter>,
-    pending_picker_open: Option<PendingPickerOpen>,
+    create_request_id: u64,
+    pending_editor_open: Option<PendingEditorOpen>,
     /// Queued selection target that takes over `picker_selection_pin` when its switch applies.
     pending_picker_selection_pin: Option<String>,
     /// Selection kept through list refreshes and search replies that leave it out, such as a
@@ -136,12 +145,14 @@ pub(crate) struct LocalPasteApp {
     /// startup; cleared when the sidebar selection, search query, or filters change.
     picker_selection_pin: Option<String>,
     pending_delete_id: Option<String>,
-    picker_delete_transition: Option<PickerDeleteTransition>,
+    selected_delete_transition: Option<SelectedDeleteTransition>,
     clipboard_outgoing: Option<String>,
     active_buffer_epoch: u64,
     virtual_editor_buffer: RopeBuffer,
     virtual_editor_state: VirtualEditorState,
     virtual_editor_history: VirtualEditorHistory,
+    /// Recently closed editors, checked against the newly loaded body before reuse.
+    closed_histories: VecDeque<(String, String, VirtualEditorHistory)>,
     virtual_layout: WrapLayoutCache,
     virtual_galley_cache: VirtualGalleyCache,
     virtual_line_scratch: String,
@@ -151,6 +162,8 @@ pub(crate) struct LocalPasteApp {
     virtual_pointer_press_modifiers: Option<egui::Modifiers>,
     /// Last native modifier change, before discovery defers any events.
     native_modifiers: egui::Modifiers,
+    /// A close arrived with editor input that eframe has yet to deliver to a UI pass.
+    close_has_native_input: bool,
     virtual_viewport_height: f32,
     virtual_line_height: f32,
     virtual_wrap_width: f32,
@@ -173,24 +186,32 @@ pub(crate) struct LocalPasteApp {
     last_virtual_click_at: Option<Instant>,
     last_virtual_click_pos: Option<egui::Pos2>,
     last_virtual_click_count: u8,
-    paste_as_new_pending_frames: u8,
-    paste_as_new_clipboard_requested_at: Option<Instant>,
-    canceled_paste_request_at: Option<Instant>,
-    pending_editor_paste: Option<PendingEditorPaste>,
+    paste_as_new_intent: PasteAsNewIntent,
     db_path: String,
     locks: Arc<PasteLockManager>,
     lock_owner_id: LockOwnerId,
-    _server: EmbeddedServer,
-    server_addr: SocketAddr,
-    server_used_fallback: bool,
+    server: Option<EmbeddedServer>,
     status: Option<StatusMessage>,
     toasts: VecDeque<ToastMessage>,
     pending_undo_restore_tokens: HashSet<String>,
     export_result_rx: Option<mpsc::Receiver<ExportCompletion>>,
+    backup_pending: bool,
     save_status: SaveStatus,
     last_edit_at: Option<Instant>,
+    metadata_edit_at: Option<Instant>,
+    metadata_save_generation: u64,
+    save_failed: bool,
+    /// Buffer epoch bound to a destructive action awaiting a pointer confirmation.
+    confirmation: Option<(u64, DraftAction)>,
+    resume_editor_epoch: Option<u64>,
     save_in_flight: bool,
     save_request_revision: Option<u64>,
+    /// Latest manual Save awaiting an earlier write to this editor.
+    queued_save: Option<DraftWrite>,
+    /// Insertions accepted for an editor whose target could not be opened.
+    backend_recovery_text: String,
+    /// Whether the user has requested a clipboard copy of the recovered text.
+    backend_recovery_copied: bool,
     autosave_delay: Duration,
     shortcut_help_open: bool,
     shortcut_help_query: String,
@@ -210,6 +231,10 @@ pub(crate) struct LocalPasteApp {
     window_shown_once: bool,
     window_checked: bool,
     last_refresh_at: Instant,
+    list_refresh_sent_at: Option<Instant>,
+    list_refresh_pending: bool,
+    api_refresh: Arc<api_refresh::ApiRefresh>,
+    refreshed_query_generation: Option<u64>,
     backend_event_poll_until: Option<Instant>,
     query_perf: QueryPerfCounters,
     perf_log_enabled: bool,
@@ -220,6 +245,12 @@ pub(crate) struct LocalPasteApp {
     highlight_trace_enabled: bool,
     nav_probe: Option<nav_probe::NavProbe>,
     nav_probe_applied_commands: Vec<String>,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum DraftAction {
+    Delete,
+    Discard,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -258,29 +289,9 @@ enum PaletteCopyAction {
     Fenced(String),
 }
 
-/// `Ctrl/Cmd+Shift+V` payloads waiting for their target paste to load, in press order.
-#[derive(Debug, Clone)]
-struct PendingEditorPaste {
-    id: String,
-    texts: Vec<String>,
-}
-
-/// Picker search context retained until its accepted paste selection finishes loading.
-#[derive(Debug, Clone)]
-struct PendingPickerOpen {
-    id: String,
-    query: String,
-    scope: SearchScope,
-    case_sensitive: bool,
-    /// Editor input retained until this accepted selection finishes loading.
-    input_events: Vec<egui::Event>,
-    /// Matching load has completed and the retained input may enter its editor.
-    input_ready: bool,
-}
-
-/// Selected-picker delete ownership retained through its replacement load.
+/// Selected-paste delete ownership retained through its replacement load.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PickerDeleteTransition {
+struct SelectedDeleteTransition {
     deleted_id: String,
     replacement_id: Option<String>,
 }
@@ -341,7 +352,6 @@ const STORAGE_ACTIVE_COLLECTION_KEY: &str = "localpaste.active_collection";
 const STORAGE_ACTIVE_LANGUAGE_KEY: &str = "localpaste.active_language_filter";
 const PERF_LOG_INTERVAL: Duration = Duration::from_secs(2);
 const PERF_SAMPLE_CAP: usize = 240;
-const PASTE_AS_NEW_PENDING_TTL_FRAMES: u8 = 3;
 const PASTE_AS_NEW_CLIPBOARD_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct StatusMessage {
@@ -353,7 +363,8 @@ struct StatusMessage {
 
 struct ToastMessage {
     text: String,
-    expires_at: Instant,
+    /// Warnings start their timer on first display. Undo follows the backend deadline.
+    expires_at: Option<Instant>,
     action: Option<ToastAction>,
 }
 
@@ -380,8 +391,20 @@ struct ExportCompletion {
     result: Result<(), String>,
 }
 
+/// A Save captures its command and the exact fields its reply can acknowledge.
+struct DraftWrite {
+    epoch: u64,
+    command: crate::backend::CoreCmd,
+    revision: Option<u64>,
+    metadata: Option<MetadataDraftSnapshot>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MetadataDraftSnapshot {
+    /// A failed partial write may disarm this timer, but never a later edit's.
+    edit_at: Option<Instant>,
+    /// One content reply also acknowledges this metadata patch.
+    includes_body: bool,
     name: String,
     language: Option<String>,
     language_is_manual: bool,
@@ -408,7 +431,6 @@ struct QueryPerfCounters {
     search_skipped_cached: u64,
     search_skipped_debounce: u64,
     search_last_roundtrip_ms: Option<f32>,
-    list_last_sent_at: Option<Instant>,
     search_last_sent_at: Option<Instant>,
 }
 
@@ -424,7 +446,7 @@ struct InputTraceFrame<'a> {
 }
 
 impl LocalPasteApp {
-    fn acquire_paste_lock(&mut self, id: &str) -> bool {
+    fn acquire_paste_lock(&self, id: &str) -> bool {
         match self.locks.acquire(id, &self.lock_owner_id) {
             Ok(()) => true,
             Err(err) => {
@@ -432,13 +454,12 @@ impl LocalPasteApp {
                     "failed to acquire paste lock '{}' for GUI owner: {}",
                     id, err
                 );
-                self.notify("Lock acquire failed; close and reopen the paste.");
                 false
             }
         }
     }
 
-    fn release_paste_lock(&mut self, id: &str) {
+    fn release_paste_lock(&mut self, id: &str, notify_on_failure: bool) {
         if id == NAV_PROBE_PASTE_ID && self.nav_probe.is_some() {
             return;
         }
@@ -447,7 +468,12 @@ impl LocalPasteApp {
                 "failed to release paste lock '{}' for GUI owner: {}",
                 id, err
             );
-            self.notify("Lock release failed; restart app if edits remain blocked.");
+            if notify_on_failure {
+                self.notify(
+                    "Lock release failed; restart app if edits remain blocked.",
+                    None,
+                );
+            }
         }
     }
 
@@ -458,8 +484,22 @@ impl LocalPasteApp {
 
 impl eframe::App for LocalPasteApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // eframe retains the whole batch on logic-only frames. Splitting it
+        // here would prepend the deferred suffix to the unrendered prefix
+        // next time. Inspect only the close risk until a UI can consume it.
+        self.close_has_native_input =
+            input.viewport().close_requested() && self.has_editor_input(ctx, &input.events);
+        if input.viewport().visible() == Some(false) {
+            return;
+        }
+        if let Some(probe) = self.nav_probe.as_mut() {
+            probe.capture_native_pastes(&input.events);
+        }
         Self::stage_native_paste_shortcuts(input, &mut self.native_modifiers);
         self.stage_discovery_input(ctx, input);
+        // Staging can move a payload ahead of its shortcut marker on replay.
+        self.resolve_native_paste_intent(&mut input.events);
+        self.stage_pending_append(ctx, &mut input.events);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -477,6 +517,7 @@ impl eframe::App for LocalPasteApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.close_has_native_input = false;
         let ctx = &ui.ctx().clone();
         self.ensure_style(ctx);
         ui.set_style(ctx.global_style());
@@ -492,8 +533,8 @@ impl eframe::App for LocalPasteApp {
         let max_size = egui::vec2(MAX_WINDOW_SIZE[0], MAX_WINDOW_SIZE[1]);
         enforce_window_bounds(ctx, _frame, &mut self.window_checked, min_size, max_size);
 
-        self.replay_pending_picker_input(ctx);
-        self.maybe_apply_pending_editor_paste(ctx);
+        self.resume_deactivated_editor(ctx);
+        self.replay_pending_editor_input(ctx);
 
         self.flush_clipboard_output(ctx);
         // Exclude older queued writes; native TextEdit and selectable labels copy
@@ -511,9 +552,6 @@ impl eframe::App for LocalPasteApp {
         let wants_keyboard_input_before = ctx.egui_wants_keyboard_input();
         // An open combo list or menu owns bare keys, though no widget has focus.
         let popup_open_pre = egui::Popup::is_any_open(ctx);
-        // Respect clipboard event order before a newer explicit shortcut can
-        // re-arm intent and replace the canceled request's identity.
-        self.discard_canceled_clipboard_reply(ctx);
         let mut copy_virtual_unfocused = false;
         let mut request_virtual_paste = false;
         let mut plain_paste_shortcut_pressed = false;
@@ -532,6 +570,7 @@ impl eframe::App for LocalPasteApp {
             }
         }
         let mut request_paste_as_new = false;
+        let mut save_requested = false;
         let mut paste_into_editor_pressed = false;
         // TextEdit treats Ctrl+K (including Shift) as delete-to-paragraph-end.
         // Consume the shifted chord first: egui's plain pattern accepts extra Shift.
@@ -543,7 +582,7 @@ impl eframe::App for LocalPasteApp {
             input.consume_key(egui::Modifiers::COMMAND, egui::Key::K);
         });
         for action in runtime_actions {
-            if self.picker_delete_transition_active()
+            if self.selected_delete_transition_active()
                 && matches!(
                     action,
                     RuntimeShortcutAction::ToggleCommandPalette
@@ -552,7 +591,7 @@ impl eframe::App for LocalPasteApp {
                         | RuntimeShortcutAction::ToggleShortcutHelp
                 )
             {
-                self.set_picker_delete_transition_blocked_status();
+                self.set_selected_delete_transition_blocked_status();
                 continue;
             }
             if self.keyboard_overlay_open()
@@ -585,10 +624,7 @@ impl eframe::App for LocalPasteApp {
                         self.create_new_paste();
                     }
                 }
-                RuntimeShortcutAction::Save => {
-                    self.save_now();
-                    self.save_metadata_now();
-                }
+                RuntimeShortcutAction::Save => save_requested = true,
                 RuntimeShortcutAction::DeleteSelected => {
                     delete_selected_shortcut_pressed = true;
                 }
@@ -605,6 +641,7 @@ impl eframe::App for LocalPasteApp {
                         self.command_palette_open = true;
                         self.command_palette_query.clear();
                         self.command_palette_selected = 0;
+                        self.command_palette_highlight = None;
                         self.close_paste_picker();
                         self.shortcut_help_open = false;
                         self.focus_discovery_input(ctx);
@@ -629,9 +666,6 @@ impl eframe::App for LocalPasteApp {
                     if mutation_shortcut_blocked.is_some() && !other_input_owns_paste {
                         self.set_mutation_shortcut_blocked_status();
                     } else {
-                        // A newer plain paste intent should take precedence over any older
-                        // explicit paste-as-new intent still waiting on clipboard payload.
-                        self.cancel_paste_as_new_intent();
                         plain_paste_shortcut_pressed = true;
                     }
                 }
@@ -639,15 +673,11 @@ impl eframe::App for LocalPasteApp {
                     // A focused editor receives the native paste at its caret.
                     // Elsewhere the payload is appended to the open paste below.
                     // Read ownership live: a same-frame dismissal may return focus.
-                    let editor_focused = self.focus_editor_next
-                        || self.virtual_editor_state.has_focus
-                        || ctx.memory(|memory| memory.has_focus(focus_id));
                     if self.editor_shortcuts_blocked() {
                         if mutation_shortcut_blocked.is_some() {
                             self.set_mutation_shortcut_blocked_status();
                         }
-                    } else if !editor_focused {
-                        self.cancel_paste_as_new_intent();
+                    } else if !self.editor_owns_paste(ctx) {
                         paste_into_editor_pressed = true;
                     }
                 }
@@ -660,13 +690,12 @@ impl eframe::App for LocalPasteApp {
                 }
             }
         }
-        self.discard_canceled_clipboard_reply(ctx);
         ctx.input(|input| {
             if !input.events.is_empty() || input.pointer.any_down() {
                 self.last_interaction_at = Some(Instant::now());
             }
             // These fallback shortcuts bypass the primary event-to-command path, so they
-            // must honor the same modal/reset fence as the main virtual-editor extractor.
+            // must honor the same modal/restore fence as the main virtual-editor extractor.
             if input.events.iter().any(|event| {
                 matches!(event, egui::Event::Copy)
                     || matches!(event, egui::Event::Key {
@@ -679,9 +708,11 @@ impl eframe::App for LocalPasteApp {
             {
                 copy_virtual_unfocused = true;
             }
-            for event in &input.events {
-                if let egui::Event::Paste(text) = event {
-                    Self::merge_pasted_text(&mut pasted_text, text.as_str());
+            if !paste_into_editor_pressed {
+                for event in &input.events {
+                    if let egui::Event::Paste(text) = event {
+                        Self::merge_pasted_text(&mut pasted_text, text.as_str());
+                    }
                 }
             }
             for event in &input.events {
@@ -710,23 +741,12 @@ impl eframe::App for LocalPasteApp {
                 }
             }
         });
-        if paste_into_editor_pressed && pasted_text.take().is_some() {
-            // The payloads belong to the open paste, not a focused field. Each
-            // press delivers its own, so a batch of presses appends every one.
-            let texts = ctx.input_mut(|input| {
-                let mut texts = Vec::new();
-                input.events.retain(|event| match event {
-                    egui::Event::Paste(text) => {
-                        texts.push(text.clone());
-                        false
-                    }
-                    _ => true,
-                });
-                texts
-            });
+        if paste_into_editor_pressed {
+            // The payloads belong to the open paste. Preserve every one in press order.
+            let texts = ctx.input_mut(|input| Self::take_paste_payloads(&mut input.events));
             self.paste_into_editor(ctx, texts);
         }
-        if self.paste_as_new_pending_frames > 0 {
+        if matches!(self.paste_as_new_intent, PasteAsNewIntent::Requested(_)) {
             // The explicit payload was captured above. It belongs to the new
             // paste, so metadata/search TextEdits must not also insert it.
             ctx.input_mut(|input| {
@@ -768,16 +788,14 @@ impl eframe::App for LocalPasteApp {
         }
         if delete_selected_shortcut_pressed
             && !popup_open_pre
+            && !virtual_editor_focus_active_pre
+            && !wants_keyboard_input_before
             && self.should_route_delete_selected_shortcut(Self::keyboard_focus_state(
                 virtual_editor_focus_post,
                 wants_keyboard_input_after,
             ))
         {
-            if mutation_shortcut_blocked.is_some() {
-                self.set_mutation_shortcut_blocked_status();
-            } else {
-                self.delete_selected();
-            }
+            self.request_selected_delete();
         }
         let keyboard_focus_state = Self::keyboard_focus_state(
             editor_focus_for_plain_paste_post,
@@ -809,10 +827,14 @@ impl eframe::App for LocalPasteApp {
         // Finish edits received before native deactivation in their current owner.
         self.blur_deactivated_editor(ctx);
 
+        // Save includes earlier edits replayed into this frame.
+        if save_requested {
+            self.save_current_draft();
+        }
         self.render_toasts(ui);
-        self.maybe_dispatch_palette_search();
-        self.maybe_dispatch_search();
-        self.maybe_autosave();
+        self.maybe_dispatch_search(SearchSurface::Picker);
+        self.maybe_dispatch_search(SearchSurface::Sidebar);
+        self.maybe_autosave_draft(ctx);
         // Saturates if the stamp is ahead of the clock instead of panicking.
         let since_refresh = Instant::now().saturating_duration_since(self.last_refresh_at);
         let regained_focus = last_window_focus(ctx) == Some(true);
@@ -830,11 +852,7 @@ impl eframe::App for LocalPasteApp {
         if refresh_due_in.is_zero() {
             refresh_due_in = EXTERNAL_REFRESH_INTERVAL;
         }
-        let mut repaint_after = if self.save_status == SaveStatus::Dirty {
-            self.autosave_delay.min(refresh_due_in)
-        } else {
-            refresh_due_in
-        };
+        let mut repaint_after = refresh_due_in;
         if let Some(until) = self.search_repaint_after(Instant::now()) {
             repaint_after = repaint_after.min(until);
         }
@@ -860,7 +878,7 @@ impl eframe::App for LocalPasteApp {
             repaint_after = repaint_after.min(until);
         }
         ctx.request_repaint_after(repaint_after);
-        if !self.deferred_discovery_events.is_empty() {
+        if !self.deferred_discovery_events.is_empty() && self.pending_editor_open.is_none() {
             ctx.request_repaint();
         }
         self.finish_deferred_close(ctx);

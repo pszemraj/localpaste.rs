@@ -75,6 +75,12 @@ impl LocalPasteApp {
             self.virtual_pointer_press_modifiers = None;
             self.virtual_drag_active = false;
         }
+        // Resolve composition before hit testing. Its temporary replacement
+        // may have a different length and wrap layout from the selected text.
+        if primary_press.is_some() && self.virtual_editor_state.ime.preedit_range.is_some() {
+            ui.memory_mut(|memory| memory.interrupt_ime());
+            self.cancel_virtual_ime_preedit_if_active(Instant::now());
+        }
         let editor_id = egui::Id::new(VIRTUAL_EDITOR_ID);
         let focus_editor_requested = self.focus_editor_next;
         let editor_shortcuts_unblocked_for_frame = !self.editor_shortcuts_blocked();
@@ -84,6 +90,7 @@ impl LocalPasteApp {
                 .unwrap_or(false)
         }) && ui.ctx().egui_wants_keyboard_input();
         if other_keyboard_input_has_focus && !focus_editor_requested {
+            self.cancel_virtual_ime_preedit_if_active(Instant::now());
             self.virtual_editor_state.has_focus = false;
         }
         if focus_editor_requested {
@@ -247,11 +254,14 @@ impl LocalPasteApp {
                             continue;
                         }
                         let (line_idx, row_in_line) = self.virtual_layout.row_to_line(row_idx);
-                        let line_start = self.virtual_editor_buffer.line_col_to_char(line_idx, 0);
+                        let row = self.virtual_layout.line_row(
+                            &self.virtual_editor_buffer,
+                            line_idx,
+                            row_in_line,
+                        );
+                        let line_start = row.line_start;
                         let line_chars = self.virtual_layout.line_chars(line_idx);
-                        let segment_range = self
-                            .virtual_layout
-                            .row_char_range(&self.virtual_editor_buffer, row_idx);
+                        let segment_range = row.chars;
                         let segment_chars = segment_range.end.saturating_sub(segment_range.start);
                         let segment_start_in_line = segment_range.start.saturating_sub(line_start);
                         let line_start_byte =
@@ -269,9 +279,9 @@ impl LocalPasteApp {
                         let line_visual_rows = self.virtual_layout.line_visual_rows(line_idx);
                         let starts_line = row_in_line == 0;
                         let ends_line = row_in_line.saturating_add(1) >= line_visual_rows;
-                        let render_line = options
-                            .highlight_render_match
-                            .and_then(|render| render.lines.get(line_idx));
+                        let render_line = options.highlight_render_match.and_then(|render| {
+                            render.current_line(&self.virtual_editor_buffer, line_idx)
+                        });
                         if last_synced_line != Some(line_idx) {
                             self.virtual_galley_cache
                                 .sync_line_rows(line_idx, line_visual_rows);
@@ -286,16 +296,10 @@ impl LocalPasteApp {
                             cached
                         } else {
                             let build_started = perf_enabled.then(Instant::now);
-                            self.virtual_editor_buffer.slice_chars_into(
-                                segment_range.clone(),
-                                &mut self.virtual_line_scratch,
-                            );
-                            // `Galley` retains `LayoutJob.text`, so each cache miss needs an owned
-                            // per-row `String` anyway; move the scratch buffer into the job to avoid
-                            // an extra clone/allocation on the miss path.
                             let mut job = build_virtual_line_segment_job_owned(
                                 ui,
-                                std::mem::take(&mut self.virtual_line_scratch),
+                                self.virtual_editor_buffer
+                                    .slice_chars(segment_range.clone()),
                                 editor_font,
                                 render_line,
                                 options.use_plain,
@@ -371,7 +375,6 @@ impl LocalPasteApp {
                         {
                             if let Some(pointer_pos) = pointer_pos {
                                 let global = row.char_index_at(pointer_pos);
-                                let local_col = global.saturating_sub(row.segment_start);
                                 if response.drag_started() {
                                     self.reset_virtual_click_streak();
                                     pending_action = Some(RowAction::DragStart { global });
@@ -382,6 +385,19 @@ impl LocalPasteApp {
                                             pending_action = Some(RowAction::Triple { line_idx });
                                         }
                                         2 => {
+                                            // Caret hit testing rounds to the nearer boundary.
+                                            // A word click belongs to the glyph under the pointer.
+                                            let mut local_col =
+                                                global.saturating_sub(row.segment_start);
+                                            if local_col > 0
+                                                && pointer_pos.x - row.text_origin.x
+                                                    < row
+                                                        .galley
+                                                        .pos_from_cursor(CCursor::new(local_col))
+                                                        .left()
+                                            {
+                                                local_col -= 1;
+                                            }
                                             pending_action = Some(RowAction::Double {
                                                 line_idx,
                                                 line_start,

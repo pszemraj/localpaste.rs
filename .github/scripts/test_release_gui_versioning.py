@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -7,19 +8,16 @@ import shutil
 import tarfile
 import unittest
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import normalize_packaging_tag
 import release_gui_collect
 import release_gui_prepare
+from release_notices import NOTICE_NAME
 from release_windows_runtime import REQUIRED_DLLS
-from release_versioning import (
-    VersionValidationError,
-    normalize_packaging_tag,
-    normalize_packaging_version,
-    packager_version_for_runner,
-)
+from release_versioning import VersionValidationError, parse_packaging_version
 
 
 @contextmanager
@@ -62,6 +60,10 @@ def create_packager_fixture(
     target_dir = root / "target" / target / "release"
     target_dir.mkdir(parents=True)
     (target_dir / binary_name).write_text("binary\n", encoding="utf-8")
+    suffix = "macos-aarch64" if platform == "macos" else f"{platform}-x86_64"
+    staging = root / "dist" / "stage" / suffix
+    staging.mkdir(parents=True)
+    (staging / NOTICE_NAME).write_text("third-party notice fixture\n", encoding="utf-8")
 
     (config_dir / icon_name).write_text("icon\n", encoding="utf-8")
     if platform == "macos":
@@ -77,36 +79,25 @@ def create_packager_fixture(
 
 
 class ReleaseVersioningTests(unittest.TestCase):
-    def test_normalize_packaging_version_accepts_prerelease(self) -> None:
-        self.assertEqual(normalize_packaging_version("v0.5.0-beta.1"), "0.5.0-beta.1")
+    def test_packaging_version_validation_and_numeric_core(self) -> None:
+        for tag, version in (
+            ("v0.5.0-beta.1", "0.5.0-beta.1"),
+            ("v0.5.0-beta.1+sha.abc123", "0.5.0-beta.1+sha.abc123"),
+            ("0.5.0-beta.1", "0.5.0-beta.1"),
+        ):
+            with self.subTest(tag=tag):
+                self.assertEqual(parse_packaging_version(tag), (version, "0.5.0"))
+        for tag in ("0.5", "1١.2.3", "1.2.3-١a"):
+            with self.subTest(tag=tag):
+                with self.assertRaisesRegex(VersionValidationError, "Cargo semver"):
+                    parse_packaging_version(tag)
 
-    def test_normalize_packaging_tag_accepts_prerelease(self) -> None:
-        self.assertEqual(normalize_packaging_tag("0.5.0-beta.1"), "v0.5.0-beta.1")
-
-    def test_normalize_packaging_tag_accepts_build_metadata(self) -> None:
-        self.assertEqual(
-            normalize_packaging_tag("v0.5.0-beta.1+sha.abc123"),
-            "v0.5.0-beta.1+sha.abc123",
-        )
-
-    def test_normalize_packaging_tag_rejects_invalid_semver(self) -> None:
-        with self.assertRaisesRegex(VersionValidationError, "Cargo semver"):
-            normalize_packaging_tag("0.5")
-
-    def test_packager_version_for_windows_strips_prerelease_and_build_metadata(self) -> None:
-        self.assertEqual(
-            packager_version_for_runner(
-                "v0.5.0-beta.1+sha.abc123",
-                runner_os="Windows",
-            ),
-            "0.5.0",
-        )
-
-    def test_packager_version_for_linux_preserves_prerelease(self) -> None:
-        self.assertEqual(
-            packager_version_for_runner("0.5.0-beta.1", runner_os="Linux"),
-            "0.5.0-beta.1",
-        )
+    def test_packaging_tag_cli_preserves_suffixes(self) -> None:
+        for tag in ("0.5.0-beta.1", "v0.5.0-beta.1+sha.abc123"):
+            with self.subTest(tag=tag), mock.patch("sys.argv", ["normalize_packaging_tag.py", tag]):
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(normalize_packaging_tag.main(), 0)
+                self.assertEqual(output.getvalue(), f"v{tag.removeprefix('v')}\n")
 
 
 class ReleaseGuiPrepareTests(unittest.TestCase):
@@ -140,119 +131,85 @@ class ReleaseGuiPrepareTests(unittest.TestCase):
                     "3.14.1.8722",
                 )
 
-    def test_prepare_accepts_prerelease_workspace_version(self) -> None:
-        with workspace_tempdir() as root:
-            target = "x86_64-unknown-linux-gnu"
-            packager_config = create_packager_fixture(root, "linux", target)
-
-            with working_directory(root):
+    def test_prepare_projects_prerelease_workspace_version_for_each_runner(self) -> None:
+        for runner, target, expected_version, executable in (
+            ("Linux", "x86_64-unknown-linux-gnu", "0.5.0-beta.1", "localpaste"),
+            ("Windows", "x86_64-pc-windows-msvc", "0.5.0", "localpaste.exe"),
+        ):
+            with self.subTest(runner=runner), workspace_tempdir() as root:
+                platform = runner.lower()
+                suffix = f"{platform}-x86_64"
+                config = create_packager_fixture(root, platform, target)
                 argv = [
-                    "release_gui_prepare.py",
-                    "--tag",
-                    "0.5.0-beta.1",
-                    "--target",
-                    target,
-                    "--asset-suffix",
-                    "linux-x86_64",
-                    "--packager-config",
-                    str(packager_config),
-                    "--runner-os",
-                    "Linux",
+                    "release_gui_prepare.py", "--tag", "0.5.0-beta.1", "--target", target,
+                    "--asset-suffix", suffix, "--packager-config", str(config), "--runner-os", runner,
                 ]
-                with mock.patch("sys.argv", argv):
+                with working_directory(root), mock.patch("sys.argv", argv), ExitStack() as mocks:
+                    if runner == "Windows":
+                        runtime_dir = root / "crt"
+                        runtime_dir.mkdir()
+                        for name in REQUIRED_DLLS:
+                            (runtime_dir / name).write_bytes(b"runtime fixture")
+                        mocks.enter_context(mock.patch.object(
+                            release_gui_prepare, "discover_wix_bin",
+                            return_value=(Path("C:/WiX/bin"), "3.14.1"),
+                        ))
+                        mocks.enter_context(mock.patch.object(
+                            release_gui_prepare, "discover_vc_runtime",
+                            return_value=sorted(runtime_dir.glob("*.dll")),
+                        ))
                     self.assertEqual(release_gui_prepare.main(), 0)
 
-            effective_config = packager_config.with_name("packager.effective.json")
-            self.assertTrue(effective_config.is_file())
-            self.assertEqual(
-                json.loads(effective_config.read_text(encoding="utf-8"))["version"],
-                "0.5.0-beta.1",
-            )
-            self.assertTrue((root / "dist" / "stage" / "linux-x86_64" / "localpaste").is_file())
-
-    def test_prepare_windows_uses_numeric_version_for_prerelease_workspace_version(self) -> None:
-        with workspace_tempdir() as root:
-            target = "x86_64-pc-windows-msvc"
-            packager_config = create_packager_fixture(root, "windows", target)
-            runtime_dir = root / "crt"
-            runtime_dir.mkdir()
-            for name in REQUIRED_DLLS:
-                (runtime_dir / name).write_bytes(b"runtime fixture")
-
-            with working_directory(root):
-                argv = [
-                    "release_gui_prepare.py",
-                    "--tag",
-                    "0.5.0-beta.1",
-                    "--target",
-                    target,
-                    "--asset-suffix",
-                    "windows-x86_64",
-                    "--packager-config",
-                    str(packager_config),
-                    "--runner-os",
-                    "Windows",
-                ]
-                with (
-                    mock.patch("sys.argv", argv),
-                    mock.patch.object(
-                        release_gui_prepare,
-                        "discover_wix_bin",
-                        return_value=(Path("C:/WiX/bin"), "3.14.1"),
-                    ),
-                    mock.patch.object(release_gui_prepare, "discover_vc_runtime", return_value=runtime_dir),
-                ):
-                    self.assertEqual(release_gui_prepare.main(), 0)
-
-            effective_config = packager_config.with_name("packager.effective.json")
-            self.assertTrue(effective_config.is_file())
-            self.assertEqual(
-                json.loads(effective_config.read_text(encoding="utf-8"))["version"],
-                "0.5.0",
-            )
-            self.assertTrue(
-                (root / "dist" / "stage" / "windows-x86_64" / "localpaste.exe").is_file()
-            )
+                effective = config.with_name("packager.effective.json")
+                self.assertTrue(effective.is_file())
+                self.assertEqual(json.loads(effective.read_text(encoding="utf-8"))["version"], expected_version)
+                self.assertTrue((root / "dist" / "stage" / suffix / executable).is_file())
 
 
 class ReleaseGuiCollectTests(unittest.TestCase):
     def test_collect_accepts_prerelease_packaging_tag(self) -> None:
-        with workspace_tempdir() as root:
-            packager_out = root / "dist" / "packager" / "linux-x86_64"
-            packager_out.mkdir(parents=True)
-            (packager_out / "LocalPaste.AppImage").write_text("appimage\n", encoding="utf-8")
+        for appimage_extension in ("AppImage", "appimage"):
+            with self.subTest(appimage_extension=appimage_extension):
+                with workspace_tempdir() as root:
+                    packager_out = root / "dist" / "packager" / "linux-x86_64"
+                    packager_out.mkdir(parents=True)
+                    (packager_out / f"LocalPaste.{appimage_extension}").write_text(
+                        "appimage\n", encoding="utf-8"
+                    )
 
-            stage_dir = root / "dist" / "stage" / "linux-x86_64"
-            stage_dir.mkdir(parents=True)
-            (stage_dir / "localpaste").write_text("binary\n", encoding="utf-8")
-            (stage_dir / "LICENSE").write_text("MIT\n", encoding="utf-8")
+                    stage_dir = root / "dist" / "stage" / "linux-x86_64"
+                    stage_dir.mkdir(parents=True)
+                    (stage_dir / "localpaste").write_text("binary\n", encoding="utf-8")
+                    (stage_dir / "LICENSE").write_text("MIT\n", encoding="utf-8")
+                    (stage_dir / NOTICE_NAME).write_text("third-party notice fixture\n", encoding="utf-8")
 
-            with working_directory(root):
-                argv = [
-                    "release_gui_collect.py",
-                    "--tag",
-                    "v0.5.0-beta.1",
-                    "--asset-suffix",
-                    "linux-x86_64",
-                    "--runner-os",
-                    "Linux",
-                ]
-                with mock.patch("sys.argv", argv):
-                    self.assertEqual(release_gui_collect.main(), 0)
+                    with working_directory(root):
+                        argv = [
+                            "release_gui_collect.py",
+                            "--tag",
+                            "v0.5.0-beta.1",
+                            "--asset-suffix",
+                            "linux-x86_64",
+                            "--runner-os",
+                            "Linux",
+                        ]
+                        with mock.patch("sys.argv", argv), redirect_stderr(io.StringIO()) as errors:
+                            self.assertEqual(release_gui_collect.main(), 0)
+                        self.assertEqual(errors.getvalue(), "")
 
-            release_dir = root / "dist" / "release" / "linux-x86_64"
-            appimage = release_dir / "localpaste-v0.5.0-beta.1-linux-x86_64.AppImage"
-            tarball = release_dir / "localpaste-v0.5.0-beta.1-linux-x86_64.tar.gz"
-            manifest = release_dir / "manifest.json"
+                    release_dir = root / "dist" / "release" / "linux-x86_64"
+                    appimage = release_dir / "localpaste-v0.5.0-beta.1-linux-x86_64.AppImage"
+                    tarball = release_dir / "localpaste-v0.5.0-beta.1-linux-x86_64.tar.gz"
+                    manifest = release_dir / "manifest.json"
 
-            self.assertTrue(appimage.is_file())
-            self.assertTrue(tarball.is_file())
-            self.assertTrue(manifest.is_file())
-            self.assertEqual(
-                json.loads(manifest.read_text(encoding="utf-8"))["tag"],
-                "v0.5.0-beta.1",
-            )
+                    self.assertTrue(appimage.is_file())
+                    self.assertTrue(tarball.is_file())
+                    self.assertTrue(manifest.is_file())
+                    self.assertEqual(
+                        json.loads(manifest.read_text(encoding="utf-8"))["tag"],
+                        "v0.5.0-beta.1",
+                    )
 
-            with tarfile.open(tarball, "r:gz") as archive:
-                names = sorted(archive.getnames())
-            self.assertEqual(names, ["LICENSE", "localpaste"])
+                    with tarfile.open(tarball, "r:gz") as archive:
+                        names = sorted(archive.getnames())
+                    self.assertEqual(names, ["LICENSE", NOTICE_NAME, "localpaste"])
