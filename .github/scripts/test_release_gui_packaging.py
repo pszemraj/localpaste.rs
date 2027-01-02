@@ -111,13 +111,19 @@ class GuiStartupTests(unittest.TestCase):
 
 
 class WindowsPackagingTests(unittest.TestCase):
-    def test_active_redist_is_used_without_querying_other_toolchains(self):
-        with workspace_tempdir() as root:
-            crt = create_crt(root / "active")
-            with mock.patch.dict(os.environ, {"VCToolsRedistDir": str(root / "active")}), \
-                    mock.patch.object(release_windows_runtime.subprocess, "run") as run:
-                self.assertEqual(release_windows_runtime.discover_vc_runtime(), sorted(crt.glob("*.dll")))
-                run.assert_not_called()
+    def test_active_redist_discovery(self):
+        for missing in (None, "msvcp140.dll"):
+            with self.subTest(missing=missing), workspace_tempdir() as root:
+                crt = create_crt(root)
+                with mock.patch.dict(os.environ, {"VCToolsRedistDir": str(root)}, clear=bool(missing)), \
+                        mock.patch.object(release_windows_runtime.subprocess, "run") as run:
+                    if missing:
+                        (crt / missing).unlink()
+                        with self.assertRaisesRegex(ValueError, r"complete x64 Microsoft C\+\+ redistributable"):
+                            release_windows_runtime.discover_vc_runtime()
+                    else:
+                        self.assertEqual(release_windows_runtime.discover_vc_runtime(), sorted(crt.glob("*.dll")))
+                    run.assert_not_called()
 
     def test_vswhere_discovery_selects_newest_complete_numeric_version(self):
         with workspace_tempdir() as root:
@@ -135,13 +141,13 @@ class WindowsPackagingTests(unittest.TestCase):
                 self.assertEqual(release_windows_runtime.discover_vc_runtime(), sorted(expected.glob("*.dll")))
                 self.assertIn("Microsoft.VisualStudio.Component.VC.Tools.x86.x64", run.call_args.args[0])
 
-    def test_discovery_rejects_incomplete_redist(self):
-        with workspace_tempdir() as root:
-            crt = create_crt(root)
-            (crt / "msvcp140.dll").unlink()
-            with mock.patch.dict(os.environ, {"VCToolsRedistDir": str(root)}, clear=True):
-                with self.assertRaisesRegex(ValueError, "complete x64 Microsoft C\\+\\+ redistributable"):
-                    release_windows_runtime.discover_vc_runtime()
+    @staticmethod
+    def windows_archive_dirs(root):
+        packages, release = root / "packages", root / "release"
+        packages.mkdir()
+        release.mkdir()
+        (packages / "LocalPaste.msi").write_bytes(b"installer fixture")
+        return packages, release
 
     def test_prepare_and_zip_include_runtime_dlls_beside_executable(self):
         with workspace_tempdir() as root:
@@ -163,11 +169,7 @@ class WindowsPackagingTests(unittest.TestCase):
             for resource in effective["resources"]:
                 self.assertEqual(Path(resource["src"]), stage / resource["target"])
                 self.assertEqual(Path(resource["src"]).read_bytes(), expected[resource["target"]])
-            packages = root / "packages"
-            packages.mkdir()
-            (packages / "LocalPaste.msi").write_bytes(b"installer fixture")
-            release = root / "release"
-            release.mkdir()
+            packages, release = self.windows_archive_dirs(root)
             names = release_gui_collect.collect_windows("v0.5.0", "windows-x86_64", packages, release, stage)
             with zipfile.ZipFile(release / names[1]) as archive:
                 self.assertEqual(set(archive.namelist()), {"localpaste.exe", "LICENSE", *expected})
@@ -181,10 +183,7 @@ class WindowsPackagingTests(unittest.TestCase):
             (stage / "localpaste.exe").write_bytes(b"executable fixture")
             (stage / "LICENSE").write_text("MIT")
             (stage / NOTICE_NAME).write_text("third-party notice fixture")
-            packages, release = root / "packages", root / "release"
-            packages.mkdir()
-            release.mkdir()
-            (packages / "LocalPaste.msi").write_bytes(b"installer fixture")
+            packages, release = self.windows_archive_dirs(root)
             for name in release_windows_runtime.REQUIRED_DLLS:
                 for missing in (True, False):
                     with self.subTest(name=name, missing=missing):
