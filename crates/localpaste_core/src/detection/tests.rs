@@ -368,11 +368,17 @@ fn yaml_shape_helper_requires_supporting_structure_for_marker_values() {
     assert!(!looks_like_yaml("cmd: &background\nmode: async\n"));
     assert!(!looks_like_yaml("rule: >threshold\nstatus: active\n"));
     assert!(!looks_like_yaml("script: |\nstatus: active\n"));
+    assert!(!looks_like_yaml("script: | # comment\nstatus: active\n"));
+    assert!(!looks_like_yaml("- script: |\n  sibling: value\n"));
+    assert!(looks_like_yaml("---\n- |\n  echo hi\n"));
     assert!(looks_like_yaml("script: |-\n  echo hi\n"));
     assert!(looks_like_yaml("script: |2\n  echo hi\n"));
     assert!(looks_like_yaml("script: >2-\n  echo hi\n"));
+    assert!(looks_like_yaml("script: >2-\t# [x]; y\n  echo hi\n"));
     assert!(!looks_like_yaml("script: |0\n  echo hi\n"));
     assert!(!looks_like_yaml("script: >0\n  echo hi\n"));
+    assert!(!looks_like_yaml("script: |#missing-space\n  echo hi\n"));
+    assert!(!looks_like_yaml("script: | invalid # comment\n  echo hi\n"));
     assert!(looks_like_yaml("defaults: &defaults\n  timeout: 30\n"));
 }
 
@@ -550,12 +556,25 @@ fn shell_heredoc_with_fenced_example_stays_shell() {
 fn yaml_block_scalar_with_indented_fences_stays_yaml() {
     let content = "script: |\n  ```bash\n  echo hi\n  ```\ntimeout: 30\n";
     assert_eq!(detect_language(content).as_deref(), Some("yaml"));
+    for header in ["script: | # note", "- script: |", "- |", "- >- # note"] {
+        let content = format!("{header}\n    ```bash\n    echo hi\n    ```\n");
+        assert_detection_cases(&[(&content, Some("yaml"))]);
+    }
 }
 
 #[test]
 fn markdown_bullet_list_prefers_markdown_over_yaml_sequence() {
     let content = "- alpha\n- beta\n";
     assert_eq!(detect_language(content).as_deref(), Some("markdown"));
+    let prose = "- |\n  description\n\nThis is a Markdown paragraph.\n";
+    assert!(!looks_like_yaml(prose));
+    for note in ["- |\n- name: x\n- name: y\n", prose] {
+        assert_eq!(
+            refine_magika_label("markdown", note).as_deref(),
+            Some("markdown"),
+            "{note}"
+        );
+    }
 }
 
 #[test]
@@ -792,38 +811,28 @@ fn magika_refinement_rejects_weak_yaml_shape() {
     assert_eq!(refine_magika_label("yaml", "status report:\ndone\n"), None);
     assert_eq!(refine_magika_label("yaml", "- item\n"), None);
     assert_eq!(refine_magika_label("yaml", "---\njust a separator\n"), None);
-    assert_eq!(
-        refine_magika_label("yaml", "---\nname: app\n"),
-        Some("yaml".to_string())
-    );
     assert_eq!(refine_magika_label("yaml", "name: app"), None);
-    assert_eq!(
-        refine_magika_label("yaml", "name: app\nversion: 1\nport: 8080\n"),
-        Some("yaml".to_string())
-    );
-    assert_eq!(
-        refine_magika_label("yaml", "apiVersion: v1\nkind: Pod\n"),
-        Some("yaml".to_string())
-    );
-    assert_eq!(
-        refine_magika_label("yaml", "name: app\nservices:\n  - web\n"),
-        Some("yaml".to_string())
-    );
+    for content in [
+        "---\nname: app\n",
+        "name: app\nversion: 1\nport: 8080\n",
+        "apiVersion: v1\nkind: Pod\n",
+        "name: app\nservices:\n  - web\n",
+        "services:\n  web:\n    image: nginx\n",
+        "root: {child: value}\n",
+        "services: [web]\nversion: 3\n",
+        "script: | # a long comment\n  echo hi\n",
+        "- script: | # example\n    echo hi\n",
+        "- >- # example\n  hello\n",
+    ] {
+        assert_eq!(
+            refine_magika_label("yaml", content).as_deref(),
+            Some("yaml"),
+            "{content}"
+        );
+    }
     assert_eq!(
         refine_magika_label("yaml", "display name: api\nport: 8080\n"),
         None
-    );
-    assert_eq!(
-        refine_magika_label("yaml", "services:\n  web:\n    image: nginx\n"),
-        Some("yaml".to_string())
-    );
-    assert_eq!(
-        refine_magika_label("yaml", "root: {child: value}\n"),
-        Some("yaml".to_string())
-    );
-    assert_eq!(
-        refine_magika_label("yaml", "services: [web]\nversion: 3\n"),
-        Some("yaml".to_string())
     );
     assert_eq!(refine_magika_label("yaml", "status report: done\n"), None);
     assert_eq!(

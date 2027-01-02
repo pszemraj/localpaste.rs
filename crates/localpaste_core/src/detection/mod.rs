@@ -227,6 +227,9 @@ fn refine_magika_label(label: &str, content: &str) -> Option<String> {
         return None;
     }
     if label == "markdown" {
+        if yaml_scalar_sequence(content) {
+            return Some("yaml".to_string());
+        }
         if let Some(language) = commented_source_language(content) {
             return Some(language);
         }
@@ -309,11 +312,39 @@ fn looks_like_gitattributes(content: &str) -> bool {
     })
 }
 
+/// A leading `- |` or `- >` can introduce a fenced example as YAML data.
+/// Require a body and reject surrounding prose before overriding Markdown.
+fn yaml_scalar_sequence(content: &str) -> bool {
+    let mut lines = content
+        .lines()
+        .take(512)
+        .filter(|line| !line.trim().is_empty())
+        .skip_while(|line| line.trim() == "---");
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    let head = first.trim_start();
+    let Some(item) = head.strip_prefix("- ") else {
+        return false;
+    };
+    let indent = first.len() - head.len();
+    let indented = |line: &str| line.len() - line.trim_start().len() > indent;
+    yaml_value_is_block_scalar_header(item.trim())
+        && lines.next().is_some_and(indented)
+        && lines.all(|line| {
+            let text = line.trim();
+            indented(line) || text.starts_with("- ") || text.starts_with('#') || text == "..."
+        })
+}
+
 /// Heuristically checks whether content resembles YAML mapping/sequence syntax.
 ///
 /// # Returns
 /// `true` when line-level patterns strongly indicate YAML.
 pub(crate) fn looks_like_yaml(content: &str) -> bool {
+    if yaml_scalar_sequence(content) {
+        return true;
+    }
     let mut mapping_pairs = 0usize;
     let mut sequence_items = 0usize;
     let mut sequence_mapping_items = 0usize;
@@ -337,9 +368,7 @@ pub(crate) fn looks_like_yaml(content: &str) -> bool {
         }
         let indent = line.len().saturating_sub(line.trim_start().len());
         if block_scalar_head_indent.is_some_and(|head_indent| indent > head_indent) {
-            strong_structure = true;
-            block_scalar_head_indent = None;
-            continue;
+            return true;
         }
         block_scalar_head_indent = None;
         if let Some(sequence_item) = trimmed.strip_prefix("- ") {
@@ -348,9 +377,14 @@ pub(crate) fn looks_like_yaml(content: &str) -> bool {
                 strong_structure = true;
             }
             let item = sequence_item.trim();
-            if let Some((_, _, is_flow)) = parse_yaml_mapping(item, true) {
+            if let Some((_, value)) = parse_yaml_mapping(item, true) {
                 sequence_mapping_items = sequence_mapping_items.saturating_add(1);
-                strong_structure |= is_flow;
+                strong_structure |= matches!(value, YamlValue::Flow);
+                // A sibling key at the same column as the first key of
+                // `- script: |` is not part of the scalar body.
+                if matches!(value, YamlValue::BlockScalar) {
+                    block_scalar_head_indent = Some(indent + trimmed.len() - item.len());
+                }
             } else {
                 let mapping = item.starts_with('{') || item.ends_with('}');
                 if looks_like_yaml_flow(item, mapping) {
@@ -361,18 +395,16 @@ pub(crate) fn looks_like_yaml(content: &str) -> bool {
             open_mapping_head_indent = None;
             continue;
         }
-        if let Some((_, value, is_flow)) = parse_yaml_mapping(trimmed, true) {
+        if let Some((_, value)) = parse_yaml_mapping(trimmed, true) {
             // Block-style mapping heads like `jobs:` and `build:` are still
             // YAML pairs even when the nested value appears on later lines.
             mapping_pairs = mapping_pairs.saturating_add(1);
             if open_mapping_head_indent.is_some_and(|head_indent| indent > head_indent) {
                 strong_structure = true;
             }
-            let block_scalar_header = yaml_value_is_block_scalar_header(value);
-            strong_structure |= is_flow;
-            block_scalar_head_indent = block_scalar_header.then_some(indent);
-            open_mapping_head_indent =
-                (value.is_empty() || yaml_value_is_anchor_header(value)).then_some(indent);
+            strong_structure |= matches!(value, YamlValue::Flow);
+            block_scalar_head_indent = matches!(value, YamlValue::BlockScalar).then_some(indent);
+            open_mapping_head_indent = matches!(value, YamlValue::Nested).then_some(indent);
         } else {
             open_mapping_head_indent = None;
         }
@@ -397,7 +429,7 @@ pub(crate) fn looks_like_flat_config_yaml(content: &str) -> bool {
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "---" || trimmed == "..." {
             continue;
         }
-        let Some((key, _, _)) = parse_yaml_mapping(trimmed, false) else {
+        let Some((key, _)) = parse_yaml_mapping(trimmed, false) else {
             return false;
         };
         if !yaml_mapping_key_has_config_shape(key) {
@@ -425,16 +457,18 @@ fn yaml_mapping_key_has_config_shape(key: &str) -> bool {
 }
 
 fn yaml_value_is_block_scalar_header(value: &str) -> bool {
-    let trimmed = value.trim();
-    let Some(indicator) = trimmed.chars().next() else {
+    let Some(rest) = value.strip_prefix(['|', '>']) else {
         return false;
     };
-    if indicator != '|' && indicator != '>' {
-        return false;
-    }
+    // A trailing comment needs separation from the indicator and modifiers.
+    let modifiers = match rest.split_once([' ', '\t']) {
+        Some((token, tail)) if tail.trim_start_matches([' ', '\t']).starts_with('#') => token,
+        Some(_) => return false,
+        None => rest,
+    };
     let mut chomping_seen = false;
     let mut indent_seen = false;
-    for ch in trimmed.chars().skip(1) {
+    for ch in modifiers.chars() {
         match ch {
             '+' | '-' if !chomping_seen => chomping_seen = true,
             '1'..='9' if !indent_seen => indent_seen = true,
@@ -455,7 +489,15 @@ fn yaml_value_is_anchor_header(value: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
 }
 
-fn parse_yaml_mapping(line: &str, allow_unquoted_space_keys: bool) -> Option<(&str, &str, bool)> {
+/// What a mapping value tells the detector about the following lines.
+enum YamlValue {
+    Plain,
+    Flow,
+    Nested,
+    BlockScalar,
+}
+
+fn parse_yaml_mapping(line: &str, structured: bool) -> Option<(&str, YamlValue)> {
     let (raw_key, raw_value) = line.split_once(':')?;
     let key = raw_key.trim();
     if key.is_empty() {
@@ -466,17 +508,20 @@ fn parse_yaml_mapping(line: &str, allow_unquoted_space_keys: bool) -> Option<(&s
     if !quoted_key && key.split_whitespace().count() > 3 {
         return None;
     }
-    if key.contains(char::is_whitespace) && !allow_unquoted_space_keys && !quoted_key {
+    if key.contains(char::is_whitespace) && !structured && !quoted_key {
         return None;
     }
 
     let value = raw_value.trim();
+    if structured && yaml_value_is_block_scalar_header(value) {
+        return Some((key, YamlValue::BlockScalar));
+    }
     if value.contains(';') {
         return None;
     }
     let mapping = value.contains(['{', '}']);
     if mapping || value.contains(['[', ']']) {
-        return looks_like_yaml_flow(value, mapping).then_some((key, value, true));
+        return looks_like_yaml_flow(value, mapping).then_some((key, YamlValue::Flow));
     }
     if value.contains(char::is_control) {
         return None;
@@ -485,7 +530,12 @@ fn parse_yaml_mapping(line: &str, allow_unquoted_space_keys: bool) -> Option<(&s
         return None;
     }
 
-    Some((key, value, false))
+    let kind = if value.is_empty() || yaml_value_is_anchor_header(value) {
+        YamlValue::Nested
+    } else {
+        YamlValue::Plain
+    };
+    Some((key, kind))
 }
 
 fn looks_like_yaml_flow(value: &str, mapping: bool) -> bool {
