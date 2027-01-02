@@ -138,7 +138,7 @@ fn dotenv_keys(sample: &str, labeled: bool) -> Option<Vec<&str>> {
         let Some((key, value)) = assignment(line) else {
             return labeled.then(Vec::new);
         };
-        let sensitive = super::credentials::sensitive_name(key);
+        let sensitive = super::credentials::sensitive_name(key, false);
         let adjacent_assignment = line
             .strip_prefix(key)
             .is_some_and(|tail| tail.starts_with('='));

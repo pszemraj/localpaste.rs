@@ -110,10 +110,10 @@ fn credential_values_leave_derived_metadata_when_version_36_is_rebuilt() {
 }
 
 /// Rebuild projections that either hid ordinary code or exposed credential
-/// values, including mixed scripts with environment and camel-case names.
+/// values, including mixed scripts, annotated bindings and config fields.
 #[test]
 fn credential_search_projection_is_rebuilt_from_prior_versions() {
-    for version in [38, 39, 40] {
+    for version in [38, 39, 40, 42] {
         check_credential_projection(version);
     }
 }
@@ -151,6 +151,24 @@ fn check_credential_projection(version: u64) {
             "import client\nSERVICE_TOKEN = 'syntheticcredential'\napiKey = 'syntheticcredential'\nclient.connect()",
             Some("python"),
             "client",
+            None,
+        ),
+        (
+            "def configure():\n    api_key: str = (\n        'syntheticcredential'\n    )\n    return api_key",
+            Some("python"),
+            "configure",
+            None,
+        ),
+        (
+            "import os\nOPENAI_API_KEY_PROD = 'syntheticcredential'",
+            Some("python"),
+            "openai_api_key_prod",
+            None,
+        ),
+        (
+            r#"{"api-key": "syntheticcredential"}"#,
+            Some("json"),
+            "api-key",
             None,
         ),
     ];

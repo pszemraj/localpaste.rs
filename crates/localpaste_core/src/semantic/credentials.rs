@@ -74,18 +74,18 @@ impl CredentialSample<'_> {
     }
 }
 
-/// Match credential suffixes in environment and source identifiers. Matching
-/// arbitrary components would include `pad_token_id` and `past_key_values`.
+/// Recognize credential names in mappings, headers and source identifiers.
+/// Generic key and token components only match as conventional environment
+/// suffixes or with a credential qualifier, keeping `pad_token_id` and `past_key_values` searchable.
+///
+/// # Arguments
+/// - `name`: Identifier or field name without quotes.
+/// - `environment`: Whether the surrounding expression explicitly sets an environment variable.
 ///
 /// # Returns
-/// Whether the name alone is strong evidence of a credential assignment.
-pub(super) fn sensitive_name(name: &str) -> bool {
-    if !name.bytes().any(|ch| ch.is_ascii_lowercase())
-        && matches!(name.rsplit('_').next(), Some("KEY" | "TOKEN"))
-    {
-        return true;
-    }
-    // Treat apiKey and clientAPIKey like api_key and client_api_key.
+/// Whether the field is likely to hold a credential.
+pub(super) fn sensitive_name(name: &str, environment: bool) -> bool {
+    // Treat apiKey, clientAPIKey and api-key like their underscore forms.
     let mut key = String::with_capacity(name.len());
     let mut previous = '_';
     let mut chars = name.chars().peekable();
@@ -97,48 +97,85 @@ pub(super) fn sensitive_name(name: &str) -> bool {
         {
             key.push('_');
         }
-        key.push(ch.to_ascii_lowercase());
+        key.push(if ch == '-' {
+            '_'
+        } else {
+            ch.to_ascii_lowercase()
+        });
         previous = ch;
     }
-    if matches!(
-        key.as_str(),
-        "credential" | "credentials" | "password" | "secret" | "aws_access_key_id"
-    ) {
+    if matches!(key.as_str(), "credential" | "credentials") {
         return true;
     }
-    let Some((prefix, suffix)) = key.rsplit_once('_') else {
+    let suffix = key.rsplit('_').next().unwrap_or_default();
+    // An OAuth accessTokenUrl points at the service that issues tokens.
+    if matches!(suffix, "url" | "uri" | "endpoint") {
         return false;
-    };
-    let qualifier = prefix.rsplit('_').next().unwrap_or(prefix);
-    match suffix {
-        "password" | "secret" => true,
-        "key" => matches!(
-            qualifier,
-            "access" | "api" | "encryption" | "license" | "private" | "secret" | "signing" | "ssh"
-        ),
-        "token" => matches!(
-            qualifier,
-            "access"
-                | "api"
-                | "auth"
-                | "bearer"
-                | "csrf"
-                | "gh"
-                | "github"
-                | "gitlab"
-                | "hf"
-                | "huggingface"
-                | "npm"
-                | "oauth"
-                | "pypi"
-                | "refresh"
-                | "security"
-                | "session"
-                | "slack"
-                | "wandb"
-        ),
-        _ => false,
     }
+    if matches!(suffix, "password" | "secret")
+        || (matches!(suffix, "key" | "token")
+            && (environment || !name.bytes().any(|ch| ch.is_ascii_lowercase())))
+    {
+        return true;
+    }
+    // A credential pair can be followed by a qualifier such as an environment
+    // or region name. Generic identifiers ending in _id or _values stay ordinary.
+    let components = key.split('_');
+    components
+        .clone()
+        .zip(components.skip(1))
+        .any(|(qualifier, component)| match (qualifier, component) {
+            // A bare password is sensitive, but password_policy and
+            // password_min_length describe requirements for choosing one.
+            (_, "password" | "secret") => matches!(
+                qualifier,
+                "access"
+                    | "admin"
+                    | "api"
+                    | "app"
+                    | "client"
+                    | "database"
+                    | "db"
+                    | "service"
+                    | "signing"
+                    | "user"
+                    | "webhook"
+            ),
+            (_, "key") => matches!(
+                qualifier,
+                "access"
+                    | "api"
+                    | "encryption"
+                    | "license"
+                    | "private"
+                    | "secret"
+                    | "signing"
+                    | "ssh"
+            ),
+            (_, "token") => matches!(
+                qualifier,
+                "access"
+                    | "api"
+                    | "auth"
+                    | "bearer"
+                    | "csrf"
+                    | "gh"
+                    | "github"
+                    | "gitlab"
+                    | "hf"
+                    | "huggingface"
+                    | "npm"
+                    | "oauth"
+                    | "pypi"
+                    | "refresh"
+                    | "security"
+                    | "service"
+                    | "session"
+                    | "slack"
+                    | "wandb"
+            ),
+            _ => false,
+        })
 }
 
 /// Redact the rest of a credential-bearing line. Stop at a possible multiline
@@ -205,7 +242,7 @@ fn line_offsets(sample: &str) -> impl Iterator<Item = (usize, &str)> {
 }
 
 /// Locate an assignment, named argument, environment subscript, mapping
-/// field or bearer header that is likely to contain a credential.
+/// field or HTTP header that is likely to contain a credential.
 fn credential_field<'a>(
     line: &'a str,
     offset: usize,
@@ -220,36 +257,43 @@ fn credential_field<'a>(
         let field_start = prefix_start;
         let prefix = line[prefix_start..separator].trim_end();
         prefix_start = separator + 1;
-        let value = line[prefix_start..].trim_start();
+        let mut value = line[prefix_start..].trim_start();
         if value.starts_with(['=', ':']) {
             continue;
         }
         let bracket = prefix.ends_with(']');
         let prefix = prefix.strip_suffix(']').unwrap_or(prefix).trim_end();
-        let prefix = prefix.trim_end_matches(['"', '\'']);
+        let unquoted = prefix.trim_end_matches(['"', '\'']);
+        let quoted_key = unquoted.len() != prefix.len();
+        let prefix = unquoted;
         let key_start = prefix
-            .trim_end_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+            .trim_end_matches(|ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
             .len();
-        let key = &prefix[key_start..];
-        if !formats::is_assignment_key(key) {
+        let key = prefix[key_start..].trim_start_matches('-');
+        // Config keys can start with a digit, unlike source identifiers.
+        if key.is_empty() {
             continue;
         }
+        let key_start = prefix.len() - key.len();
         let before = &line[..field_start + key_start];
         let context = before.trim_end_matches(['"', '\'']).trim_end();
-        if key.eq_ignore_ascii_case("authorization") && delimiter == ":" {
+        // Retain the field's full spelling for terms while recognizing
+        // prefixed headers such as Proxy-Authorization.
+        let suffix = key.rsplit('-').next().unwrap_or(key);
+        if suffix.eq_ignore_ascii_case("authorization") && delimiter == ":" {
             let mut words = value.trim_start_matches(['"', '\'']).split_whitespace();
-            if words
-                .next()
-                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer"))
-                && words.next().is_some()
+            if words.next().is_some_and(|scheme| {
+                scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic")
+            }) && words.next().is_some()
             {
                 return Some((key, before, value));
             }
         }
         let field_prefix = prefix[..key_start].trim_end_matches(['"', '\'']).trim();
-        if delimiter == ":" && !field_prefix.is_empty() && !context.ends_with(['{', ',', '[']) {
-            continue;
-        }
+        let binding_prefix = matches!(
+            field_prefix,
+            "" | "let" | "let mut" | "const" | "var" | "export let" | "export const" | "export var"
+        );
         let environment = export
             || (bracket
                 && context.strip_suffix('[').is_some_and(|object| {
@@ -259,23 +303,64 @@ fn credential_field<'a>(
                         .next()
                         .is_some_and(|name| matches!(name, "environ" | "env" | "ENV"))
                 }));
-        let environment_name = environment
-            && key.rsplit('_').next().is_some_and(|word| {
-                ["token", "key"]
-                    .iter()
-                    .any(|suffix| word.eq_ignore_ascii_case(suffix))
-            });
         let auth_argument = ["key", "token"]
             .iter()
             .any(|name| key.eq_ignore_ascii_case(name))
             && calls.is_auth_argument(offset + field_start + key_start);
-        let token_field = key.eq_ignore_ascii_case("token")
-            && (delimiter == ":" || matches!(field_prefix, "" | "let" | "const" | "var"));
-        if sensitive_name(key) || environment_name || auth_argument || token_field {
-            return Some((key, before, value));
+        let sensitive = sensitive_name(key, environment)
+            || (suffix != key && sensitive_name(suffix, environment))
+            || auth_argument;
+        let token_field = key.eq_ignore_ascii_case("token") && (delimiter == ":" || binding_prefix);
+        if !sensitive && !token_field {
+            continue;
         }
+        if delimiter == ":" {
+            let field = field_prefix.is_empty()
+                || context.ends_with(['{', ',', '['])
+                || (field_start == 0 && field_prefix == "-")
+                || before.strip_suffix(['"', '\'']).is_some_and(|command| {
+                    matches!(
+                        command.split_whitespace().next_back(),
+                        Some("-H" | "--header")
+                    )
+                });
+            // An '=' inside a collection, string or block scalar comment
+            // cannot override a mapping's multiline boundary.
+            if field && value_may_continue(line, value) {
+                return Some((key, before, value));
+            }
+            // A type followed by '=' also identifies declarations with a
+            // receiver or visibility qualifier, e.g. self.api_key or pub const.
+            let annotation = (!quoted_key && !bracket && formats::is_assignment_key(key))
+                .then(|| annotated_assignment_value(value))
+                .flatten();
+            if !field && (annotation.is_none() || (!sensitive && !binding_prefix)) {
+                continue;
+            }
+            value = annotation.unwrap_or(value);
+        }
+        return Some((key, before, value));
     }
     None
+}
+
+/// Find the value after a source type annotation, excluding quoted mapping values.
+fn annotated_assignment_value(value: &str) -> Option<&str> {
+    // Quoted scalars can contain '=' themselves. A leading literal type
+    // must close before the assignment, as in TypeScript literal unions.
+    let rest = if value.starts_with(['\'', '"']) {
+        formats::quoted_tail(value, true)?
+    } else {
+        value
+    };
+    let (annotation, rhs) = rest.split_once('=')?;
+    if annotation
+        .split_whitespace()
+        .any(|word| word.starts_with('#'))
+    {
+        return None;
+    }
+    Some(rhs.trim_start())
 }
 
 /// Track nesting across lines, scanning the bounded sample only as far as
@@ -350,6 +435,17 @@ fn value_may_continue(line: &str, value: &str) -> bool {
     if value.is_empty() || line.trim_end().ends_with('\\') {
         return true;
     }
+    // Rust raw strings end at a quote with the same number of hashes.
+    if let Some(raw) = value.strip_prefix('b').unwrap_or(value).strip_prefix('r') {
+        if let Some((hashes, body)) = raw.split_once('"') {
+            if !hashes.is_empty() && hashes.bytes().all(|ch| ch == b'#') {
+                let tail = body
+                    .match_indices('"')
+                    .find_map(|(index, _)| body[index + 1..].strip_prefix(hashes));
+                return string_tail_continues(line, tail);
+            }
+        }
+    }
     let prefix = value.trim_start_matches(['r', 'R', 'b', 'B', 'f', 'F', 'u', 'U']);
     let value = if prefix.starts_with(['"', '\'']) && value.len() - prefix.len() <= 2 {
         prefix
@@ -359,9 +455,15 @@ fn value_may_continue(line: &str, value: &str) -> bool {
     if !value.starts_with(['"', '\'']) {
         return value.starts_with(['(', '{', '[', '`'])
             || value.starts_with("$(")
-            || value.starts_with("<<");
+            || value.starts_with("<<")
+            || yaml_block_scalar(value);
     }
-    let Some(tail) = formats::quoted_tail(value, true).map(str::trim_start) else {
+    string_tail_continues(line, formats::quoted_tail(value, true))
+}
+
+/// Check for an unfinished string, concatenation, or parallel assignment.
+fn string_tail_continues(line: &str, tail: Option<&str>) -> bool {
+    let Some(tail) = tail.map(str::trim_start) else {
         return true;
     };
     if tail.is_empty() || tail.starts_with('#') {
@@ -376,4 +478,80 @@ fn value_may_continue(line: &str, value: &str) -> bool {
             let rest = rest.trim_start();
             rest.is_empty() || rest.starts_with('#') || rest.starts_with("//")
         })
+}
+
+/// Recognize a YAML literal or folded block, including indentation and chomping markers.
+fn yaml_block_scalar(value: &str) -> bool {
+    let Some(indicator) = value.split_whitespace().next() else {
+        return false;
+    };
+    let Some(modifiers) = indicator.strip_prefix(['|', '>']) else {
+        return false;
+    };
+    matches!(
+        modifiers.as_bytes(),
+        [] | [b'+' | b'-' | b'1'..=b'9'] | [b'+' | b'-', b'1'..=b'9'] | [b'1'..=b'9', b'+' | b'-']
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::semantic::{derive, PasteKind};
+
+    #[test]
+    fn credential_metadata_covers_config_headers_and_annotated_assignments() {
+        for (language, expected_term, source) in [
+            ("json", "api-key", r#"{"api-key": "syntheticcredential"}"#),
+            ("toml", "2fa-password", r#"2fa-password = "syntheticcredential""#),
+            ("shell", "proxy-authorization", "curl -H 'Proxy-Authorization: Bearer syntheticcredential' https://example.invalid"),
+            ("markdown", "retainedregion", "# Deployment\n\n```yaml\napi_key: syntheticcredential # sample = (\nretainedregion: west\n```"),
+            ("yaml", "us-east-1", "password_min_length: 12\npassword_policy: strict\nregion: us-east-1"),
+            ("yaml", "client-secret", "api:\n  client-secret: syntheticcredential\n  region: west"),
+            ("yaml", "client-secret", "- client-secret: syntheticcredential\n  region: west"),
+            ("yaml", "api_key", "api_key: 'left=right\n  syntheticcredential'"),
+            ("markdown", "api_key", "# Deployment\n\n```yaml\napi_key: >2- # format = folded\n  syntheticcredential\n  syntheticcredential\nregion: west\n```"),
+            ("markdown", "api_key", "# Deployment\n\n```yaml\napi_key: >2- # example\n  syntheticcredential\n  syntheticcredential\nregion: west\n```"),
+            ("markdown", "credentials", "# Deployment\n\n```yaml\ncredentials: [source=environment,\n  syntheticcredential]\n```"),
+            ("shell", "x-api-key", "curl -H 'X-API-Key: syntheticcredential' https://example.invalid"),
+            ("shell", "authorization", "curl -H 'Authorization: Basic syntheticcredential' https://example.invalid"),
+            ("python", "api_key", "def configure():\n    api_key: str = (\n        'syntheticcredential'\n    )\n    return api_key"),
+            ("python", "self.api_key", "class Settings:\n    def __init__(self):\n        self.api_key: str = 'syntheticcredential'"),
+            ("rust", "api_key", "pub const API_KEY: &str = \"syntheticcredential\";"),
+            ("rust", "api_key", "pub const API_KEY: &'static str = \"syntheticcredential\";"),
+            ("rust", "private_key", "fn settings() {\n    let private_key = r#\"\nsyntheticcredential\n\"#;\n}"),
+            ("rust", "coordinate_replication", "const API_KEY: &str = r##\"syntheticcredential\"##;\nfn coordinate_replication() {}"),
+            ("typescript", "apikey", "export const apiKey: string =\n  'syntheticcredential';"),
+            ("typescript", "apikey", "const apiKey: 'not-configured' | string = (\n  'syntheticcredential'\n);"),
+            ("javascript", "apikey", "const obj = { auth: { apiKey: 'syntheticcredential' } };"),
+            ("python", "openai_api_key_prod", "import os\nOPENAI_API_KEY_PROD = 'syntheticcredential'"),
+            ("python", "api_key_east", "import os\napi_key_east = 'syntheticcredential'"),
+            ("python", "github_token_read_only", "import os\nos.environ['GITHUB_TOKEN_READ_ONLY'] = 'syntheticcredential'"),
+            ("python", "database_password_east", "def configure():\n    database_password_east = 'syntheticcredential'\n    return database_password_east"),
+            ("shell", "openai_api_key_prod", "export OPENAI_API_KEY_PROD=syntheticcredential\ncargo build --locked --workspace"),
+        ] {
+            let derived = derive(source, Some(language));
+            assert!(derived.terms.iter().any(|term| term == expected_term), "{source}: {derived:?}");
+            assert!(
+                derived.handle.iter().chain(&derived.terms).all(|part| {
+                    !part.to_ascii_lowercase().contains("syntheticcredential")
+                }),
+                "{source}: {derived:?}"
+            );
+        }
+
+        let source = "model.generate(pad_token_id=tokenizer.eos_token_id, past_key_values=cache)";
+        let derived = derive(source, Some("python"));
+        assert!(derived.terms.iter().any(|term| term == "pad_token_id"));
+        assert!(derived.terms.iter().any(|term| term == "past_key_values"));
+
+        let endpoints =
+            r#"{"accessTokenUrl":"https://oauth.invalid","issuer":"https://issuer.invalid"}"#;
+        let config = derive(endpoints, Some("json"));
+        for host in ["oauth.invalid", "issuer.invalid"] {
+            assert!(config.terms.iter().any(|term| term == host), "{config:?}");
+        }
+        let policy = "password_policy = 'minimum length required'";
+        let code = derive(policy, Some("python"));
+        assert_eq!(code.kind, PasteKind::Code);
+    }
 }
