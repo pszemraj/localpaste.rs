@@ -37,7 +37,7 @@ fn missing_store_cannot_replace_its_managed_backup_after_directory_loss() {
         let _automatic = EnvGuard::set("AUTO_BACKUP", "true");
         let mut config = crate::Config::from_env().unwrap();
         let db = config.open_runtime_database().unwrap();
-        let id = seed_versioned_paste(&db, "backed up");
+        let id = seed_versioned_paste(&db, "backed up", None);
         let backup = db.backup_manager().unwrap().create_backup(&db.db).unwrap();
         drop(db);
         fs::rename(&path, root.path().join("unavailable")).unwrap();
@@ -61,7 +61,7 @@ fn current_marker_cannot_mask_a_missing_projection_table() {
     for missing_meta in [true, false] {
         let (root, path) = setup_temp_db_path("store");
         let db = open_test_database(&path);
-        let id = seed_versioned_paste(&db, "indexed");
+        let id = seed_versioned_paste(&db, "indexed", None);
         let before = db.pastes.list_meta(10, None).unwrap();
         let txn = db.db.begin_write().unwrap();
         if missing_meta {
@@ -85,7 +85,7 @@ fn current_marker_cannot_mask_a_missing_projection_table() {
 fn missing_authoritative_table_does_not_create_an_empty_store() {
     let (_root, path) = setup_temp_db_path("store");
     let db = open_test_database(&path);
-    let id = seed_versioned_paste(&db, "missing canonical row");
+    let id = seed_versioned_paste(&db, "missing canonical row", None);
     let txn = db.db.begin_write().unwrap();
     assert!(txn.delete_table(PASTES).unwrap());
     txn.commit().unwrap();
@@ -431,7 +431,7 @@ fn repeated_schema_repair_keeps_bounded_recovery_backups() {
 fn database_new_discards_persisted_deleted_paste_undo_on_restart() {
     let (_temp_dir, db_path_str) = setup_temp_db_path("db");
     let db = open_test_database(&db_path_str);
-    let expired_paste_id = seed_versioned_paste(&db, "expired staged undo");
+    let expired_paste_id = seed_versioned_paste(&db, "expired staged undo", None);
     assert!(TransactionOps::delete_paste_with_folder_staged_undo(
         &db,
         &expired_paste_id,
@@ -440,7 +440,7 @@ fn database_new_discards_persisted_deleted_paste_undo_on_restart() {
     )
     .expect("stage expired undo"));
 
-    let live_paste_id = seed_versioned_paste(&db, "live staged undo");
+    let live_paste_id = seed_versioned_paste(&db, "live staged undo", None);
     assert!(TransactionOps::delete_paste_with_folder_staged_undo(
         &db,
         &live_paste_id,

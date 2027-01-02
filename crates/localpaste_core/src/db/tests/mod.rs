@@ -134,36 +134,75 @@ pub(super) fn update_existing_paste(
         .expect("paste exists")
 }
 
-/// Create a paste, update it once, and return its id so staged-delete tests have version rows to preserve.
-///
-/// # Arguments
-/// - `db`: Database handle under test.
-/// - `name`: Paste name used for the seeded row.
+/// Seed history through a normal update or with specific historical rows.
 ///
 /// # Returns
 /// The id of the seeded paste.
 ///
 /// # Panics
-/// Panics when paste creation or update fails.
-pub(super) fn seed_versioned_paste(db: &Database, name: &str) -> String {
-    let paste = Paste::new("initial content".to_string(), name.to_string());
-    let paste_id = paste.id.clone();
+/// Panics if the initial row or its history cannot be persisted.
+pub(super) fn seed_versioned_paste(
+    db: &Database,
+    name: &str,
+    rows: Option<&[(u64, &str)]>,
+) -> String {
+    use crate::db::tables::{PASTE_VERSIONS_CONTENT, PASTE_VERSIONS_META};
+    use crate::db::versioning::encode_version_meta_list;
+
+    let body = if rows.is_some() {
+        "current head"
+    } else {
+        "initial content"
+    };
+    let paste = Paste::new(body.to_owned(), name.to_owned());
     db.pastes.create(&paste).expect("create paste");
-    db.pastes
-        .update(
+    let paste_id = paste.id;
+    let Some(version_rows) = rows else {
+        update_existing_paste(
+            db,
             &paste_id,
-            UpdatePasteRequest {
-                content: Some("current content".to_string()),
-                name: None,
-                language: None,
-                language_is_manual: None,
-                folder_id: None,
-                tags: None,
-            },
-            None,
-        )
-        .expect("update paste")
-        .expect("paste exists");
+            update_request(Some("current content"), None, None, None),
+            "update paste",
+        );
+        return paste_id;
+    };
+
+    let created_at = chrono::Utc::now();
+    let version_items = version_rows
+        .iter()
+        .map(|(version_id_ms, content)| VersionMeta {
+            version_id_ms: *version_id_ms,
+            created_at,
+            content_hash: blake3::hash(content.as_bytes()).to_hex().to_string(),
+            len: content.len(),
+            language: None,
+            language_is_manual: false,
+        })
+        .collect::<Vec<_>>();
+    let encoded_meta = encode_version_meta_list(&version_items).expect("encode version metadata");
+
+    let write_txn = db.db.begin_write().expect("begin write");
+    {
+        let mut versions_meta = write_txn
+            .open_table(PASTE_VERSIONS_META)
+            .expect("open version meta");
+        let mut versions_content = write_txn
+            .open_table(PASTE_VERSIONS_CONTENT)
+            .expect("open version content");
+        versions_meta
+            .insert(paste_id.as_str(), encoded_meta.as_slice())
+            .expect("insert version metadata");
+        for (version_id_ms, content) in version_rows {
+            let encoded_content = bincode::serialize(content).expect("encode version content");
+            versions_content
+                .insert(
+                    (paste_id.as_str(), *version_id_ms),
+                    encoded_content.as_slice(),
+                )
+                .expect("insert version content");
+        }
+    }
+    write_txn.commit().expect("commit version rows");
     paste_id
 }
 

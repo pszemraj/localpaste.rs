@@ -726,8 +726,8 @@ fn staged_delete_undo_preserves_folder_and_versions() {
 #[test]
 fn prune_expired_staged_delete_undo_removes_all_staged_rows() {
     let (db, _temp) = setup_test_db();
-    let expired_paste_id = seed_versioned_paste(&db, "expired undo");
-    let live_paste_id = seed_versioned_paste(&db, "live undo");
+    let expired_paste_id = seed_versioned_paste(&db, "expired undo", None);
+    let live_paste_id = seed_versioned_paste(&db, "live undo", None);
 
     assert!(TransactionOps::delete_paste_with_folder_staged_undo(
         &db,
