@@ -723,35 +723,37 @@ mod tests {
     #[test]
     fn paste_version_interval_parsing_respects_strict_and_permissive_modes() {
         let _lock = env_lock().lock().expect("env lock");
-        let _primary = EnvGuard::remove("LOCALPASTE_VERSION_INTERVAL_SECS");
-        let _legacy = EnvGuard::remove("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS");
-        let database_interval = || {
-            let (db, _dir) = crate::test_support::setup_temp_db();
-            db.pastes.version_interval_secs()
-        };
-        assert_eq!(paste_version_interval_secs_from_env().unwrap(), None);
-        assert_eq!(database_interval(), DEFAULT_PASTE_VERSION_INTERVAL_SECS);
+        crate::test_support::with_db_init_test_lock(|| {
+            let _primary = EnvGuard::remove("LOCALPASTE_VERSION_INTERVAL_SECS");
+            let _legacy = EnvGuard::remove("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS");
+            let database_interval = || {
+                let (_dir, path) = crate::test_support::setup_temp_db_path("interval");
+                let db = crate::Database::new(&path).expect("open test database");
+                db.pastes.version_interval_secs()
+            };
+            for (primary, legacy, expected) in [
+                (None, None, None),
+                (None, Some("7"), Some(7)),
+                (Some("9"), Some("7"), Some(9)),
+                (Some("0"), None, Some(0)),
+            ] {
+                let _primary =
+                    primary.map(|value| EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", value));
+                let _legacy = legacy
+                    .map(|value| EnvGuard::set("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS", value));
+                assert_eq!(paste_version_interval_secs_from_env().unwrap(), expected);
+                assert_eq!(
+                    database_interval(),
+                    expected.unwrap_or(DEFAULT_PASTE_VERSION_INTERVAL_SECS)
+                );
+            }
 
-        let _legacy = EnvGuard::set("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS", "7");
-        assert_eq!(paste_version_interval_secs_from_env().unwrap(), Some(7));
-        assert_eq!(database_interval(), 7);
-
-        let primary = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "9");
-        assert_eq!(paste_version_interval_secs_from_env().unwrap(), Some(9));
-        assert_eq!(database_interval(), 9);
-        drop(primary);
-        drop(_legacy);
-
-        let primary = EnvGuard::set("LOCALPASTE_VERSION_INTERVAL_SECS", "0");
-        assert_eq!(paste_version_interval_secs_from_env().unwrap(), Some(0));
-        assert_eq!(database_interval(), 0);
-        drop(primary);
-
-        let _legacy = EnvGuard::set("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS", "not-a-number");
-        let err =
-            paste_version_interval_secs_from_env().expect_err("strict invalid legacy should fail");
-        assert!(err.contains("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS"));
-        assert_eq!(database_interval(), DEFAULT_PASTE_VERSION_INTERVAL_SECS);
+            let _legacy = EnvGuard::set("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS", "not-a-number");
+            let err = paste_version_interval_secs_from_env()
+                .expect_err("strict invalid legacy should fail");
+            assert!(err.contains("LOCALPASTE_PASTE_VERSION_INTERVAL_SECS"));
+            assert_eq!(database_interval(), DEFAULT_PASTE_VERSION_INTERVAL_SECS);
+        });
     }
 
     #[test]
