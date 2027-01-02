@@ -132,44 +132,15 @@ fn build_paste_for_create(
     content: String,
     name: String,
     language: Option<String>,
-    language_is_manual: Option<bool>,
+    manual: Option<bool>,
+    detect: impl FnOnce(&str) -> Option<String>,
 ) -> Paste {
-    build_paste_for_create_with_detector(
-        content,
-        name,
-        language,
-        language_is_manual,
-        auto_detect_language,
-    )
-}
-
-fn build_paste_for_create_with_detector<F>(
-    content: String,
-    name: String,
-    language: Option<String>,
-    language_is_manual: Option<bool>,
-    detect: F,
-) -> Paste
-where
-    F: FnOnce(&str) -> Option<String>,
-{
-    if let Some(language) = language {
-        return Paste::new_with_language(
-            content,
-            name,
-            Some(language),
-            language_is_manual.unwrap_or(true),
-        );
-    }
-
-    if language_is_manual == Some(false) {
-        // API-only explicit auto mode intentionally starts unresolved and defers
-        // detector work until a later content edit.
-        return Paste::new_with_language(content, name, None, false);
-    }
-
-    let detected = detect(content.as_str());
-    Paste::new_with_language(content, name, detected, language_is_manual.unwrap_or(false))
+    let (language, manual) = match (language, manual) {
+        (Some(label), pinned) => (Some(label), pinned.unwrap_or(true)),
+        (None, Some(false)) => (None, false),
+        (None, pinned) => (detect(&content), pinned.unwrap_or(false)),
+    };
+    Paste::new_with_language(content, name, language, manual)
 }
 
 fn compare_pastes_json<T, F>(
@@ -182,6 +153,16 @@ where
 {
     let response = compare(state.db.as_ref(), &req)?.ok_or(AppError::NotFound)?;
     Ok(Json(response))
+}
+
+fn committed_paste_response(
+    state: &AppState,
+    paste: Paste,
+    folder_field_used: bool,
+    route: &str,
+) -> Response {
+    state.notify_api_mutation();
+    maybe_with_folder_deprecation_headers(Json(paste), folder_field_used, route)
 }
 
 /// Create a new paste.
@@ -199,38 +180,38 @@ pub async fn create_paste(
     State(state): State<AppState>,
     Json(req): Json<CreatePasteRequest>,
 ) -> Result<Response, HttpError> {
-    let folder_field_used = req.folder_id.is_some();
     let CreatePasteRequest {
         content,
+        name,
         language,
         language_is_manual,
         folder_id,
         tags,
-        name,
     } = req;
     ensure_paste_content_size(&content, state.config.max_paste_size)?;
     validate_optional_name(name.as_deref())?;
-
     let name = name.unwrap_or_else(naming::generate_name);
-    let mut paste = build_paste_for_create(content, name, language, language_is_manual);
-
+    let mut paste = build_paste_for_create(
+        content,
+        name,
+        language,
+        language_is_manual,
+        auto_detect_language,
+    );
+    paste.tags = tags.unwrap_or_default();
+    let folder_field_used = folder_id.is_some();
     paste.folder_id = normalize_optional_nonempty(folder_id);
+    match paste.folder_id.as_deref() {
+        Some(folder) => {
+            crate::db::TransactionOps::create_paste_with_folder(&state.db, &paste, folder)
+                .map_err(|err| map_missing_folder_for_request(err, folder, "Folder"))
+        }
+        None => state.db.pastes.create(&paste),
+    }?;
 
-    if let Some(tags) = tags {
-        paste.tags = tags;
-    }
-
-    // Use transaction-like operation for atomic folder count update
-    if let Some(ref folder_id) = paste.folder_id {
-        crate::db::TransactionOps::create_paste_with_folder(&state.db, &paste, folder_id)
-            .map_err(|err| map_missing_folder_for_request(err, folder_id, "Folder"))?;
-    } else {
-        state.db.pastes.create(&paste)?;
-    }
-
-    state.notify_api_mutation();
-    Ok(maybe_with_folder_deprecation_headers(
-        Json(paste),
+    Ok(committed_paste_response(
+        &state,
+        paste,
         folder_field_used,
         "POST /api/paste with folder_id",
     ))
@@ -510,9 +491,9 @@ pub async fn update_paste(
     let updated = crate::locks::update_paste_guarded(&state.db, &state.locks, &id, req, None)?
         .ok_or(AppError::NotFound)?;
 
-    state.notify_api_mutation();
-    Ok(maybe_with_folder_deprecation_headers(
-        Json(updated),
+    Ok(committed_paste_response(
+        &state,
+        updated,
         folder_field_used,
         "PUT /api/paste/:id with folder_id",
     ))
@@ -649,7 +630,7 @@ pub async fn search_pastes_meta(
 
 #[cfg(test)]
 mod tests {
-    use super::build_paste_for_create_with_detector;
+    use super::build_paste_for_create;
     use crate::{db::TransactionOps, AppState, Config, Database};
     use localpaste_core::models::{folder::Folder, paste::Paste};
     use std::sync::mpsc;
@@ -734,7 +715,7 @@ mod tests {
 
     #[test]
     fn explicit_auto_mode_create_skips_initial_detection() {
-        let paste = build_paste_for_create_with_detector(
+        let paste = build_paste_for_create(
             "fn main() { println!(\"hello\"); }".to_string(),
             "auto".to_string(),
             None,
