@@ -7,7 +7,7 @@ use super::tables::{
 };
 use super::transactions::{apply_folder_count_transition, FolderTxnGuard, TransactionOps};
 use super::Database;
-use crate::db::paste::{deserialize_paste, reverse_timestamp_key, write_paste_rows};
+use crate::db::paste::{deserialize_paste, remove_active_paste, write_paste_rows};
 use crate::db::time_util::duration_since_epoch;
 use crate::db::versioning::{decode_version_meta_list, encode_version_meta_list};
 use crate::error::AppError;
@@ -131,11 +131,10 @@ impl TransactionOps {
         expires_at_ms: i64,
     ) -> Result<bool, AppError> {
         let write_txn = db.db.begin_write()?;
-        let deleted = {
+        {
             let mut pastes = write_txn.open_table(PASTES)?;
             let mut versions_meta = write_txn.open_table(PASTE_VERSIONS_META)?;
             let mut versions_content = write_txn.open_table(PASTE_VERSIONS_CONTENT)?;
-            let mut folders = write_txn.open_table(FOLDERS)?;
             let mut staged = StagedDeletes::open(&write_txn)?;
 
             if staged.records.get(undo_token)?.is_some() {
@@ -148,8 +147,6 @@ impl TransactionOps {
                 return Ok(false);
             };
             let paste = deserialize_paste(old_guard.value())?;
-            let old_recency_key = reverse_timestamp_key(paste.updated_at);
-            let old_folder_id = paste.folder_id.clone();
             drop(old_guard);
 
             move_version_history(
@@ -173,19 +170,10 @@ impl TransactionOps {
             staged
                 .records
                 .insert(undo_token, encoded_record.as_slice())?;
-            write_paste_rows(
-                &write_txn,
-                &mut pastes,
-                paste_id,
-                Some(old_recency_key),
-                None,
-            )?;
-            apply_folder_count_transition(&mut folders, old_folder_id.as_deref(), None)?;
-            true
-        };
-
+            remove_active_paste(&write_txn, &mut pastes, paste_id, &deleted_record.paste)?;
+        }
         write_txn.commit()?;
-        Ok(deleted)
+        Ok(true)
     }
 
     /// Discard selected undo tokens and their staged snapshots.

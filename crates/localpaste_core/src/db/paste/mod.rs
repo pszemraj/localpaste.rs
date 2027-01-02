@@ -44,6 +44,28 @@ pub(crate) const META_SCHEMA_VERSION_KEY: &str = "__schema_version";
 /// including semantic-derived fields produced by [`PasteMeta::from`].
 pub(crate) const CURRENT_PASTES_META_SCHEMA_VERSION: u64 = 43;
 
+/// Remove the live row and its projections while the caller holds the folder guard.
+///
+/// # Errors
+/// Returns any failure to write the paste indexes or folder count.
+pub(super) fn remove_active_paste(
+    txn: &redb::WriteTransaction,
+    pastes: &mut redb::Table<&str, &[u8]>,
+    id: &str,
+    paste: &Paste,
+) -> Result<(), AppError> {
+    if let Some(folder_id) = paste.folder_id.as_deref() {
+        apply_folder_count_transition(&mut txn.open_table(FOLDERS)?, Some(folder_id), None)?;
+    }
+    write_paste_rows(
+        txn,
+        pastes,
+        id,
+        Some(reverse_timestamp_key(paste.updated_at)),
+        None,
+    )
+}
+
 impl PasteDb {
     /// Initialize paste tables if they do not exist yet.
     ///
@@ -388,25 +410,12 @@ impl PasteDb {
             };
             let paste = deserialize_paste(guard.value())?;
             drop(guard);
-            if let Some(folder_id) = paste.folder_id.as_deref() {
-                if folder_guard.is_none() {
-                    return Err(AppError::BadRequest(
-                        "Deleting a foldered paste requires a folder transaction guard".to_owned(),
-                    ));
-                }
-                apply_folder_count_transition(
-                    &mut write_txn.open_table(FOLDERS)?,
-                    Some(folder_id),
-                    None,
-                )?;
+            if paste.folder_id.is_some() && folder_guard.is_none() {
+                return Err(AppError::BadRequest(
+                    "Deleting a foldered paste requires a folder transaction guard".to_owned(),
+                ));
             }
-            write_paste_rows(
-                &write_txn,
-                &mut pastes,
-                id,
-                Some(reverse_timestamp_key(paste.updated_at)),
-                None,
-            )?;
+            remove_active_paste(&write_txn, &mut pastes, id, &paste)?;
             PasteVersionHistory::open(&write_txn, id)?.persist(0)?;
         }
         write_txn.commit()?;
