@@ -488,19 +488,8 @@ impl<'ast> Visit<'ast> for AstCollector {
     }
 
     fn visit_attribute(&mut self, node: &'ast Attribute) {
-        if self.test_context {
-            return;
-        }
-        let Meta::List(meta) = &node.meta else {
-            return;
-        };
-        let Ok(items) = meta
-            .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
-        else {
-            return;
-        };
-        for item in items {
-            collect_attribute_callback_refs(&item, &mut self.attribute_refs);
+        if !self.test_context && matches!(node.meta, Meta::List(_)) {
+            collect_attribute_callback_refs(&node.meta, &mut self.attribute_refs);
         }
     }
 }

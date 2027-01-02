@@ -237,7 +237,7 @@ fn attribute_callback_refs_preserve_live_callbacks_without_masking_unrelated_sym
             #[serde(default = "callbacks::parse_default")]
             defaulted: usize,
         }
-        #[cfg_attr(unix, serde(default = "callbacks::parse_cfg_default"))]
+        #[cfg_attr(any(unix, default = "condition_only"), serde(default = "callbacks::parse_cfg_default"))]
         struct CfgDefault;
         #[cfg(test)]
         struct TestOnly {
@@ -251,6 +251,7 @@ fn attribute_callback_refs_preserve_live_callbacks_without_masking_unrelated_sym
         }
         fn Default() {}
         fn dead_code() {}
+        fn condition_only() {}
         fn only_test_callback(raw: &str) -> usize { raw.len() }
         fn main() {}
         "#,
@@ -289,6 +290,7 @@ fn attribute_callback_refs_preserve_live_callbacks_without_masking_unrelated_sym
     assert!(dead_names.contains("Default"));
     assert!(dead_names.contains("dead_code"));
     assert!(dead_names.contains("only_test_callback"));
+    assert!(dead_names.contains("condition_only"));
     assert!(!dead_names.contains("parse_cfg_default"));
     assert!(!dead_names.contains("parse_default"));
     assert!(!dead_names.contains("parse_limit"));
